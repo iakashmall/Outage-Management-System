@@ -21,7 +21,10 @@ import { motion, useReducedMotion } from 'motion/react';
 // arbitrary path-following as directly, and the native version already
 // works well), and two small crew silhouettes are actually working the
 // tower rather than just standing there.
+import { useT, t as tr } from './lib/i18n.js';
+
 export default function Splash({ onDone, minDurationMs = 2600 }) {
+  useT();
   const [leaving, setLeaving] = useState(false);
   const reduceMotion = useReducedMotion();
 
@@ -42,7 +45,7 @@ export default function Splash({ onDone, minDurationMs = 2600 }) {
     <motion.div
       role="status"
       aria-live="polite"
-      aria-label="Loading OMS-UPCL"
+      aria-label={tr('splash.loading')}
       initial={{ opacity: 1 }}
       animate={{ opacity: leaving ? 0 : 1, scale: leaving ? 1.02 : 1 }}
       transition={t({ duration: 0.4, ease: 'easeInOut' })}
@@ -178,10 +181,10 @@ export default function Splash({ onDone, minDurationMs = 2600 }) {
            continuous pulse/glow after it settles in, tying into the
            electric theme (echoes the current-pulse motif in the scene
            below rather than a generic breathing effect). ---- */}
-      <motion.div style={{ position: 'relative', zIndex: 1, width: 96, height: 96, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-        <motion.img
-          src="/gridq-mark.png"
-          alt="GridQ"
+      <motion.div style={{ position: 'relative', zIndex: 1, width: 112, height: 112, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <motion.div
+          role="img"
+          aria-label="GridQ"
           initial={{ scale: 0.5, opacity: 0 }}
           animate={reduceMotion ? { scale: 1, opacity: 1 } : {
             scale: [0.5, 1.06, 1, 1.035, 1],
@@ -201,8 +204,11 @@ export default function Splash({ onDone, minDurationMs = 2600 }) {
             repeatDelay: 0.3,
             ease: 'easeInOut',
           }}
-          style={{ width: 72, height: 72, objectFit: 'contain' }}
-        />
+          style={{ width: 92, height: 92, display: 'flex' }}
+        >
+          {/* the glow sits on this wrapper: a filter on the masked element itself would be masked away */}
+          <span className="gq-mark" style={{ width: 92, height: 92, color: '#16b7a2' }} />
+        </motion.div>
       </motion.div>
 
 
@@ -218,9 +224,9 @@ export default function Splash({ onDone, minDurationMs = 2600 }) {
         initial={{ opacity: 0, y: 6 }}
         animate={{ opacity: 1, y: 0 }}
         transition={t({ duration: 0.48, delay: 1.25, ease: 'easeOut' })}
-        style={{ position: 'relative', zIndex: 1, fontFamily: "'Inter', system-ui, sans-serif", fontSize: 13, color: '#9fb0c4' }}
+        style={{ position: 'relative', zIndex: 1, fontFamily: "'Inter', system-ui, sans-serif", fontSize: 15, fontWeight: 500, color: '#d3deea', letterSpacing: 0.2 }}
       >
-        Outage Management System · UPCL
+        Predict. Prevent. Power.
       </motion.div>
 
       <motion.div
@@ -238,7 +244,7 @@ export default function Splash({ onDone, minDurationMs = 2600 }) {
           />
         ))}
         <span style={{ fontFamily: "'Inter', system-ui, sans-serif", fontSize: 12, color: '#8296ab', marginLeft: 4 }}>
-          Energizing the grid
+          {tr('splash.energizing')}
         </span>
       </motion.div>
     </motion.div>

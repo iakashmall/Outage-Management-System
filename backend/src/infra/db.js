@@ -34,7 +34,23 @@ export async function syncIdSequences() {
   `);
 }
 
+// On a fresh server the database container passes its health check, then restarts once after its
+// first-boot setup. A backend that connects in that gap used to crash at startup, so wait for it.
+// DB_WAIT_S (default 120) caps the wait; after that the original error is thrown.
+async function waitForDb() {
+  const deadline = Date.now() + (Number(process.env.DB_WAIT_S) || 120) * 1000;
+  for (let n = 1; ; n++) {
+    try { await db.one('SELECT 1'); return; }
+    catch (e) {
+      if (Date.now() > deadline) throw e;
+      console.warn(`[db] not reachable yet (${e.code || e.message}), retry ${n} in 3 s`);
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+}
+
 export async function migrate() {
+  await waitForDb();
   await db.none(`
     CREATE TABLE IF NOT EXISTS incidents (
       id            TEXT PRIMARY KEY,
@@ -433,6 +449,28 @@ export async function migrate() {
     DROP TRIGGER IF EXISTS trg_safety_log_no_truncate ON safety_log;
     CREATE TRIGGER trg_safety_log_no_truncate BEFORE TRUNCATE ON safety_log
       FOR EACH STATEMENT EXECUTE FUNCTION prevent_safety_log_change();
+
+    -- OMS-05: a switching plan is owned by a planned outage OR a fault
+    -- incident (FLISR builds on the same model) -- exactly one, enforced here.
+    -- The safety log records the same owner, so an incident plan's history
+    -- is the same append-only document as a planned outage's. Existing rows
+    -- all have planned_outage_id, so both checks hold on upgrade.
+    ALTER TABLE switching_plans ADD COLUMN IF NOT EXISTS incident_id TEXT UNIQUE REFERENCES incidents(id);
+    ALTER TABLE switching_plans ALTER COLUMN planned_outage_id DROP NOT NULL;
+    ALTER TABLE safety_log ADD COLUMN IF NOT EXISTS incident_id TEXT; -- no FK, like planned_outage_id: it outlives what it refers to
+    ALTER TABLE safety_log ALTER COLUMN planned_outage_id DROP NOT NULL;
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'switching_plans_one_owner_check') THEN
+        ALTER TABLE switching_plans ADD CONSTRAINT switching_plans_one_owner_check
+          CHECK (num_nonnulls(planned_outage_id, incident_id) = 1);
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'safety_log_one_owner_check') THEN
+        ALTER TABLE safety_log ADD CONSTRAINT safety_log_one_owner_check
+          CHECK (num_nonnulls(planned_outage_id, incident_id) = 1);
+      END IF;
+    END $$;
+    CREATE INDEX IF NOT EXISTS safety_log_incident_idx ON safety_log(incident_id, ts);
   `);
 
   // OMS-03 crew workload balancing (docs/OMS03_WORKLOAD_BALANCING.md).
@@ -603,6 +641,46 @@ export async function migrate() {
       resolution  TEXT
     );
     CREATE INDEX IF NOT EXISTS reassign_requests_open_idx ON reassign_requests(status, created_at DESC);
+
+    -- P8.6g availability samples, one per UPTIME_INTERVAL_S (realtime/uptime.js).
+    CREATE TABLE IF NOT EXISTS uptime_checks (
+      ts         TIMESTAMPTZ NOT NULL,
+      status     TEXT NOT NULL CHECK (status IN ('up', 'degraded', 'down')),
+      components JSONB NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS uptime_checks_ts_idx ON uptime_checks (ts);
+
+    -- Feeder managers: who gets the outage / restoration SMS for a feeder and the
+    -- report-builder summaries (Admin -> Feeder managers). Phone is kept in full
+    -- because it is needed to send; the API only ever returns it masked.
+    CREATE TABLE IF NOT EXISTS feeder_managers (
+      feeder     TEXT PRIMARY KEY,
+      name       TEXT NOT NULL,
+      phone      TEXT NOT NULL,
+      active     BOOLEAN NOT NULL DEFAULT true,
+      updated_by TEXT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    -- Report builder: named report definitions (columns, filters, grouping) as JSON.
+    CREATE TABLE IF NOT EXISTS saved_reports (
+      id         TEXT PRIMARY KEY,
+      name       TEXT NOT NULL,
+      spec       JSONB NOT NULL,
+      created_by TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
+    -- Stored monthly reliability indices (POST /analytics/snapshot writes, GET /analytics/monthly reads).
+    -- repo.js used this table but nothing created it, so the monthly chart always failed with a 500.
+    CREATE TABLE IF NOT EXISTS monthly_indices (
+      month_key   TEXT PRIMARY KEY,
+      saidi       NUMERIC,
+      saifi       NUMERIC,
+      caidi       NUMERIC,
+      maifi       NUMERIC,
+      computed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
   `);
 
   // ID sequences for incidents.id / complaints.qid. These replace the old
@@ -656,6 +734,30 @@ export async function migrate() {
     CREATE INDEX IF NOT EXISTS idx_incidents_geog ON incidents USING GIST (geog);
     CREATE INDEX IF NOT EXISTS idx_crews_geog ON crews USING GIST (geog);
     CREATE INDEX IF NOT EXISTS idx_complaints_geog ON complaints USING GIST (geog);
+
+    -- A job's own location (OMS-05 equipment link): copied from its
+    -- incident's geog when the job is created; NULL when that is unknown.
+    ALTER TABLE jobs ADD COLUMN IF NOT EXISTS geog public.geography(Point, 4326);
+    CREATE INDEX IF NOT EXISTS idx_jobs_geog ON jobs USING GIST (geog);
+  `);
+
+  // The network equipment that tripped, when the SCADA event named it by
+  // mRID (OMS-05). The column always exists, with or without PostGIS (CI has
+  // none), because createIncident always writes it; its foreign key is added
+  // as soon as network.* exists -- network_topology_schema.sql is a separate,
+  // manual migration, so a database without it (CI, a fresh install) still
+  // migrates, and gets the FK on the first boot after it is applied.
+  await db.none(`
+    ALTER TABLE incidents ADD COLUMN IF NOT EXISTS tripped_equipment_id BIGINT;
+    DO $$
+    BEGIN
+      IF to_regclass('network.conducting_equipment') IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'incidents_tripped_equipment_id_fkey') THEN
+        ALTER TABLE incidents ADD CONSTRAINT incidents_tripped_equipment_id_fkey
+          FOREIGN KEY (tripped_equipment_id) REFERENCES network.conducting_equipment(id);
+      END IF;
+    END $$;
+    CREATE INDEX IF NOT EXISTS idx_incidents_tripped_equipment ON incidents (tripped_equipment_id);
   `);
   const { migrateFeederKpi } = await import('./feederKpiSchema.js');
   await migrateFeederKpi();
