@@ -244,6 +244,30 @@ jobs:
           REDIS_URL: redis://localhost:6379
         run: node src/selftest-lease.js
 
+      # Maps tab: CIM importer (geometry, CRS proof, replace, regions, identity aliases).
+      - name: Run CIM import self-test
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://oms:oms@localhost:5432/oms
+          REDIS_URL: redis://localhost:6379
+        run: node src/selftest-cim-import.js
+
+      # Maps tab: /network/regions, /layers, /search, region filtering, counts.
+      - name: Run network layers self-test
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://oms:oms@localhost:5432/oms
+          REDIS_URL: redis://localhost:6379
+        run: node src/selftest-network-layers.js
+
+      # Maps tab: nearest-busbar source, energisation walk, data quality.
+      - name: Run network source self-test
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://oms:oms@localhost:5432/oms
+          REDIS_URL: redis://localhost:6379
+        run: node src/selftest-network-source.js
+
       # G10/G11 light: 3 + 3 SIGKILL restarts of the worker and the API at
       # 200 SCADA/s and 40 complaints/s. Regression test for the restart
       # deadlock and the qid counter rewind. Fixed ports 4101/4102, sender
