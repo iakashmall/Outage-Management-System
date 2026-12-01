@@ -170,8 +170,8 @@ const feature = (geometry, properties) => ({ type: 'Feature', geometry, properti
 export async function search(region, q, limit = 30) {
   const like = `%${String(q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const eq = await db.any(`WITH b AS (${BASE})
-    SELECT b.cim_mrid AS mrid, b.name, b.cim_class AS cls_name, b.eff, ST_Y(ST_PointOnSurface(COALESCE(b.path_geog, b.geog)::geometry)) AS lat, ST_X(ST_PointOnSurface(COALESCE(b.path_geog, b.geog)::geometry)) AS lon
-    FROM b
+    SELECT b.cim_mrid AS mrid, b.name, b.cim_class AS cls_name, b.eff, b.kv, f.cim_mrid AS feeder, f.name AS feeder_name, ST_Y(ST_PointOnSurface(COALESCE(b.path_geog, b.geog)::geometry)) AS lat, ST_X(ST_PointOnSurface(COALESCE(b.path_geog, b.geog)::geometry)) AS lon
+    FROM b LEFT JOIN network.feeders f ON f.id = b.feeder_id
     WHERE COALESCE(b.path_geog, b.geog) IS NOT NULL AND (b.cim_mrid ILIKE $2 OR b.name ILIKE $2)
     ORDER BY (lower(b.cim_mrid) = lower($3)) DESC, (b.cim_mrid ILIKE $4 OR b.name ILIKE $4) DESC, b.eff NULLS LAST, b.cim_mrid LIMIT $5`, [region, like, q, `${String(q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`, limit]);
   const subs = await db.any(`SELECT cim_mrid AS mrid, name, ST_Y(geog::geometry) AS lat, ST_X(geog::geometry) AS lon FROM network.substations
@@ -182,7 +182,8 @@ export async function search(region, q, limit = 30) {
   return [
     ...subs.map((r) => ({ type: 'Substation', mrid: r.mrid, label: r.name || r.mrid, lat: r.lat, lon: r.lon, group: 'substations' })),
     ...fd.map((r) => ({ type: 'Feeder', mrid: r.mrid, label: r.name || r.mrid, bbox: [r.w, r.s, r.e, r.n].map(Number), group: 'lines' })),
-    ...eq.map((r) => ({ type: r.cls_name, assetClass: r.eff, mrid: r.mrid, label: r.name || r.mrid, lat: r.lat, lon: r.lon, group: groupOfClass(r.eff) })),
+    ...eq.map((r) => ({ type: r.cls_name, assetClass: r.eff, mrid: r.mrid, label: r.name || r.mrid, lat: r.lat, lon: r.lon, group: groupOfClass(r.eff),
+      feeder: r.feeder, feederName: r.feeder_name, kv: r.kv == null ? null : Number(r.kv) })),
   ].slice(0, limit);
 }
 
