@@ -42,3 +42,10 @@ deploy/map-tunnel/keys/
 # Server-specific deploy files (secrets; the realm is written by deploy/ubuntu/patch-realm.py)
 backend/.env.deploy
 infra/keycloak-realm.deploy.json
+
+# CIM exports (large, imported into the database)
+backend/data/cim/dehradun/
+
+# Scratch-only browser-check harness (stubbed login, never for dev/server)
+.harness/
+frontend/vite.harness.config.mjs

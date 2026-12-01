@@ -23,6 +23,8 @@ import { cacheGet, cacheSet, cacheDel } from '../infra/redis.js';
 import { traceSection } from '../domain/sectionalize.js';
 import { traceUpstream, simulateOpen } from '../domain/supplyTrace.js';
 import { topologyGeoJSON } from '../domain/topology.js';
+import { sourceCandidates, energisedSets, dataQuality, pathToSource } from '../domain/networkSource.js';
+import { regions as networkRegions, layerCounts, layerGeoJSON, search as networkSearch, isRegion, isGroup, GROUPS } from '../domain/networkLayers.js';
 import { decodePhotoDataUrl, compressPhoto, PHOTO_STAGES } from '../domain/photos.js';
 import { siteCheck } from '../domain/geofence.js';
 import { CALL_CATEGORIES, CALL_SEVERITY, cleanSubstation, deriveCallState } from '../domain/callState.js';
@@ -148,6 +150,57 @@ catch { NETWORK = { counts: {}, substations: [], feederLines: [] }; }
 api.get('/network', (req, res) => res.json(NETWORK));
 api.get('/network/meta', (req, res) => res.json({ counts: NETWORK.counts, bounds: NETWORK.bounds, feeders: NETWORK.feeders }));
 api.get('/network/topology', async (req, res) => res.json(await topologyGeoJSON()));
+// Maps tab: everything below reads the network.* tables only (see domain/networkLayers.js).
+api.get('/network/regions', async (req, res) => res.json({ regions: await networkRegions() }));
+// ?region=<id>            counts per toggle group + the region's feeders (no geometry)
+// ?region=<id>&group=<g>  GeoJSON for that one group (&feeder=<mRID> narrows 'feeders' to one feeder)
+api.get('/network/layers', async (req, res) => {
+  const { region, group, feeder } = req.query;
+  if (!isRegion(region)) return res.status(400).json({ error: 'bad_region', message: 'region must be dehradun or haridwar' });
+  if (group === undefined) return res.json(await layerCounts(region));
+  if (!isGroup(group)) return res.status(400).json({ error: 'bad_group', message: `group must be one of: ${Object.keys(GROUPS).join(', ')}` });
+  res.json(await layerGeoJSON(region, group, { feeder: feeder ? String(feeder) : null }));
+});
+// Phase 3: the virtual source (nearest busbar), the energisation walk from it, and the data-quality lists.
+const badRegion = (res) => res.status(400).json({ error: 'bad_region', message: 'region must be dehradun or haridwar' });
+api.get('/network/source', async (req, res) => {
+  if (!isRegion(req.query.region)) return badRegion(res);
+  res.json(await sourceCandidates(req.query.region));
+});
+// ?region=&source=<busbar mRID> (default: the nearest busbar). Cached by import run and source.
+api.get('/network/energised', async (req, res) => {
+  const { region } = req.query;
+  if (!isRegion(region)) return badRegion(res);
+  let source = req.query.source ? String(req.query.source) : null;
+  if (!source) {
+    const c = await sourceCandidates(region);
+    if (!c.default) return res.status(422).json({ error: 'no_source', message: c.reason || 'this region has no source busbar' });
+    source = c.default.mrid;
+  }
+  const out = await energisedSets(region, source);
+  if (!out) return res.status(404).json({ error: 'bad_source', message: `${source} is not a busbar of region ${region}` });
+  res.json(out);
+});
+api.get('/network/data-quality', async (req, res) => {
+  if (!isRegion(req.query.region)) return badRegion(res);
+  res.json(await dataQuality(req.query.region));
+});
+// the path from a device to the chosen source busbar, same shape as /network/upstream (which has no source parameter)
+api.get('/network/trace-to-source', async (req, res) => {
+  const { region, mrid, source } = req.query;
+  if (!isRegion(region)) return badRegion(res);
+  if (!mrid || !source) return res.status(400).json({ error: 'bad_input', message: 'mrid and source are required' });
+  const out = await pathToSource(region, String(mrid), String(source));
+  if (!out) return res.status(404).json({ error: 'bad_source', message: `${source} is not a busbar of region ${region}` });
+  if (out.found === false) return res.status(404).json(out);
+  res.json(out);
+});
+api.get('/network/search', async (req, res) => {
+  const { region } = req.query; const q = String(req.query.q || '').trim();
+  if (!isRegion(region)) return res.status(400).json({ error: 'bad_region', message: 'region must be dehradun or haridwar' });
+  if (q.length < 2) return res.json({ results: [] });
+  res.json({ results: await networkSearch(region, q) });
+});
 api.get('/network/section/:cimMrid', async (req, res) => {
   const result = await traceSection(req.params.cimMrid);
   if (!result.found) return res.status(404).json(result);

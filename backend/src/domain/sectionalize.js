@@ -26,7 +26,7 @@
 // abstract-class hierarchy this codebase doesn't model -- easy to extend
 // when a new switch-like class shows up in a future import.
 // The honesty text every trace carries (section trace, and supplyTrace.js).
-export const SECTION_CAVEAT = 'Switch open/closed state is not known (Switch.normalOpen is unpopulated in every source file seen so far) -- switches are reported as section BOUNDARIES, not as confirmed isolation points. No FaultIndicator data exists yet in any imported file.';
+export const SECTION_CAVEAT = 'Switch open/closed state is not known to this trace: it ignores Switch.normalOpen even where the source file gives it, so every switch is reported as a section BOUNDARY, not a confirmed isolation point (the Maps tab energisation from a source busbar does use normalOpen). No FaultIndicator data exists yet in any imported file.';
 
 export const SWITCH_CLASSES = ['Breaker', 'Fuse', 'LoadBreakSwitch', 'ProtectedSwitch', 'Recloser', 'Switch', 'Disconnector', 'Jumper'];
 
