@@ -28,29 +28,105 @@ const clean = (n) => (n || '').replace(/33\/11 kV/i, '').replace(/S\/s/i, '').tr
 // placeholder names in the source data ("0", "1", blank) count as no name, in search and on the map
 const realName = (n) => (n == null || ['', '0', '1'].includes(String(n).trim()) ? null : n);
 
-const LAYER_GROUPS = [
-  ['Network', [['htLines', 'HT network', true], ['feeders', 'Feeder lines', true], ['substations', 'Substations', true],
-    ['powerTx', 'Power transformers', false], ['distTx', 'Distribution txr', false],
-    ['switches', 'Switches', false], ['rmus', 'RMUs', false], ['fuses', 'Drop-out fuses', false]]],
-  ['Operations', [['incidents', 'Incidents', true], ['crews', 'Crews', true], ['trails', 'Crew trails', false], ['scans', 'Asset scans (crew QR, 7 days)', true]]],
+
+// ---- Network layers: from the network.* tables only, per region (GET /api/network/regions, /layers) ----
+// The Maps tab opens on Dehradun every time. Each toggle loads its own layer the first time it is switched on.
+const REGION_DEFAULT = 'dehradun';
+const PANEL = [
+  ['net.ss', 'Substations & transformers', ['substations', 'power_transformers', 'distribution_transformers']],
+  ['net.sw', 'Switches', ['fuses', 'load_break_switches', 'breakers', 'sectionalizers', 'other_switches']],
+  ['net.prot', 'Protection & measurement', ['surge_arresters', 'current_transformers', 'potential_transformers']],
+  ['net.bus', 'Busbars', ['busbars']],
+  ['net.lines', 'Lines', ['overhead_lines', 'underground_lines', 'other_lines', 'lines_33kv', 'lines_11kv']],
+  ['net.cust', 'Usage points & nodes', ['usage_points', 'nodes']],
 ];
-// CIM topology (network.* PostGIS schema) -- connectivity data imported from a
-// CIM export or inferred from GIS. Separate from the Haridwar layers above,
-// which still come from network.json. The heading shown names the imported
-// substations (topoTitle below); this key only identifies the group.
-LAYER_GROUPS.splice(1, 0, ['Topology · CIM', [
-  // one control for lines and devices (groups topoLines + topoEquip): they are
-  // one layer, never useful apart
-  ['topo', 'Lines & devices', true],
-  ['topoStruct', 'Poles & junctions', true],
-]]);
-const ALL = LAYER_GROUPS.flatMap(([, ls]) => ls);
-const TOPO_STYLE = {
-  PowerTransformer: { color: '#2563eb', r: 6.5 }, Fuse: { color: '#ea8a12', r: 5 },
-  Breaker: { color: '#7c3aed', r: 6.5 }, ProtectedSwitch: { color: '#7c3aed', r: 6.5 }, CurrentTransformer: { color: '#0d9488', r: 5 },
-  Structure: { color: '#6b7a90', r: 3 }, Junction: { color: '#6b7a90', r: 4.5 }, Meter: { color: '#6b7a90', r: 4.5 },
+const NET_LABEL = {
+  substations: 'Substations', power_transformers: 'Power transformers', distribution_transformers: 'Distribution transformers',
+  fuses: 'Fuses', load_break_switches: 'Load break switches', breakers: 'Breakers', sectionalizers: 'Sectionalizers', other_switches: 'Switches (type unknown)',
+  surge_arresters: 'Surge arresters', current_transformers: 'Current transformers', potential_transformers: 'Potential transformers',
+  busbars: 'Busbars', overhead_lines: 'Overhead lines', underground_lines: 'Underground lines', other_lines: 'Lines (type unknown)',
+  lines_33kv: '33 kV lines', lines_11kv: '11 kV lines', usage_points: 'Usage points', nodes: 'Connectivity nodes',
 };
-const topoGroupOf = (cls) => (cls === 'ACLineSegment' ? 'topoLines' : ['Structure', 'Junction', 'Meter'].includes(cls) ? 'topoStruct' : 'topoEquip');
+// shown only when the region has some (Haridwar's switches and lines carry no type)
+const ONLY_IF_ANY = new Set(['other_switches', 'other_lines']);
+const NET_STYLE = {
+  substations: { color: '#12294a', ss: true }, power_transformers: { color: '#2563eb', r: 7 }, distribution_transformers: { color: '#3b82f6', r: 3.5 },
+  fuses: { color: '#ea8a12', r: 3 }, load_break_switches: { color: '#8b5cf6', r: 4 }, breakers: { color: '#7c3aed', r: 5.5 }, sectionalizers: { color: '#db2777', r: 4.5 },
+  other_switches: { color: '#8b5cf6', r: 3 }, surge_arresters: { color: '#b45309', r: 3.5 }, current_transformers: { color: '#0d9488', r: 4 },
+  potential_transformers: { color: '#0891b2', r: 4 }, busbars: { color: '#111827', w: 5 }, overhead_lines: { color: '#3f5a86', w: 2 },
+  underground_lines: { color: '#8b5cf6', w: 2.5, dash: '6 4' }, other_lines: { color: '#64748b', w: 2 }, lines_33kv: { color: '#c2410c', w: 3 },
+  lines_11kv: { color: '#0e7490', w: 2.5 }, usage_points: { color: '#16a34a', r: 3.5 }, nodes: { color: '#94a3b8', r: 2 },
+};
+const NET_GROUPS = Object.keys(NET_STYLE);
+// Every line is ONE layer ('lines', drawn once). A line is shown when its type toggle, its voltage toggle and its
+// feeder checkbox are all on; the five toggles below are those type / voltage switches.
+const LINE_TOGGLES = ['overhead_lines', 'underground_lines', 'other_lines', 'lines_33kv', 'lines_11kv'];
+const fetchGroup = (g) => (LINE_TOGGLES.includes(g) ? 'lines' : g);
+// drawn bottom to top: lines first, then the devices on them
+const NET_ORDER = ['lines', 'busbars', ...NET_GROUPS.filter((g) => !LINE_TOGGLES.includes(g) && g !== 'busbars')];
+const DEFAULT_NET = Object.fromEntries(NET_GROUPS.map((g) => [g, g === 'substations' || LINE_TOGGLES.includes(g)]));
+const lineShown = (p, on, off) => {
+  const typeOn = p.assetClass === 'overhead_line' ? on.overhead_lines : p.assetClass === 'underground_line' ? on.underground_lines : on.other_lines;
+  const kvOn = p.kv == null ? (on.lines_33kv || on.lines_11kv) : p.kv >= 33 ? on.lines_33kv : on.lines_11kv;
+  return !!typeOn && !!kvOn && !off.has(p.feeder || '—');
+};
+const GREY = '#9ca3af'; // not energised / not connected, while a source is on
+const DEFAULT_OPS = { incidents: true, crews: true, trails: false, scans: true };
+const OPS = [['incidents', 'Incidents'], ['crews', 'Crews'], ['trails', 'Crew trails'], ['scans', 'Asset scans (crew QR, 7 days)']];
+const storeKey = (r) => `oms.map.toggles.v1.${r}`;
+function loadToggles(region) {
+  const none = { on: false, mrid: null };
+  try {
+    const v = JSON.parse(localStorage.getItem(storeKey(region)) || 'null');
+    if (v && typeof v === 'object') {
+      return { net: { ...DEFAULT_NET, ...(v.net || {}) }, ops: { ...DEFAULT_OPS, ...(v.ops || {}) }, feedersOff: Array.isArray(v.feedersOff) ? v.feedersOff : [],
+        source: v.source && typeof v.source === 'object' ? { on: !!v.source.on, mrid: v.source.mrid || null } : none };
+    }
+  } catch { /* storage blocked or bad JSON: defaults */ }
+  return { net: { ...DEFAULT_NET }, ops: { ...DEFAULT_OPS }, feedersOff: [], source: none };
+}
+function saveToggles(region, v) { try { localStorage.setItem(storeKey(region), JSON.stringify(v)); } catch { /* storage blocked */ } }
+const fmtDay = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+const ASSET_LABEL = { substation: 'Substation', usage_point: 'Usage point', node: 'Connectivity node' };
+const isTraceable = (p) => p && p.cls !== 'Substation' && p.cls !== 'Feeder' && !['substation', 'usage_point', 'node'].includes(p.assetClass);
+const feederSwatch = (mrid) => feederColor(mrid || '—');
+
+// One toggle group as Leaflet layers (canvas renderer, set on the map). The 'lines' group keeps every line in
+// items[] so the type / voltage / feeder toggles can show or hide each one without reloading.
+function buildGroup(group, fc, { idx, onPick }) {
+  const st = NET_STYLE[group] || {};
+  const lg = L.layerGroup();
+  const items = [];
+  for (const f of fc.features || []) {
+    const p = f.properties, g = f.geometry;
+    if (!g) continue;
+    const isLine = g.type !== 'Point';
+    let layer, base = null, latlng;
+    const tip = p.cls === 'Substation' ? (clean(p.name) || p.mrid) : `${p.cls} · ${realName(p.name) || p.mrid}`;
+    if (!isLine) {
+      const [lo, la] = g.coordinates; latlng = [la, lo];
+      if (st.ss) {
+        layer = L.marker(latlng, { icon: L.divIcon({ className: '', html: `<div class="mk-ss"><span class="mk-ss-d"></span><span class="mk-ss-l">${clean(p.name) || p.mrid}</span></div>`, iconSize: [14, 14], iconAnchor: [7, 7] }), zIndexOffset: 500, title: tip });
+      } else {
+        base = { radius: st.r || 3.5, color: '#ffffff', weight: 1, fillColor: st.color, fillOpacity: 0.95, opacity: 1 };
+        layer = L.circleMarker(latlng, base).bindTooltip(tip);
+      }
+    } else {
+      const ll = (g.type === 'MultiLineString' ? g.coordinates.flat() : g.coordinates).map(([lo, la]) => [la, lo]);
+      latlng = ll[0];
+      base = group === 'lines'
+        ? { color: feederSwatch(p.feeder), weight: p.kv >= 33 ? 3.2 : 2.4, opacity: 0.9, dashArray: p.assetClass === 'underground_line' ? '6 4' : null }
+        : { color: st.color, weight: st.w || 2.5, opacity: 0.9, dashArray: st.dash || null };
+      layer = L.polyline(ll, base).bindTooltip(tip, { sticky: true });
+    }
+    layer.on('click', () => onPick(p, latlng, isLine));
+    if (group === 'lines') items.push({ layer, p }); else layer.addTo(lg);
+    (idx[p.mrid] ||= []).push({ layer, isLine, base, orig: base, latlng, p });
+  }
+  return { lg, items: group === 'lines' ? items : null };
+}
+const frontAll = (lg) => lg.eachLayer((l) => (l.eachLayer ? frontAll(l) : l.bringToFront && l.bringToFront()));
+
 const SECTION_COLOR = '#ff6a00';
 const SIM_COLOR = '#7c3aed';  // what-if: devices that lose supply (a simulation, never live state)
 const TRACE_MAX_ZOOM = 17;     // fly-to-fit cap for any trace
@@ -67,25 +143,31 @@ const SCAN_ICON = () => L.divIcon({ className: '', html: '<div style="width:11px
 // mapFocus: { kind: 'scan', id, lat, lon, at } from another screen (Incidents' asset scans).
 export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const { t, lang } = useT();
-  const [net, setNet] = useState(null);
+  const [regionList, setRegionList] = useState(null); // GET /network/regions (null = loading)
+  const [regionId, setRegionId] = useState(REGION_DEFAULT);
+  const regionRef = useRef(REGION_DEFAULT);
+  const [feederList, setFeederList] = useState([]);   // feeders of the region, with equipment counts
+  const [netOn, setNetOn] = useState(() => loadToggles(REGION_DEFAULT).net);
+  const [feedersOff, setFeedersOff] = useState(() => new Set(loadToggles(REGION_DEFAULT).feedersOff));
+  const [layers, setLayers] = useState(() => loadToggles(REGION_DEFAULT).ops); // operations overlays
+  const [srcOn, setSrcOn] = useState(() => loadToggles(REGION_DEFAULT).source.on);       // "Use nearest busbar as source"
+  const [srcMrid, setSrcMrid] = useState(() => loadToggles(REGION_DEFAULT).source.mrid);   // picked busbar (null = the nearest)
+  const [sourceInfo, setSourceInfo] = useState(null);  // GET /network/source
+  const [energy, setEnergy] = useState(null);          // GET /network/energised, as sets
+  const [dq, setDq] = useState(null);                  // GET /network/data-quality
+  const [dqOpen, setDqOpen] = useState(false);
+  const [areas, setAreas] = useState([]);              // offline-map areas (api.mapRegions), for "Jump to area"
+  const srcMarker = useRef(null);
+  const [layerState, setLayerState] = useState({}); // `${region}|${group}` -> 'loading' | 'error'
+  const [version, setVersion] = useState(0);         // bumped when a layer finished loading
   const [inc, setInc] = useState([]);
   const [crews, setCrews] = useState([]);
   const [sel, setSel] = useState(null);
-  const [selFeeder, setSelFeeder] = useState(null);
-  const [layers, setLayers] = useState(Object.fromEntries(ALL.map(([k, , on]) => [k, on])));
-  // Raw GIS lines inside an imported-topology area are hidden by default (the
-  // topology draws them, cleaned). Once the user toggles "HT network" /
-  // "Feeder lines" themselves, that choice covers those segments too.
-  const [rawTouched, setRawTouched] = useState({ htLines: false, feeders: false });
-  const [rawUnderTopo, setRawUnderTopo] = useState({ htLines: 0, feeders: 0 });
-  const [rawNoteDismissed, setRawNoteDismissed] = useState(false);
   const [ready, setReady] = useState(false);
   const [query, setQuery] = useState('');
+  const [netHits, setNetHits] = useState([]);
   const [openResults, setOpenResults] = useState(false);
-  const [topo, setTopo] = useState(null);       // GeoJSON from /api/network/topology (null = loading)
   const [trace, setTrace] = useState(null);     // result of /api/network/section/:mrid
-  const [regions, setRegions] = useState([]);   // regions from /api/map/regions (substations, zones, divisions)
-  const [regionId, setRegionId] = useState('');
   const [basemapDown, setBasemapDown] = useState(false); // in-house basemap could not load; OMS layers still shown
   const [traceBusy, setTraceBusy] = useState(false);
   const [trailWin, setTrailWin] = useState(DEFAULT_WINDOW); // how far back trails reach
@@ -94,23 +176,39 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const [trailBusy, setTrailBusy] = useState(false);
   const [trailFailed, setTrailFailed] = useState(false);
   const [scans, setScans] = useState([]);                   // crew QR asset scans (last 7 days)
+  const [regionsFailed, setRegionsFailed] = useState(false);
 
   const boxRef = useRef();
   const mapRef = useRef(null);
-  const groups = useRef({});
+  const groups = useRef({});        // operations overlays: incidents, crews, trails, scans
+  const cache = useRef({});         // `${region}|${group}` -> { lg, sub }
+  const inflight = useRef(new Set());
   const crewMarkers = useRef(new Map()); // crew id -> { m, crew, at, heading, raf }
-  const feederIdx = useRef({});
-  const rawSegs = useRef({ htLines: [], feeders: [] }); // raw GIS segments, see the build effect
   const hiRef = useRef(null);
-  const topoIdx = useRef({});       // mrid -> { layer, isLine, base, latlng }
+  const topoIdx = useRef({});       // mrid -> [{ layer, isLine, base, latlng, p }] for every loaded network feature
   const traceLayer = useRef(null);  // origin / boundary markers for the active trace
   const selRef = useRef(null); selRef.current = sel;
   const trailsOnRef = useRef(false), trailCrewRef = useRef(null), trailWinRef = useRef(DEFAULT_WINDOW);
   const trailTimers = useRef({}), trailFit = useRef(null);
 
-  useEffect(() => { api.network().then(setNet).catch(() => setNet({ error: true })); }, []);
-  useEffect(() => { api.networkTopology().then(setTopo).catch(() => setTopo({ error: true })); }, []);
-  useEffect(() => { api.mapRegions().then((r) => setRegions(r.regions || [])).catch(() => {}); }, []);
+  useEffect(() => { api.networkRegions().then((r) => setRegionList(r.regions || [])).catch(() => { setRegionList([]); setRegionsFailed(true); }); }, []);
+  useEffect(() => { setFeederList([]); api.networkLayerCounts(regionId).then((r) => setFeederList(r.feeders || [])).catch(() => {}); }, [regionId]);
+  // each region remembers its own toggles in this browser
+  useEffect(() => { saveToggles(regionRef.current, { net: netOn, ops: layers, feedersOff: [...feedersOff], source: { on: srcOn, mrid: srcMrid } }); }, [netOn, layers, feedersOff, srcOn, srcMrid]);
+  useEffect(() => { setSourceInfo(null); setEnergy(null); setDq(null); api.networkSource(regionId).then(setSourceInfo).catch(() => setSourceInfo({ supported: false, reason: 'could not load the source', candidates: [] })); }, [regionId]);
+  useEffect(() => { if (dqOpen && !dq) api.networkDataQuality(regionId).then(setDq).catch(() => {}); }, [dqOpen, dq, regionId]);
+  useEffect(() => { api.mapRegions().then((r) => setAreas(r.regions || [])).catch(() => {}); }, []);
+  // the busbar in use: the picked one if it is still a candidate, else the nearest
+  const candidates = sourceInfo?.candidates || [];
+  const chosen = sourceInfo?.supported ? (candidates.find((c) => c.mrid === srcMrid) || sourceInfo.default) : null;
+  const chosenMrid = chosen?.mrid;
+  const srcActive = srcOn && !!chosen;
+  useEffect(() => {
+    if (!srcActive) { setEnergy(null); return undefined; }
+    let dead = false;
+    api.networkEnergised(regionId, chosenMrid).then((r) => { if (!dead) setEnergy({ source: r.source, counts: r.counts, off: new Set([...r.deEnergised, ...r.notConnected]) }); }).catch(() => { if (!dead) setEnergy(null); });
+    return () => { dead = true; };
+  }, [srcActive, chosenMrid, regionId]);
   const loadLive = () => { api.incidents().then(setInc); api.crews().then(setCrews); };
   useEffect(() => { loadLive(); }, []);
   useLiveRefresh(['oms.incident.updated', 'oms.incident.created'], () => api.incidents().then(setInc));
@@ -130,93 +228,35 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   }, []);
   useEffect(() => { if (sel && sel.kind === 'incident') setSel((s) => ({ ...s, ...(inc.find((i) => i.id === s.id) || {}) })); }, [inc]); // eslint-disable-line
 
-  const topoOk = !!(topo && !topo.error && topo.features && topo.features.length);
-  // Substations with imported topology, from the API -- nothing here names a place.
-  const topoAreas = topoOk ? topo.meta?.areas || [] : [];
-  const topoTitle = topoAreas.length === 1 ? t('map.topoOne', { name: clean(topoAreas[0].name) || topoAreas[0].code })
-    : topoAreas.length > 1 ? t('map.topoMany', { n: topoAreas.length }) : t('map.topoNone');
-  const topoCounts = useMemo(() => {
-    const m = { topoLines: 0, topoStruct: 0, topoEquip: 0 };
-    if (topoOk) topo.features.forEach((f) => { m[topoGroupOf(f.properties.cls)]++; });
-    return m;
-  }, [topo, topoOk]);
+  const region = regionList?.find((r) => r.id === regionId) || null;
+  const counts = region?.counts || {};
+  const drawn = region?.drawn || {};
+  const regionBounds = region?.bbox?.every(Number.isFinite) ? L.latLngBounds([region.bbox[1], region.bbox[0]], [region.bbox[3], region.bbox[2]]) : null;
 
-  const feeders = useMemo(() => {
-    if (!net || !net.feederLines) return {};
-    const m = {};
-    net.feederLines.forEach((l) => {
-      const k = l.feeder || '—';
-      if (!m[k]) m[k] = { name: k, kv: l.kv, ss: l.ss, segs: 0, km: 0, color: feederColor(k), minLat: 90, maxLat: -90, minLon: 180, maxLon: -180 };
-      m[k].segs++;
-      for (let i = 0; i < l.path.length; i++) {
-        const [la, lo] = l.path[i];
-        m[k].minLat = Math.min(m[k].minLat, la); m[k].maxLat = Math.max(m[k].maxLat, la);
-        m[k].minLon = Math.min(m[k].minLon, lo); m[k].maxLon = Math.max(m[k].maxLon, lo);
-        if (i < l.path.length - 1) m[k].km += hav(l.path[i], l.path[i + 1]);
-      }
-    });
-    return m;
-  }, [net]);
-
-  // searchable index over every dataset — assets, circuits, plus live incidents & crews
-  const searchIndex = useMemo(() => {
-    if (!net) return [];
-    const out = [];
-    // Every topology feature, found by its name or its mRID (Haridwar fuses
-    // have no name). The sub-line carries the mRID so same-named devices can
-    // be told apart; when the label already is the mRID, the class alone.
-    // twins: base mRID (without the importer's #2, #3 suffix) -> entries.
-    const twins = {};
-    if (topoOk) topo.features.forEach((f) => {
-      const p = f.properties;
-      const [lo, la] = f.geometry.type === 'Point' ? f.geometry.coordinates : f.geometry.coordinates[0];
-      const named = realName(p.name) && p.name !== p.mrid;
-      const it = { type: 'CIM', kind: 'topo', label: named ? String(p.name) : p.mrid, mrid: p.mrid,
-        sub: named ? `${p.cls} · ${p.mrid}` : p.cls, lat: la, lon: lo, ref: { ...p, lat: la, lon: lo } };
-      out.push(it);
-      (twins[p.mrid.replace(/#\d+$/, '')] ||= []).push(it);
-    });
-    // A flat-layer asset that is also imported topology (mRID = class prefix +
-    // its id) is listed only when it would look different: a name the
-    // topology result does not show, or a visibly different spot on the map.
-    const looksSame = (prefix, a, label) => {
-      const ts = twins[prefix + a.id]; if (!ts) return false;
-      const t = ts.reduce((b, x) => (hav([a.lat, a.lon], [x.lat, x.lon]) < hav([a.lat, a.lon], [b.lat, b.lon]) ? x : b));
-      const sameName = String(label) === String(a.id) || String(label) === t.label;
-      return sameName && hav([a.lat, a.lon], [t.lat, t.lon]) * 1000 < TWIN_SAME_SPOT_M;
-    };
-    const push = (type, kind, label, ref, sub, prefix) => label && !(prefix && looksSame(prefix, ref, label))
-      && out.push({ type, kind, label: String(label), sub, lat: ref.lat, lon: ref.lon, ref });
-    net.substations.forEach((s) => push('Substation', 'ss', clean(s.name) || s.name, s, s.name));
-    net.powerTx.forEach((a) => push('Power Txr', 'ptx', realName(a.name) || 'Power transformer', a, undefined, 'PT:'));
-    net.distTx.forEach((a) => push('DTR', 'dt', realName(a.name) || a.id, a, a.feeder, 'DT:'));
-    net.switches.forEach((a) => push('Switch', 'switch', realName(a.name) || a.id, a, undefined, 'SW:'));
-    net.rmus.forEach((a) => push('RMU', 'rmu', a.id || realName(a.name), a, undefined, 'RMU:'));
-    net.fuses.forEach((a) => push('Fuse', 'fuse', a.id || realName(a.name), a, undefined, 'FUSE:'));
-    Object.values(feeders).forEach((f) => out.push({ type: 'Feeder', kind: 'feeder', label: f.name, sub: (f.kv || 11) + ' kV', ref: f }));
-    return out;
-  }, [net, feeders, topo]); // eslint-disable-line
-
+  // live search over incidents and crews (network rows are searched in the database, below)
   const liveIndex = useMemo(() => {
     const out = [];
     inc.forEach((i) => i.lat && i.lon && out.push({ type: 'Incident', kind: 'incident', label: i.id, sub: i.zone, lat: i.lat, lon: i.lon, ref: i }));
     crews.forEach((c) => c.lat && c.lon && out.push({ type: 'Crew', kind: 'crew', label: c.name, sub: tOr(`map.cs.${c.status}`, (c.status || '').replace('_', ' ')), lat: c.lat, lon: c.lon, ref: c }));
     return out;
   }, [inc, crews, lang]);
-
-  const RANK = { Substation: 0, Feeder: 1, Incident: 2, Crew: 3, CIM: 3.5, 'Power Txr': 4, DTR: 5, Switch: 6, RMU: 7, Fuse: 8 };
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) { setNetHits([]); return undefined; }
+    let dead = false;
+    const id = setTimeout(() => {
+      api.networkSearch(regionId, q).then((r) => { if (!dead) setNetHits(r.results || []); }).catch(() => { if (!dead) setNetHits([]); });
+    }, 200);
+    return () => { dead = true; clearTimeout(id); };
+  }, [query, regionId]);
   const results = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
-    const hits = [];
-    for (const it of [...liveIndex, ...searchIndex]) {
-      const i = it.label.toLowerCase().indexOf(q);
-      const m = i === -1 && it.mrid ? it.mrid.toLowerCase().indexOf(q) : -1; // topology: the mRID too
-      if (i !== -1 || m !== -1) hits.push({ ...it, starts: i === 0 || m === 0 });
-    }
-    hits.sort((a, b) => (b.starts - a.starts) || ((RANK[a.type] ?? 9) - (RANK[b.type] ?? 9)) || a.label.localeCompare(b.label));
-    return hits.slice(0, 30);
-  }, [query, searchIndex, liveIndex]); // eslint-disable-line
+    const live = liveIndex.filter((it) => it.label.toLowerCase().includes(q))
+      .sort((a, b) => (b.label.toLowerCase().startsWith(q) - a.label.toLowerCase().startsWith(q)) || a.label.localeCompare(b.label));
+    const net = netHits.map((h) => ({ type: h.type, kind: 'net', label: String(h.label), sub: h.label !== h.mrid ? h.mrid : (h.assetClass || ''), lat: h.lat, lon: h.lon, bbox: h.bbox, group: h.group, ref: h }));
+    return [...live, ...net].slice(0, 30);
+  }, [query, liveIndex, netHits]);
   const [activeIdx, setActiveIdx] = useState(0);
   // Move focus to the details panel when a feature is chosen (search, or Enter on a marker),
   // so keyboard and screen-reader users land on what they opened.
@@ -226,11 +266,10 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
 
   // create the Leaflet map once
   useEffect(() => {
-    if (!net || net.error || mapRef.current || !boxRef.current) return;
-    const b = net.bounds;
-    const bounds = L.latLngBounds([b.minLat, b.minLon], [b.maxLat, b.maxLon]);
-    const map = L.map(boxRef.current, { preferCanvas: true, zoomControl: false, attributionControl: true, maxZoom: 19, zoomSnap: 0.25, wheelPxPerZoomLevel: 90 });
-    map.fitBounds(bounds.pad(0.05));
+    if (mapRef.current || !boxRef.current) return undefined;
+    // canvas renderer for every network layer; tolerance makes thin lines easy to click
+    const map = L.map(boxRef.current, { preferCanvas: true, renderer: L.canvas({ padding: 0.5, tolerance: 6 }), zoomControl: false, attributionControl: true, maxZoom: 19, zoomSnap: 0.25, wheelPxPerZoomLevel: 90 });
+    map.setView([30.2955, 78.0735], 14); // Dehradun until the region's box arrives
     // role=application makes NVDA/JAWS switch to focus mode on the map, so the arrow / + / - keys reach
     // Leaflet's keyboard panning and zoom instead of being used for reading (WCAG 2.1.1).
     const box = map.getContainer();
@@ -238,10 +277,8 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     box.setAttribute('aria-roledescription', tt('map.ariaRole'));
     box.setAttribute('aria-label', tt('map.ariaMap'));
     // Basemap: vector map from the in-house map server, reached through the OMS backend (/api/map), so the
-    // normal login protects it and nothing is loaded from the public internet. transformRequest attaches the
-    // Bearer token to every map request (style, tiles, fonts). Leaflet layers (feeders, crews...) draw on top.
-    // A basemap failure (map server down, style 4xx/5xx, WebGL missing) must never take the OMS layers down with it:
-    // the map shows a notice instead, and only with VITE_BASEMAP_FALLBACK=osm loads OpenStreetMap from the internet.
+    // normal login protects it and nothing is loaded from the public internet. A basemap failure must never
+    // take the OMS layers down with it: the map shows a notice instead (VITE_BASEMAP_FALLBACK=osm: OpenStreetMap).
     let alive = true, gl = null, glLoaded = false, failed = false;
     const basemapFailed = (why) => {
       if (!alive || failed) return;
@@ -258,111 +295,94 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
         transformRequest: (url) => (new URL(url, location.href).pathname.startsWith('/api/map/') ? { url, headers: authHeader() } : undefined),
       }).addTo(map);
       const glMap = gl.getMaplibreMap();
-      let tileErrors = 0; // consecutive tile failures since the last tile that loaded
+      let tileErrors = 0;
       glMap.on('load', () => { glLoaded = true; });
       glMap.on('data', (e) => { if (e?.tile) tileErrors = 0; });
-      // Before the first load, an error that is not about one tile means the style or its sources failed.
-      // After it, 10 tile failures in a row (map server gone mid-session) count as the basemap failing too.
       glMap.on('error', (e) => {
         if (!e?.tile) { if (!glLoaded) basemapFailed(e?.error || e); }
         else if (glLoaded && ++tileErrors >= 10) basemapFailed(e?.error || e);
       });
     } catch (e) { basemapFailed(e); }
-    map.attributionControl.setPrefix(false); // drop the "Leaflet" prefix; the corner shows only our own credit
+    map.attributionControl.setPrefix(false);
     L.control.zoom({ position: 'topright', zoomInTitle: t('map.zoomIn'), zoomOutTitle: t('map.zoomOut') }).addTo(map);
-    mapRef.current = map;
-    map.__bounds = bounds;
-    setReady(true);
-    return () => { alive = false; map.remove(); mapRef.current = null; };
-  }, [net]);
-
-  // build static network layers once the map exists
-  useEffect(() => {
-    if (!ready || !mapRef.current || !net || groups.current.built) return;
-    const map = mapRef.current;
-    const mk = () => L.layerGroup();
-    ['htLines', 'feeders', 'substations', 'powerTx', 'distTx', 'switches', 'rmus', 'fuses', 'htLinesTopo', 'feedersTopo'].forEach((k) => (groups.current[k] = mk()));
-
-    // Raw segments are remembered so the effect below can move the ones that
-    // imported topology already draws into htLinesTopo / feedersTopo.
-    rawSegs.current = { htLines: [], feeders: [] };
-    net.htLines.forEach((l, index) => {
-      const pl = L.polyline(l.path, { color: '#3f5a86', weight: 2, opacity: 0.9, interactive: false }).addTo(groups.current.htLines);
-      rawSegs.current.htLines.push({ index, layers: [pl] });
-    });
-
-    feederIdx.current = {};
-    net.feederLines.forEach((l, index) => {
-      const col = feederColor(l.feeder);
-      // wide, invisible "hit" line so the feeder is easy to hover/click...
-      const hit = L.polyline(l.path, { color: col, weight: 14, opacity: 0, interactive: true });
-      hit.on('click', () => pickFeeder(l.feeder));
-      hit.bindTooltip(`${l.feeder || tt('map.feeder')} · ${l.kv || 11} kV`, { sticky: true });
-      hit.addTo(groups.current.feeders);
-      // ...and the thin, visible line drawn on top
-      const pl = L.polyline(l.path, { color: col, weight: 3, opacity: 0.92, interactive: false });
-      pl.addTo(groups.current.feeders);
-      (feederIdx.current[l.feeder] = feederIdx.current[l.feeder] || []).push(pl);
-      rawSegs.current.feeders.push({ index, layers: [hit, pl] });
-    });
-
-    net.fuses.forEach((a) => L.circleMarker([a.lat, a.lon], { radius: 2.5, color: '#b98a5e', weight: 0, fillOpacity: 0.85 }).addTo(groups.current.fuses));
-    net.rmus.forEach((a) => L.circleMarker([a.lat, a.lon], { radius: 3, color: '#7a9e2e', weight: 0, fillOpacity: 0.9 }).on('click', () => select('rmu', a, 'RMU')).addTo(groups.current.rmus));
-    net.switches.forEach((a) => L.circleMarker([a.lat, a.lon], { radius: 2.8, color: '#8b5cf6', weight: 0, fillOpacity: 0.85 }).on('click', () => select('switch', a, realName(a.name) || a.id || 'Switch')).addTo(groups.current.switches));
-    net.distTx.forEach((a) => L.circleMarker([a.lat, a.lon], { radius: 3, color: '#3b82f6', weight: 0, fillOpacity: 0.85 }).bindTooltip(realName(a.name) || 'DTR').on('click', () => select('dt', a, realName(a.name) || 'DTR')).addTo(groups.current.distTx));
-    net.powerTx.forEach((a) => L.marker([a.lat, a.lon], { icon: L.divIcon({ className: '', html: '<div class="mk-ptx"></div>', iconSize: [12, 12] }), title: tt('map.ttPowerTx', { name: realName(a.name) || '' }).trim() }).on('click', () => select('ptx', a, realName(a.name) || 'Power Txr')).addTo(groups.current.powerTx));
-    net.substations.forEach((s) => L.marker([s.lat, s.lon], { icon: L.divIcon({ className: '', html: `<div class="mk-ss"><span class="mk-ss-d"></span><span class="mk-ss-l">${clean(s.name)}</span></div>`, iconSize: [14, 14], iconAnchor: [7, 7] }), zIndexOffset: 500, title: tt('map.ttSubstation', { name: clean(s.name) }) }).on('click', () => select('ss', s, s.name)).addTo(groups.current.substations));
-
-    groups.current.incidents = mk();
-    groups.current.crews = mk();
-    groups.current.trails = mk();
-    groups.current.scans = mk();
+    ['incidents', 'crews', 'trails', 'scans'].forEach((k) => (groups.current[k] = L.layerGroup()));
     crewMarkers.current.clear();
     groups.current.built = true;
-    // add the default-on layers
-    ALL.forEach(([k, , on]) => { if (on && groups.current[k]) groups.current[k].addTo(map); });
-  }, [ready, net]); // eslint-disable-line
+    mapRef.current = map;
+    box.__omsMap = map; // test hook: lets a browser check read the map bounds
+    setReady(true);
+    return () => { alive = false; map.remove(); mapRef.current = null; };
+  }, [regionList === null]); // eslint-disable-line -- the map box exists only once the regions have loaded
 
-  // build the CIM topology layers once both the map and the GeoJSON exist
+  // fit the region's box: on open (Dehradun, every time) and on every region switch
+  const fittedFor = useRef(null);
   useEffect(() => {
-    if (!ready || !mapRef.current || !topoOk || groups.current.topoBuilt) return;
     const map = mapRef.current;
-    ['topoLines', 'topoStruct', 'topoEquip'].forEach((k) => (groups.current[k] = L.layerGroup()));
-    topoIdx.current = {};
-    const bounds = L.latLngBounds([]);
-    topo.features.forEach((f) => {
-      const p = f.properties, grp = groups.current[topoGroupOf(p.cls)];
-      if (f.geometry.type === 'LineString') {
-        const latlngs = f.geometry.coordinates.map(([lo, la]) => [la, lo]);
-        latlngs.forEach((ll) => bounds.extend(ll));
-        // coloured by the assigned feeder (cleaned, from network.feeders) with the
-        // same hash as the raw feeder layer; teal when the line has no feeder
-        const base = { color: p.feederId ? feederColor(p.feederId) : '#0e7490', weight: 3, opacity: 0.9 };
-        // wide invisible line so a thin cable is easy to click, thin visible line on top
-        const hit = L.polyline(latlngs, { color: '#0e7490', weight: 14, opacity: 0, interactive: true });
-        hit.on('click', () => selectTopo(p, latlngs[0]));
-        hit.bindTooltip(`${p.cls} · ${realName(p.name) || p.mrid}`, { sticky: true });
-        hit.addTo(grp);
-        const pl = L.polyline(latlngs, { ...base, interactive: false }).addTo(grp);
-        topoIdx.current[p.mrid] = { layer: pl, isLine: true, base, latlng: latlngs[0] };
-      } else {
-        const [lo, la] = f.geometry.coordinates;
-        bounds.extend([la, lo]);
-        const st = TOPO_STYLE[p.cls] || { color: '#6b7a90', r: 3.5 };
-        const base = { radius: st.r, color: '#ffffff', weight: 1.4, fillColor: st.color, fillOpacity: 0.95, opacity: 1 };
-        const m = L.circleMarker([la, lo], base);
-        m.bindTooltip(`${p.cls} · ${realName(p.name) || p.mrid}`);
-        m.on('click', () => pickTopoAt(p, [la, lo]));
-        m.addTo(grp);
-        topoIdx.current[p.mrid] = { layer: m, isLine: false, base, latlng: [la, lo], p };
+    if (!ready || !map || !regionBounds || fittedFor.current === regionId) return;
+    fittedFor.current = regionId;
+    map.fitBounds(regionBounds.pad(0.05), { animate: false });
+  }, [ready, regionList, regionId]); // eslint-disable-line
+
+  // Network layers: load a toggled group once, then show / hide it; only the current region is on the map.
+  useEffect(() => {
+    const map = mapRef.current; if (!ready || !map) return;
+    const want = new Set(NET_GROUPS.filter((g) => netOn[g]).map(fetchGroup));
+    for (const fg of want) {
+      const key = `${regionId}|${fg}`;
+      if (cache.current[key] || inflight.current.has(key) || layerState[key] === 'error') continue;
+      inflight.current.add(key);
+      setLayerState((s) => ({ ...s, [key]: 'loading' }));
+      api.networkLayer(regionId, fg).then((fc) => {
+        cache.current[key] = buildGroup(fg, fc, { idx: topoIdx.current, onPick: pickNet });
+        setLayerState((s) => { const n = { ...s }; delete n[key]; return n; });
+      }).catch(() => setLayerState((s) => ({ ...s, [key]: 'error' })))
+        .finally(() => { inflight.current.delete(key); setVersion((v) => v + 1); });
+    }
+    let added = false;
+    for (const [key, e] of Object.entries(cache.current)) {
+      const [r, fg] = key.split('|');
+      const on = r === regionId && want.has(fg);
+      if (e.items) { // lines: each one is shown when its type, voltage and feeder toggles are all on
+        for (const it of e.items) {
+          const show = on && lineShown(it.p, netOn, feedersOff), has = e.lg.hasLayer(it.layer);
+          if (show && !has) { e.lg.addLayer(it.layer); added = true; } else if (!show && has) e.lg.removeLayer(it.layer);
+        }
       }
+      if (on && !map.hasLayer(e.lg)) { e.lg.addTo(map); added = true; }
+      if (!on && map.hasLayer(e.lg)) map.removeLayer(e.lg);
+    }
+    // canvas draws in add order: keep devices above lines after anything new was added
+    if (added) NET_ORDER.slice(1).forEach((fg) => { const e = cache.current[`${regionId}|${fg}`]; if (e && map.hasLayer(e.lg)) frontAll(e.lg); });
+  }, [netOn, feedersOff, regionId, ready, version, regionList, layerState]); // eslint-disable-line
+
+  // The source marker, and grey for what the chosen source does not energise (off: topology only, normal colours).
+  useEffect(() => {
+    const map = mapRef.current; if (!map) return undefined;
+    if (srcMarker.current) { map.removeLayer(srcMarker.current); srcMarker.current = null; }
+    if (!srcActive || !Number.isFinite(chosen?.lat)) return undefined;
+    srcMarker.current = L.marker([chosen.lat, chosen.lon], { icon: L.divIcon({ className: '', html: '<div class="mk-source" data-source="1">⚡</div>', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 2800 })
+      .bindTooltip(`Source: ${chosen.name || chosen.mrid} · ${chosen.mrid} · ${chosen.voltageKv ?? '?'} kV`).addTo(map);
+    return () => { if (srcMarker.current) { map.removeLayer(srcMarker.current); srcMarker.current = null; } };
+  }, [srcActive, chosenMrid, ready]); // eslint-disable-line
+  const energyOff = energy ? energy.off : null;
+  useEffect(() => {
+    Object.entries(topoIdx.current).forEach(([mrid, list]) => list.forEach((tl) => {
+      if (!tl.orig || !tl.layer.setStyle) return;
+      const grey = !!energyOff && energyOff.has(mrid);
+      const next = grey ? (tl.isLine ? { ...tl.orig, color: GREY, opacity: 0.55 } : { ...tl.orig, fillColor: GREY, fillOpacity: 0.55, opacity: 0.6 }) : tl.orig;
+      if (tl.base !== next) { tl.base = next; tl.layer.setStyle(next); }
+    }));
+  }, [energyOff, version]);
+
+  // operations overlays on / off
+  useEffect(() => {
+    const map = mapRef.current; if (!map || !groups.current.built) return;
+    Object.entries(layers).forEach(([k, on]) => {
+      const g = groups.current[k]; if (!g) return;
+      if (on && !map.hasLayer(g)) g.addTo(map);
+      if (!on && map.hasLayer(g)) map.removeLayer(g);
     });
-    map.__topoBounds = bounds.isValid() ? bounds : null;
-    groups.current.topoBuilt = true;
-    // devices drawn above lines: topoEquip is added after topoLines
-    groups.current.topo = L.layerGroup([groups.current.topoLines, groups.current.topoEquip]);
-    ['topo', 'topoStruct'].forEach((k) => { if (layers[k]) groups.current[k].addTo(map); });
-  }, [ready, topo]); // eslint-disable-line
+  }, [layers, ready]);
 
   // Trace highlight, one effect for the three trace kinds (trace.kind):
   //   section  -- the electrical section, origin and boundary switches
@@ -385,29 +405,31 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
       marks: trace.boundarySwitches.map((b) => [b.cim_mrid, tt('map.ttBoundary', { cls: b.cim_class, name: realName(b.name) || b.cim_mrid })]) };
   }, [trace, lang]); // lang: the tooltips are translated
   useEffect(() => {
-    const map = mapRef.current; if (!map || !groups.current.topoBuilt) return;
+    const map = mapRef.current; if (!map) return;
     if (traceLayer.current) { map.removeLayer(traceLayer.current); traceLayer.current = null; }
     const idx = topoIdx.current;
     const v = traceView;
     const marked = new Set(v ? v.marks.map(([m]) => m) : []);
-    Object.entries(idx).forEach(([mrid, t]) => {
-      if (!v) { t.layer.setStyle(t.base); return; }
+    Object.entries(idx).forEach(([mrid, list]) => list.forEach((tl) => {
+      if (!tl.base || !tl.layer.setStyle) return; // substation markers are not restyled
+      if (!v) { tl.layer.setStyle(tl.base); return; }
       const hit = v.hit.has(mrid) || marked.has(mrid) || mrid === v.origin;
-      if (t.isLine) t.layer.setStyle(hit ? { color: v.color, weight: 6, opacity: 1 } : { ...t.base, opacity: 0.2 });
-      else t.layer.setStyle(hit ? { ...t.base, fillColor: v.color, radius: t.base.radius + 2, fillOpacity: 1 } : { ...t.base, fillOpacity: 0.2, opacity: 0.3 });
-      if (hit && t.layer.bringToFront) t.layer.bringToFront();
-    });
+      if (tl.isLine) tl.layer.setStyle(hit ? { color: v.color, weight: 6, opacity: 1 } : { ...tl.base, opacity: 0.2 });
+      else tl.layer.setStyle(hit ? { ...tl.base, fillColor: v.color, radius: tl.base.radius + 2, fillOpacity: 1 } : { ...tl.base, fillOpacity: 0.2, opacity: 0.3 });
+      if (hit && tl.layer.bringToFront && map.hasLayer(tl.layer)) tl.layer.bringToFront();
+    }));
     if (!v) return;
+    const first = (m) => (idx[m] || [])[0];
     const g = L.layerGroup();
     const mkIcon = (cls, size) => L.divIcon({ className: '', html: `<div class="${cls}"></div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
-    const o = idx[v.origin];
+    const o = first(v.origin);
     if (o) L.marker(o.latlng, { icon: mkIcon('mk-origin', 22), zIndexOffset: 3000 }).bindTooltip(v.originTip).addTo(g);
-    v.marks.forEach(([m, tip]) => { const t = idx[m]; if (t) L.marker(t.latlng, { icon: mkIcon('mk-bound', 20), zIndexOffset: 2500 }).bindTooltip(tip).addTo(g); });
+    v.marks.forEach(([m, tip]) => { const tl = first(m); if (tl) L.marker(tl.latlng, { icon: mkIcon('mk-bound', 20), zIndexOffset: 2500 }).bindTooltip(tip).addTo(g); });
     g.addTo(map); traceLayer.current = g;
-    const pts = [...v.hit, ...marked, v.origin].map((m) => idx[m]).filter(Boolean).flatMap((t) => (t.isLine ? t.layer.getLatLngs() : [t.latlng]));
+    const pts = [...v.hit, ...marked, v.origin].map(first).filter(Boolean).flatMap((tl) => (tl.isLine ? tl.layer.getLatLngs() : [tl.latlng]));
     // capped: a tiny section must not zoom in past street level
     if (pts.length) map.flyToBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: TRACE_MAX_ZOOM, duration: 0.6 });
-  }, [traceView, ready, topo]); // eslint-disable-line
+  }, [traceView, ready, version, energyOff]); // eslint-disable-line
 
   // rebuild incident markers on live updates
   useEffect(() => {
@@ -498,43 +520,6 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     live.forEach((e, id) => { if (!seen.has(id)) { cancelAnimationFrame(e.raf); g.removeLayer(e.m); live.delete(id); } });
   }, [crews, ready]);
 
-  // Sort raw segments: one whose own line was imported into the topology (the
-  // API lists them by index, matched by id -- not by position) is already
-  // drawn, cleaned, by the topology layer, so it moves to htLinesTopo /
-  // feedersTopo. Every other raw line stays exactly as before.
-  useEffect(() => {
-    if (!ready || !groups.current.built) return;
-    const imported = topoOk ? topo.meta?.rawImported || {} : {};
-    const sets = { htLines: new Set(imported.htLines || []), feeders: new Set(imported.feederLines || []) };
-    const moved = { htLines: 0, feeders: 0 };
-    for (const k of ['htLines', 'feeders']) {
-      for (const seg of rawSegs.current[k]) {
-        const hide = sets[k].has(seg.index);
-        const [from, to] = hide ? [groups.current[k], groups.current[`${k}Topo`]] : [groups.current[`${k}Topo`], groups.current[k]];
-        seg.layers.forEach((pl) => { if (from.hasLayer(pl)) { from.removeLayer(pl); to.addLayer(pl); } });
-        if (hide) moved[k]++;
-      }
-    }
-    setRawUnderTopo(moved);
-  }, [ready, topo]); // eslint-disable-line
-
-  // toggle layers on/off
-  useEffect(() => {
-    const map = mapRef.current; if (!map || !groups.current.built) return;
-    Object.entries(layers).forEach(([k, on]) => {
-      const g = groups.current[k]; if (!g) return;
-      if (on && !map.hasLayer(g)) g.addTo(map);
-      if (!on && map.hasLayer(g)) map.removeLayer(g);
-    });
-    // raw segments under imported topology: only on an explicit user choice
-    ['htLines', 'feeders'].forEach((k) => {
-      const g = groups.current[`${k}Topo`]; if (!g) return;
-      const on = layers[k] && rawTouched[k];
-      if (on && !map.hasLayer(g)) g.addTo(map);
-      if (!on && map.hasLayer(g)) map.removeLayer(g);
-    });
-  }, [layers, rawTouched, ready]);
-
   // ---- crew trails ---------------------------------------------------------------
   // The path each crew's phone has reported (GET /mobile/crews/:id/track), drawn from the
   // server's stored fixes -- including ones the phone recorded offline and uploaded later.
@@ -612,52 +597,38 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     else trailFit.current = id;
   }
 
-  // highlight the selected feeder circuit
-  useEffect(() => {
-    Object.entries(feederIdx.current).forEach(([name, arr]) => {
-      const on = !selFeeder || name === selFeeder;
-      arr.forEach((pl) => pl.setStyle({ weight: name === selFeeder ? 5.5 : 3, opacity: on ? 0.95 : 0.12 }));
-    });
-  }, [selFeeder]);
-
-  function select(kind, obj, label) { setTrace(null); setSel({ kind, label, ...obj }); if (kind !== 'feeder') setSelFeeder(null); }
-  function selectTopo(p, latlng) { setTrace(null); setSel({ kind: 'topo', label: realName(p.name) || p.mrid, ...p, lat: latlng[0], lon: latlng[1] }); setSelFeeder(null); }
-  // A click on a topology device that shares its spot with others (in the GIS data a switch
-  // or fuse is often recorded on the same pole as its transformer, so only the top dot can be
-  // clicked): list every visible device there and let the user pick, instead of guessing.
-  function pickTopoAt(p, latlng) {
-    const map = mapRef.current, here = L.latLng(latlng);
-    const stacked = Object.values(topoIdx.current)
-      .filter((x) => !x.isLine && map && map.hasLayer(x.layer) && here.distanceTo(x.latlng) <= STACK_M)
+  function select(kind, obj, label) { setTrace(null); setSel({ kind, label, ...obj }); }
+  function selectNet(p, latlng) { setTrace(null); setSel({ kind: 'net', label: p.cls === 'Substation' ? (clean(p.name) || p.mrid) : (realName(p.name) || p.mrid), ...p, lat: latlng?.[0], lon: latlng?.[1] }); }
+  // A click on a device that shares its spot with others: list every visible device there and let the
+  // user pick, instead of guessing which one was meant.
+  function pickNet(p, latlng, isLine) {
+    const map = mapRef.current;
+    if (isLine || !map) return selectNet(p, latlng);
+    const here = L.latLng(latlng);
+    const seen = new Set();
+    const stacked = Object.values(topoIdx.current).flat()
+      .filter((x) => !x.isLine && map.hasLayer(x.layer) && here.distanceTo(x.latlng) <= STACK_M && !seen.has(x.p.mrid) && seen.add(x.p.mrid))
       .map((x) => x.p)
       .sort((a, b) => a.cls.localeCompare(b.cls) || a.mrid.localeCompare(b.mrid));
-    if (stacked.length < 2) return selectTopo(p, latlng);
-    setTrace(null); setSelFeeder(null);
+    if (stacked.length < 2) return selectNet(p, latlng);
+    setTrace(null);
     setSel({ kind: 'topoStack', label: tt('map.stackTitle', { n: stacked.length }), items: stacked, lat: latlng[0], lon: latlng[1] });
   }
   // kind: 'section' (Trace electrical section), 'upstream' (Trace to source),
   // 'whatif' (Simulate opening). The result is kept with its kind and the
   // device it was run for (trace.for), so the card shows it only for that device.
+  // With a source on, 'trace to source' walks to THAT busbar (/network/trace-to-source) and 'simulate opening' passes it as
+  // sourceMrid. The section trace has no source parameter (it is bounded by switches), and /network/upstream has none either.
   async function runTrace(mrid, kind = 'section') {
     setTraceBusy(kind);
     try {
-      const r = kind === 'upstream' ? await api.networkUpstream(mrid)
-        : kind === 'whatif' ? await api.networkWhatIf({ assumedOpen: [mrid] })
+      const r = kind === 'upstream' ? (srcActive ? await api.networkTraceToSource(regionId, mrid, chosenMrid) : await api.networkUpstream(mrid))
+        : kind === 'whatif' ? await api.networkWhatIf({ assumedOpen: [mrid], ...(srcActive ? { sourceMrid: chosenMrid } : {}) })
         : await api.networkSection(mrid);
       setTrace({ ...r, kind, for: mrid });
     } catch (e) { setTrace({ found: false, kind, for: mrid, reason: e.data?.message || e.data?.reason || e.message || tt('map.traceFailed') }); }
     finally { setTraceBusy(false); }
   }
-  // Jump to one imported substation's topology (its bbox from the API), or to
-  // all of it when no area is given.
-  const fitTopo = (area) => {
-    const m = mapRef.current; if (!m) return;
-    const b = area?.bbox?.every(Number.isFinite) ? L.latLngBounds([area.bbox[1], area.bbox[0]], [area.bbox[3], area.bbox[2]]) : m.__topoBounds;
-    if (b) m.flyToBounds(b.pad(0.15), { duration: 0.6 });
-  };
-  // Picking a feeder is an explicit ask to see its raw lines, even under topology.
-  function pickFeeder(name) { setSelFeeder(name); setSel({ kind: 'feeder', ...feeders[name] }); setRawTouched((t) => ({ ...t, feeders: true })); }
-  const fitAll = () => { const m = mapRef.current; if (m && m.__bounds) m.flyToBounds(m.__bounds.pad(0.05), { duration: 0.5 }); };
 
   function highlight(lat, lon) {
     const map = mapRef.current; if (!map) return;
@@ -665,43 +636,47 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     if (lat == null) return;
     hiRef.current = L.marker([lat, lon], { icon: L.divIcon({ className: '', html: '<div class="mk-find"></div>', iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: 2000 }).addTo(map);
   }
-  // fly the map to a searched item and reveal / highlight it
-  // Fly to a region chosen from the OMS's own GIS data (substation areas, zones, divisions).
-  // 'topo:<mrid>' (or 'topo:*' for all) jumps to imported topology instead,
-  // switching the topology layers on so there is something to see there.
-  function goRegion(id) {
-    setRegionId(id);
-    if (id.startsWith('topo:')) {
-      setLayers((l) => ({ ...l, topo: true, topoStruct: true }));
-      fitTopo(topoAreas.find((a) => `topo:${a.mrid}` === id));
-      return;
-    }
-    const r = regions.find((x) => x.id === id);
-    const map = mapRef.current;
-    if (!r || !map) return;
-    map.flyToBounds(L.latLngBounds([r.bbox[1], r.bbox[0]], [r.bbox[3], r.bbox[2]]), { duration: 0.6 });
-  }
 
+  function switchRegion(id) {
+    if (id === regionId) return;
+    const v = loadToggles(id);
+    regionRef.current = id;
+    setRegionId(id);
+    setNetOn(v.net); setLayers(v.ops); setFeedersOff(new Set(v.feedersOff)); setSrcOn(v.source.on); setSrcMrid(v.source.mrid);
+    setSel(null); setTrace(null); setQuery(''); highlight(null);
+  }
+  // offline-map areas (the same catalogue crew phones download from) that overlap the region on screen
+  const areaOptions = region?.bbox ? areas.filter((r) => Array.isArray(r.bbox) && r.bbox[0] <= region.bbox[2] && r.bbox[2] >= region.bbox[0] && r.bbox[1] <= region.bbox[3] && r.bbox[3] >= region.bbox[1]) : [];
+  const jumpArea = (id) => { const r = areas.find((x) => x.id === id), m = mapRef.current; if (r && m) m.flyToBounds(L.latLngBounds([r.bbox[1], r.bbox[0]], [r.bbox[3], r.bbox[2]]), { duration: 0.6 }); };
+  const fitAll = () => { const m = mapRef.current; if (m && regionBounds) m.flyToBounds(regionBounds.pad(0.05), { duration: 0.5 }); };
+  const toggleNet = (g) => {
+    const key = `${regionId}|${fetchGroup(g)}`;
+    if (layerState[key] === 'error') setLayerState((s) => { const n = { ...s }; delete n[key]; return n; }); // retry
+    setNetOn((n) => ({ ...n, [g]: !n[g] }));
+  };
+  const allNet = (on) => { setNetOn(Object.fromEntries(NET_GROUPS.map((g) => [g, on]))); setFeedersOff(new Set()); setLayerState({}); };
+  const toggleFeeder = (mrid) => setFeedersOff((s) => { const n = new Set(s); if (n.has(mrid)) n.delete(mrid); else n.add(mrid); return n; });
+
+  // fly the map to a searched item, switch its layer on and open it
   function goTo(item) {
     const map = mapRef.current; if (!map) return;
-    const layerKey = { ss: 'substations', ptx: 'powerTx', dt: 'distTx', switch: 'switches', rmu: 'rmus', fuse: 'fuses', feeder: 'feeders', incident: 'incidents', crew: 'crews' }[item.kind];
-    if (layerKey && !layers[layerKey]) setLayers((l) => ({ ...l, [layerKey]: true }));
     setQuery(''); setOpenResults(false);
-    // A topology device opens exactly as clicking its marker does (selectTopo:
-    // detail panel with the trace buttons), with its layer switched on.
-    if (item.kind === 'topo') {
-      const k = topoGroupOf(item.ref.cls) === 'topoStruct' ? 'topoStruct' : 'topo';
-      if (!layers[k]) setLayers((l) => ({ ...l, [k]: true }));
-      map.flyTo([item.lat, item.lon], Math.max(map.getZoom(), 16), { duration: 0.6 });
+    if (item.kind === 'net') {
+      if (item.group && item.group !== 'lines' && !netOn[item.group]) setNetOn((n) => ({ ...n, [item.group]: true }));
+      if (item.type === 'Feeder') {
+        setFeedersOff((s) => { const n = new Set(s); n.delete(item.ref.mrid); return n; });
+        if (item.bbox?.every(Number.isFinite)) map.flyToBounds(L.latLngBounds([item.bbox[1], item.bbox[0]], [item.bbox[3], item.bbox[2]]).pad(0.2), { maxZoom: 17, duration: 0.6 });
+        highlight(null);
+        setTrace(null); setSel({ kind: 'net', label: item.label, mrid: item.ref.mrid, name: item.label, cls: 'Feeder', assetClass: 'feeder', feeder: item.ref.mrid });
+        return;
+      }
+      map.flyTo([item.lat, item.lon], Math.max(map.getZoom(), 17), { duration: 0.6 });
       highlight(item.lat, item.lon);
-      selectTopo(item.ref, [item.lat, item.lon]);
+      selectNet({ mrid: item.ref.mrid, name: item.ref.label, cls: item.ref.type, assetClass: item.ref.assetClass || (item.ref.type === 'Substation' ? 'substation' : null) }, [item.lat, item.lon]);
       return;
     }
-    if (item.kind === 'feeder') {
-      const f = feeders[item.label]; pickFeeder(item.label); highlight(null);
-      if (f) map.flyToBounds(L.latLngBounds([f.minLat, f.minLon], [f.maxLat, f.maxLon]).pad(0.25), { maxZoom: 16, duration: 0.6 });
-      return;
-    }
+    if (item.kind === 'incident' && !layers.incidents) setLayers((l) => ({ ...l, incidents: true }));
+    if (item.kind === 'crew' && !layers.crews) setLayers((l) => ({ ...l, crews: true }));
     if (item.lat && item.lon) {
       map.flyTo([item.lat, item.lon], Math.max(map.getZoom(), 16), { duration: 0.6 });
       highlight(item.lat, item.lon);
@@ -709,58 +684,109 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     select(item.kind, item.ref, item.label);
   }
 
-  if (!net) return <div className="empty"><span className="disp">{t('map.loading')}</span>{t('map.loadingSub')}</div>;
-  if (net.error) return <div className="screen-error"><h2>{t('map.unavail')}</h2><p>{t('map.unavailSub')}</p></div>;
-  const c = net.counts || {};
-  // Both raw line layers actually on screen (ticked, and not entirely hidden
-  // under imported topology) -- they never visually join, so say why.
-  const rawShowing = (k, total) => layers[k] && (rawTouched[k] || rawUnderTopo[k] < (total || 0));
-  const rawBothShowing = rawShowing('htLines', c.htLines) && rawShowing('feeders', c.feederLines);
+  if (!regionList) return <div className="empty"><span className="disp">{t('map.loading')}</span>{t('map.loadingSub')}</div>;
+  if (regionsFailed) return <div className="screen-error"><h2>{t('map.unavail')}</h2><p>{t('map.unavailSub')}</p></div>;
   const plottedInc = inc.filter((i) => i.lat && i.lon);
+  const opsCount = { incidents: plottedInc.length, crews: crews.length, trails: Object.values(trails).filter((p) => p && p.length).length, scans: scans.length };
+  const dataLine = !region ? '' : region.sourceKind === 'cim_xml'
+    ? (region.data.fileName ? tOr('map.dataCim', 'Data: {file}, imported {at}').replace('{file}', region.data.fileName).replace('{at}', fmtDay(region.data.importedAt)) : tOr('map.dataNone', 'No CIM file imported for this region yet'))
+    : tOr('map.dataSurvey', 'Data: survey data, graph inferred from GIS (not CIM XML)');
+  const netRow = (g) => {
+    const key = `${regionId}|${fetchGroup(g)}`, st = layerState[key], n = counts[g] || 0, on = !!netOn[g];
+    if (ONLY_IF_ANY.has(g) && !n) return null;
+    return (
+      <label key={g} className={`lp-row ${on ? 'on' : ''} ${n ? '' : 'lp-empty'}`} data-group={g}
+        title={drawn[g] !== undefined && drawn[g] !== n ? tOr('map.drawnOf', '{d} of {n} have a position on the map').replace('{d}', drawn[g]).replace('{n}', n) : undefined}>
+        <input type="checkbox" checked={on} disabled={!n} onChange={() => toggleNet(g)} aria-label={tOr(`map.net.${g}`, NET_LABEL[g])} />
+        <span className="lp-swatch" style={{ background: NET_STYLE[g].color }} />
+        <span className="lp-label">{tOr(`map.net.${g}`, NET_LABEL[g])}
+          {st === 'loading' && <span className="lp-hidden">{t('map.loadingSm')}</span>}
+          {st === 'error' && <span className="lp-hidden lp-err">{tOr('map.layerFailed', 'could not load, switch on again to retry')}</span>}
+        </span>
+        <span className="lp-count" data-count={n}>{n.toLocaleString()}</span>
+      </label>);
+  };
 
   return (
     <>
       <div className="page-head">
-        <div><div className="eyebrow">{t('map.eyebrow')}</div><h2>{t('map.title')}</h2>
-          <p>{t('map.summary', { ss: c.substations, dt: c.distTx ? c.distTx.toLocaleString() : 0, spans: c.feederLines, circuits: Object.keys(feeders).length })}</p></div>
+        <div><div className="eyebrow">{tOr('map.eyebrowRegion', 'Geospatial · {r}').replace('{r}', region?.name || '')}</div><h2>{t('map.title')}</h2>
+          <p className="map-dataline" data-testid="data-line">{dataLine}</p></div>
+        <div className="rg-switch" role="group" aria-label={tOr('map.regionSwitch', 'Region')}>
+          {regionList.map((r) => (
+            <button key={r.id} className={`rg-btn ${r.id === regionId ? 'on' : ''}`} aria-pressed={r.id === regionId} onClick={() => switchRegion(r.id)}>{r.name}</button>))}
+        </div>
       </div>
 
       <div className="map-wrap">
         <div className="layer-panel">
-          {LAYER_GROUPS.filter(([group]) => topoOk || !group.startsWith('Topology')).map(([group, ls]) => (
-            <div key={group} className="lp-group">
-              <div className="lp-h">{group.startsWith('Topology') ? topoTitle : t(`map.grp.${group}`)}</div>
-              {group.startsWith('Topology') && <div className="lp-sub">{t('map.topoSub')}</div>}
-              {ls.map(([k, label]) => {
-                const n = k === 'topo' ? topoCounts.topoLines + topoCounts.topoEquip : k.startsWith('topo') ? topoCounts[k] : k === 'incidents' ? plottedInc.length : k === 'crews' ? crews.length : k === 'trails' ? Object.values(trails).filter((p) => p && p.length).length : (c[k === 'feeders' ? 'feederLines' : k] || 0);
-                return (
-                  <label key={k} className={`lp-row ${layers[k] ? 'on' : ''}`}>
-                    <input type="checkbox" checked={!!layers[k]} onChange={() => {
-                      setLayers((l) => ({ ...l, [k]: !l[k] }));
-                      if (k in rawTouched) setRawTouched((t) => ({ ...t, [k]: true }));
-                    }} />
-                    <span className={`lp-swatch sw-${k}`} /><span className="lp-label">{tOr(`map.ly.${k}`, label)}
-                      {k in rawTouched && !rawTouched[k] && rawUnderTopo[k] > 0 && (
-                        <span className="lp-hidden" title={t('map.rawHiddenTitle')}>
-                          {t('map.rawHidden', { n: rawUnderTopo[k].toLocaleString() })}</span>)}
-                      {k === 'topo' && (
-                        <span className="lp-hidden">{t('map.topoLinesDevices', { l: topoCounts.topoLines.toLocaleString(), d: topoCounts.topoEquip.toLocaleString() })}</span>)}
-                    </span>
-                    <span className="lp-count">{n && n.toLocaleString ? n.toLocaleString() : n}</span>
-                  </label>
-                );
-              })}
-              {group === 'Network' && rawBothShowing && !rawNoteDismissed && (
-                <div className="lp-hint lp-rawnote" role="note">
-                  {t('map.rawNote')}
-                  <button className="ms-clear" aria-label={t('map.dismissNote')} onClick={() => setRawNoteDismissed(true)}><Icon name="x" size={12} /></button>
+          <div className="lp-allrow">
+            <button className="lp-clear" onClick={() => allNet(true)}>{tOr('map.allOn', 'All on')}</button>
+            <button className="lp-clear" onClick={() => allNet(false)}>{tOr('map.allOff', 'All off')}</button>
+          </div>
+          <div className="lp-group lp-source" data-testid="source-panel">
+            <div className="lp-h">{tOr('map.grp.source', 'Source')}</div>
+            {!sourceInfo && <div className="lp-sub">{t('map.loadingSm')}</div>}
+            {sourceInfo && !sourceInfo.supported && (
+              <label className="lp-row lp-empty"><input type="checkbox" disabled checked={false} readOnly aria-label={tOr('map.useSource', 'Use nearest busbar as source')} data-testid="source-switch" />
+                <span className="lp-label">{tOr('map.useSource', 'Use nearest busbar as source')}<span className="lp-hidden">{sourceInfo.reason}</span></span></label>)}
+            {sourceInfo?.supported && (<>
+              <label className={`lp-row ${srcOn ? 'on' : ''}`}><input type="checkbox" checked={srcOn} onChange={() => setSrcOn((v) => !v)} aria-label={tOr('map.useSource', 'Use nearest busbar as source')} data-testid="source-switch" />
+                <span className="lp-label">{tOr('map.useSource', 'Use nearest busbar as source')}</span></label>
+              {chosen && (
+                <div className="lp-src-info" data-testid="source-info">
+                  <b>{chosen.name || chosen.mrid}</b> · <span className="mono">{chosen.mrid}</span> · {chosen.voltageKv ?? '?'} kV · {chosen.distanceM} m
+                  <div className="lp-src-why">{chosen.mrid === sourceInfo.default?.mrid ? `nearest: ${sourceInfo.default.reason}` : tOr('map.srcPicked', 'picked by you')}</div>
+                  <select className="lp-select" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={chosen.mrid} onChange={(e) => setSrcMrid(e.target.value === sourceInfo.default?.mrid ? null : e.target.value)}>
+                    {candidates.map((c) => <option key={c.mrid} value={c.mrid}>{c.mrid} · {c.voltageKv ?? '?'} kV · {c.distanceM} m{c.mrid === sourceInfo.default?.mrid ? ' · nearest' : ''}</option>)}
+                  </select>
                 </div>)}
-              {group === 'Operations' && trailsOn && (
-                <TrailPanel crews={crews} trails={trails} trailCrew={trailCrew} trailWin={trailWin} setTrailWin={setTrailWin}
-                  busy={trailBusy} failed={trailFailed} onFocus={focusTrail} onAll={() => setTrailCrew(null)} />)}
+              {srcActive && energy && (
+                <div className="lp-src-counts" data-testid="energy-counts">
+                  {tOr('map.energised', 'Energised')} {energy.counts.energised.toLocaleString()} · {tOr('map.deEnergised', 'de-energised')} {energy.counts.deEnergised.toLocaleString()} · {tOr('map.notConnected', 'not connected')} {energy.counts.notConnected.toLocaleString()}
+                </div>)}
+              {sourceInfo.substations?.filter((x) => !x.hasCoordinates).map((x) => (
+                <div key={x.mrid} className="lp-sub">{clean(x.name) || x.mrid}: {tOr('map.noSrc', 'no source (no coordinates)')}</div>))}
+              {!srcOn && <div className="lp-sub">{tOr('map.srcOffNote', 'Off: topology only, no energised colouring.')}</div>}
+            </>)}
+          </div>
+          {PANEL.map(([key, title, gs]) => (
+            <div key={key} className="lp-group">
+              <div className="lp-h">{tOr(`map.grp.${key}`, title)}</div>
+              {gs.map(netRow)}
+              {key === 'net.lines' && <div className="lp-sub">{tOr('map.linesHint', 'A line is shown when its type, its voltage and its feeder are all ticked.')}</div>}
             </div>
           ))}
-          {selFeeder && <button className="lp-clear" onClick={() => { setSelFeeder(null); setSel(null); }}>{t('map.clearFeeder')}</button>}
+          <div className="lp-group">
+            <div className="lp-h">{tOr('map.grp.net.feeders', 'Feeders')}</div>
+            <div className="lp-sub">{tOr('map.feedersHint', 'Untick a feeder to hide all its lines.')}</div>
+            <div className="lp-feeders">
+              {feederList.map((f) => (
+                <label key={f.mrid} className={`lp-row lp-feeder ${!feedersOff.has(f.mrid) ? 'on' : ''}`} data-feeder={f.mrid} title={`${f.mrid}${f.kv ? ` · ${f.kv} kV` : ''} · ${f.lines} lines`}>
+                  <input type="checkbox" checked={!feedersOff.has(f.mrid)} onChange={() => toggleFeeder(f.mrid)} aria-label={f.name || f.mrid} />
+                  <span className="lp-swatch" style={{ background: feederSwatch(f.mrid) }} />
+                  <span className="lp-label">{f.name || f.mrid}</span>
+                  <span className="lp-count">{f.equipment.toLocaleString()}</span>
+                </label>))}
+            </div>
+          </div>
+          <details className="lp-group lp-dq" data-testid="data-quality" onToggle={(e) => setDqOpen(e.currentTarget.open)}>
+            <summary className="lp-h" style={{ cursor: 'pointer' }}>{tOr('map.grp.dq', 'Data quality')}</summary>
+            {!dq && <div className="lp-sub">{t('map.loadingSm')}</div>}
+            {dq && <DataQuality dq={dq} />}
+          </details>
+          <div className="lp-group">
+            <div className="lp-h">{t('map.grp.Operations')}</div>
+            {OPS.map(([k, label]) => (
+              <label key={k} className={`lp-row ${layers[k] ? 'on' : ''}`}>
+                <input type="checkbox" checked={!!layers[k]} onChange={() => setLayers((l) => ({ ...l, [k]: !l[k] }))} />
+                <span className={`lp-swatch sw-${k}`} /><span className="lp-label">{tOr(`map.ly.${k}`, label)}</span>
+                <span className="lp-count">{(opsCount[k] || 0).toLocaleString()}</span>
+              </label>))}
+            {trailsOn && (
+              <TrailPanel crews={crews} trails={trails} trailCrew={trailCrew} trailWin={trailWin} setTrailWin={setTrailWin}
+                busy={trailBusy} failed={trailFailed} onFocus={focusTrail} onAll={() => setTrailCrew(null)} />)}
+          </div>
 
           <div className="lp-group lp-key">
             <div className="lp-h">{t('map.key')}</div>
@@ -778,8 +804,6 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
             </div>
             <div className="lp-knote">{t('map.keyNote')}</div>
           </div>
-
-          <div className="lp-hint">{t('map.hint')}</div>
         </div>
 
         <div className="card map-stage">
@@ -824,57 +848,45 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                 ))}
               </div>
             )}
-            {(regions.length > 0 || topoAreas.length > 0) && (
-              <select className="ms-box" aria-label={t('map.goRegion')} value={regionId} onChange={(e) => goRegion(e.target.value)}
-                style={{ marginTop: 6, width: '100%', fontSize: 13, color: 'var(--ink)', cursor: 'pointer' }}>
-                <option value="">{t('map.goRegionOpt')}</option>
-                {['division', 'zone', 'substation', 'corridor', 'network'].map((kind) => {
-                  const list = regions.filter((r) => r.kind === kind);
-                  return list.length ? (
-                    <optgroup key={kind} label={t(`map.rg.${kind}`)}>
-                      {list.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-                    </optgroup>
-                  ) : null;
-                })}
-                {topoAreas.length > 0 && (
-                  <optgroup label={t('map.importedTopo')}>
-                    {topoAreas.length > 1 && <option value="topo:*">{t('map.allImportedTopo')}</option>}
-                    {topoAreas.map((a) => <option key={a.mrid} value={`topo:${a.mrid}`}>{clean(a.name) || a.code} · {a.equipment.toLocaleString()}</option>)}
-                  </optgroup>)}
-              </select>
-            )}
           </div>
 
+          {areaOptions.length > 0 && (
+            <div className="map-areas">
+              <select className="ms-box" aria-label={tOr('map.goArea', 'Jump to area')} data-testid="jump-area" value="" onChange={(e) => jumpArea(e.target.value)}>
+                <option value="">{tOr('map.goAreaOpt', 'Jump to area…')}</option>
+                {['division', 'zone', 'substation', 'corridor', 'network'].map((kind) => {
+                  const list = areaOptions.filter((r) => r.kind === kind);
+                  return list.length ? <optgroup key={kind} label={tOr(`map.rg.${kind}`, kind)}>{list.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</optgroup> : null;
+                })}
+              </select>
+            </div>)}
           <div className="map-tools">
-            <button className="map-fit" onClick={fitAll} title={t('map.fitTitle')}><Icon name="map" size={15} /> {t('map.fit')}</button>
+            <button className="map-fit" data-testid="fit-region" onClick={fitAll} title={tOr('map.fitRegionTitle', 'Fit the map to this region')}><Icon name="map" size={15} /> {tOr('map.fitRegion', 'Fit to region')}</button>
           </div>
 
           {sel && (
             <div className="map-detail card" ref={detailRef} tabIndex={-1} role="region" aria-label={t('map.selected', { x: sel.kind === 'incident' ? sel.id : sel.label || sel.kind })}>
-              <div className="card-h"><h3>{sel.kind === 'incident' ? sel.id : sel.kind === 'feeder' ? t('map.feeder') : sel.label}</h3>
-                <button className="iconbtn" aria-label={t('map.close')} onClick={() => { setSel(null); setSelFeeder(null); setTrace(null); highlight(null); }}><Icon name="x" size={15} /></button></div>
+              <div className="card-h"><h3>{sel.kind === 'incident' ? sel.id : sel.label}</h3>
+                <button className="iconbtn" aria-label={t('map.close')} onClick={() => { setSel(null); setTrace(null); highlight(null); }}><Icon name="x" size={15} /></button></div>
               <div className="card-b">
                 {sel.kind === 'incident' && <><div style={{ display: 'flex', gap: 7, marginBottom: 12 }}><SevBadge sev={sel.severity} /><StatusBadge status={sel.status} /></div>
                   <KV k={t('map.k.substation')} v={sel.substation} /><KV k={t('map.k.zone')} v={sel.zone} /><KV k={t('map.k.feeder')} v={sel.feeder} mono /><KV k={t('map.k.customers')} v={(sel.customers || 0).toLocaleString()} mono /><KV k={t('map.k.cause')} v={sel.cause} /><KV k={t('map.k.crew')} v={sel.crew_id || t('map.unassigned')} /></>}
-                {sel.kind === 'feeder' && <><div className="feeder-tag" style={{ background: sel.color }}>{sel.name}</div>
-                  <KV k={t('map.k.voltage')} v={sel.kv ? sel.kv + ' kV' : '11 kV'} /><KV k={t('map.k.substation')} v={sel.ss} /><KV k={t('map.k.segments')} v={sel.segs} mono /><KV k={t('map.k.routeLen')} v={sel.km ? sel.km.toFixed(2) + ' km' : '—'} mono /></>}
-                {sel.kind === 'ss' && <><span className="chip chip-soft">{t('map.k.substation')}</span><KV k={t('map.k.voltage')} v={sel.ratio} /><KV k={t('map.k.capacity')} v={sel.mva ? sel.mva + ' MVA' : '—'} /><KV k={t('map.k.status')} v={sel.status} /><KV k={t('map.k.outFeeders')} v={sel.feeders} /></>}
-                {sel.kind === 'ptx' && <><span className="chip chip-soft">{t('map.powerTx')}</span><KV k="HV" v={sel.hv ? sel.hv + ' kV' : '—'} /><KV k="LV" v={sel.lv ? sel.lv + ' kV' : '—'} /><KV k={t('map.k.capacity')} v={sel.mva ? sel.mva + ' MVA' : '—'} /><KV k={t('map.k.status')} v={sel.status} /></>}
-                {sel.kind === 'dt' && <><span className="chip chip-soft">{t('map.distTx')}</span><KV k={t('map.k.capacity')} v={sel.kva ? sel.kva + ' kVA' : '—'} /><KV k={t('map.k.feeder')} v={sel.feeder} mono /><KV k={t('map.k.ssCode')} v={sel.ss} mono /><KV k={t('map.k.status')} v={sel.status} /></>}
-                {sel.kind === 'switch' && <><span className="chip chip-soft">{t('map.switch')}</span><KV k={t('map.k.type')} v={sel.type} /><KV k={t('map.k.voltage')} v={sel.kv ? sel.kv + ' kV' : '—'} /><KV k={t('map.k.status')} v={sel.status} /></>}
-                {sel.kind === 'rmu' && <><span className="chip chip-soft">{t('map.rmu')}</span><KV k={t('map.k.id')} v={sel.id} mono /><KV k={t('map.k.status')} v={sel.status} /></>}
-                {sel.kind === 'topo' && <>
-                  <span className="chip chip-soft">{sel.cls} · CIM</span>
-                  <KV k="mRID" v={sel.mrid} mono /><KV k={t('map.k.name')} v={realName(sel.name)} /><KV k={t('map.k.feeder')} v={sel.feeder} />
-                  <KV k={t('map.k.ratedV')} v={sel.ratedVoltage ? (Number(sel.ratedVoltage) / 1000) + ' kV' : null} />
-                  <TraceCard trace={trace && trace.for === sel.mrid ? trace : null} busy={traceBusy}
-                    onRun={(kind) => runTrace(sel.mrid, kind)} onClear={() => setTrace(null)} />
+                {sel.kind === 'net' && <>
+                  <span className="chip chip-soft">{sel.cls}{region?.sourceKind === 'cim_xml' ? ' · CIM' : ''}</span>
+                  <KV k="mRID" v={sel.mrid} mono /><KV k={t('map.k.name')} v={realName(sel.name)} />
+                  {sel.assetClass && <KV k={tOr('map.k.class', 'Class')} v={ASSET_LABEL[sel.assetClass] || String(sel.assetClass).replace(/_/g, ' ')} />}
+                  {sel.cls !== 'Feeder' && <KV k={t('map.k.feeder')} v={sel.feederName || sel.feeder} />}
+                  <KV k={t('map.k.ratedV')} v={sel.kv ? `${sel.kv} kV` : null} />
+                  {sel.lengthM != null && <KV k={tOr('map.k.length', 'Length')} v={`${Number(sel.lengthM).toFixed(1)} m`} mono />}
+                  {sel.normalOpen != null && <KV k={tOr('map.k.normal', 'Normal state')} v={sel.normalOpen ? tOr('map.normOpen', 'open') : tOr('map.normClosed', 'closed')} />}
+                  {isTraceable(sel) && <TraceCard trace={trace && trace.for === sel.mrid ? trace : null} busy={traceBusy}
+                    onRun={(kind) => runTrace(sel.mrid, kind)} onClear={() => setTrace(null)} />}
                 </>}
                 {sel.kind === 'topoStack' && <>
                   <div className="trace-note" style={{ marginTop: 0 }}>{t('map.stackNote', { m: STACK_M })}</div>
                   {sel.items.map((it) => (
                     <button key={it.mrid} className="trace-btn ghost" style={{ textAlign: 'left' }}
-                      onClick={() => selectTopo(it, topoIdx.current[it.mrid]?.latlng || [sel.lat, sel.lon])}>
+                      onClick={() => selectNet(it, topoIdx.current[it.mrid]?.[0]?.latlng || [sel.lat, sel.lon])}>
                       {it.cls}{realName(it.name) && it.name !== it.mrid ? ` · ${it.name}` : ''}<br /><span className="mono" style={{ fontWeight: 400, fontSize: 11 }}>{it.mrid}</span>
                     </button>))}
                 </>}
@@ -941,6 +953,25 @@ function CrewTrailInfo({ pts, win, lastFix, onShow }) {
       {s && s.count === 0 && <div className="trace-note">{t('map.noFixes', { win, ago: lastFix ? fmtAgo(lastFix) : t('map.never') })}</div>}
     </>
   );
+}
+
+// The data-quality lists for the region on screen (GET /network/data-quality).
+function DataQuality({ dq }) {
+  const Row = ({ title, list, render }) => (
+    <div className="dq-row" data-dq={title}>
+      <div className="dq-t">{title} <span className="lp-count">{(list.count ?? list.length).toLocaleString()}</span></div>
+      {(list.items || list).slice(0, 12).map((x, i) => <div key={i} className="dq-i">{render(x)}</div>)}
+      {(list.count ?? list.length) > 12 && <div className="dq-more">+ {((list.count ?? list.length) - 12).toLocaleString()} more</div>}
+    </div>);
+  return (
+    <div className="dq">
+      <div className="dq-i">Main network: {dq.mainNetwork.equipment.toLocaleString()} equipment; {dq.mainNetwork.pieces.toLocaleString()} connected piece(s)</div>
+      <Row title="Sources not connected" list={dq.sourcesNotConnected} render={(x) => <><span className="mono">{x.mrid}</span> {realName(x.name) || ''}{x.voltageKv ? ` · ${x.voltageKv} kV` : ''}</>} />
+      <Row title="Isolated equipment" list={dq.isolatedEquipment} render={(x) => <><span className="mono">{x.mrid}</span> {String(x.class).replace(/_/g, ' ')}</>} />
+      <Row title="Equipment without geometry" list={dq.equipmentWithoutGeometry} render={(x) => <><span className="mono">{x.mrid}</span> {String(x.class).replace(/_/g, ' ')}</>} />
+      <Row title="Substations without coordinates" list={dq.substationsWithoutCoordinates} render={(x) => <><span className="mono">{x.mrid}</span> {clean(x.name)}</>} />
+      <Row title="Linked by derivation" list={dq.derivedSubstationLinks} render={(x) => <><span className="mono">{x.mrid}</span> → {x.substation} ({x.method})</>} />
+    </div>);
 }
 
 function KV({ k, v, mono }) { return <div className="kv-row"><span className="k">{k}</span><span className={`v ${mono ? 'mono' : ''}`}>{v || '—'}</span></div>; }
@@ -1012,4 +1043,3 @@ function TraceCard({ trace, busy, onRun, onClear }) {
       <Notes r={trace} />{clear}
     </div>);
 }
-
