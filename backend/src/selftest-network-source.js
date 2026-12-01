@@ -144,14 +144,16 @@ const server = app.listen(0, async () => {
 
     console.log('-- GET /network/data-quality');
     r = await call('/network/data-quality?region=dehradun');
-    const iso = r.body.isolatedEquipment.items.map((x) => x.mrid);
-    check('isolated equipment is listed (arrester, other busbars, the equipment with no terminals)', iso.includes(W('SA')) && iso.includes(W('BBD')) && iso.includes('CIMST-ES') && r.body.isolatedEquipment.count === iso.length, `${iso.length}`);
+    const iso = r.body.notInMainPiece.items.map((x) => x.mrid);
+    check('isolated equipment is listed (arrester, other busbars, the equipment with no terminals)', iso.includes(W('SA')) && iso.includes(W('BBD')) && iso.includes('CIMST-ES') && r.body.notInMainPiece.count === iso.length && r.body.isolatedEquipment === undefined, `${iso.length}`);
+    const pc = r.body.pieces;
+    check('piece breakdown: sizes add up to the other pieces; a CIM file has no bus nodes', Object.values(pc.bySize).reduce((a, b) => a + b, 0) === pc.otherPieces && pc.withBusNode === 0 && pc.withoutBusNode === pc.otherPieces && pc.bySize['1'] >= 1, JSON.stringify(pc));
     check('sources not connected: the energy source', r.body.sourcesNotConnected.items.map((x) => x.mrid).join() === 'CIMST-ES');
     check('equipment without geometry is listed', r.body.equipmentWithoutGeometry.items.some((x) => x.mrid === 'CIMST-ES'));
     check('substations without coordinates', r.body.substationsWithoutCoordinates.map((s) => s.mrid).join() === 'CIMST-SUB2');
     check('main network size and piece count are reported', r.body.mainNetwork.equipment >= 9 && r.body.mainNetwork.pieces > 1);
     r = await call('/network/data-quality?region=haridwar');
-    check('haridwar answers too (lists are capped)', r.status === 200 && typeof r.body.isolatedEquipment.count === 'number');
+    check('haridwar answers too (lists are capped)', r.status === 200 && typeof r.body.notInMainPiece.count === 'number' && typeof r.body.pieces.withBusNode === 'number');
 
     console.log('-- GET /network/trace-to-source');
     r = await call(`/network/trace-to-source?region=dehradun&mrid=${W('TX')}&source=${src}`);
