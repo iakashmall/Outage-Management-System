@@ -93,6 +93,25 @@ const feederSwatch = (mrid) => feederColor(mrid || '—');
 
 // One toggle group as Leaflet layers (canvas renderer, set on the map). The 'lines' group keeps every line in
 // items[] so the type / voltage / feeder toggles can show or hide each one without reloading.
+// Distribution transformers are drawn as count clusters below this zoom when a region has many of them (Haridwar).
+const CLUSTER_BELOW_ZOOM = 15, CLUSTER_MIN_POINTS = 300, CLUSTER_CELL_PX = 56;
+function clusterLayer(map, pts, zoom) {
+  const cells = new Map();
+  for (const ll of pts) {
+    const p = map.project(ll, zoom), k = `${Math.floor(p.x / CLUSTER_CELL_PX)}:${Math.floor(p.y / CLUSTER_CELL_PX)}`;
+    if (!cells.has(k)) cells.set(k, []);
+    cells.get(k).push(ll);
+  }
+  const lg = L.layerGroup();
+  for (const members of cells.values()) {
+    const n = members.length, b = L.latLngBounds(members), size = n < 10 ? 22 : n < 100 ? 28 : 34;
+    L.marker(b.getCenter(), { icon: L.divIcon({ className: '', html: `<div class="mk-cluster" style="width:${size}px;height:${size}px;line-height:${size - 4}px">${n}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] }), zIndexOffset: 400, title: `${n} distribution transformer(s): click to zoom in` })
+      .on('click', () => (n > 1 ? map.flyToBounds(b.pad(0.3), { maxZoom: CLUSTER_BELOW_ZOOM + 1, duration: 0.5 }) : map.flyTo(members[0], CLUSTER_BELOW_ZOOM + 1, { duration: 0.5 })))
+      .addTo(lg);
+  }
+  return lg;
+}
+
 function buildGroup(group, fc, { idx, onPick }) {
   const st = NET_STYLE[group] || {};
   const lg = L.layerGroup();
@@ -123,7 +142,8 @@ function buildGroup(group, fc, { idx, onPick }) {
     if (group === 'lines') items.push({ layer, p }); else layer.addTo(lg);
     (idx[p.mrid] ||= []).push({ layer, isLine, base, orig: base, latlng, p });
   }
-  return { lg, items: group === 'lines' ? items : null };
+  const pts = group === 'distribution_transformers' ? (fc.features || []).filter((f) => f.geometry?.type === 'Point').map((f) => [f.geometry.coordinates[1], f.geometry.coordinates[0]]) : null;
+  return { lg, items: group === 'lines' ? items : null, pts };
 }
 const frontAll = (lg) => lg.eachLayer((l) => (l.eachLayer ? frontAll(l) : l.bringToFront && l.bringToFront()));
 
@@ -159,6 +179,8 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const [areas, setAreas] = useState([]);              // offline-map areas (api.mapRegions), for "Jump to area"
   const srcMarker = useRef(null);
   const [layerState, setLayerState] = useState({}); // `${region}|${group}` -> 'loading' | 'error'
+  const [zoom, setZoom] = useState(null);           // map zoom, for transformer clustering
+  const clusterRef = useRef(null);
   const [version, setVersion] = useState(0);         // bumped when a layer finished loading
   const [inc, setInc] = useState([]);
   const [crews, setCrews] = useState([]);
@@ -304,6 +326,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
       });
     } catch (e) { basemapFailed(e); }
     map.attributionControl.setPrefix(false);
+    map.on('zoomend', () => setZoom(map.getZoom()));
     L.control.zoom({ position: 'topright', zoomInTitle: t('map.zoomIn'), zoomOutTitle: t('map.zoomOut') }).addTo(map);
     ['incidents', 'crews', 'trails', 'scans'].forEach((k) => (groups.current[k] = L.layerGroup()));
     crewMarkers.current.clear();
@@ -341,7 +364,8 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     let added = false;
     for (const [key, e] of Object.entries(cache.current)) {
       const [r, fg] = key.split('|');
-      const on = r === regionId && want.has(fg);
+      const clustered = fg === 'distribution_transformers' && e.pts && e.pts.length >= CLUSTER_MIN_POINTS && (zoom ?? map.getZoom()) < CLUSTER_BELOW_ZOOM;
+      const on = r === regionId && want.has(fg) && !clustered;
       if (e.items) { // lines: each one is shown when its type, voltage and feeder toggles are all on
         for (const it of e.items) {
           const show = on && lineShown(it.p, netOn, feedersOff), has = e.lg.hasLayer(it.layer);
@@ -353,7 +377,17 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     }
     // canvas draws in add order: keep devices above lines after anything new was added
     if (added) NET_ORDER.slice(1).forEach((fg) => { const e = cache.current[`${regionId}|${fg}`]; if (e && map.hasLayer(e.lg)) frontAll(e.lg); });
-  }, [netOn, feedersOff, regionId, ready, version, regionList, layerState]); // eslint-disable-line
+  }, [netOn, feedersOff, regionId, ready, version, regionList, layerState, zoom]); // eslint-disable-line
+
+  // the transformer clusters, rebuilt per zoom level while they are in use
+  useEffect(() => {
+    const map = mapRef.current; if (!ready || !map) return;
+    if (clusterRef.current) { map.removeLayer(clusterRef.current); clusterRef.current = null; }
+    const e = cache.current[`${regionId}|distribution_transformers`];
+    const z = zoom ?? map.getZoom();
+    if (!e || !e.pts || !netOn.distribution_transformers || e.pts.length < CLUSTER_MIN_POINTS || z >= CLUSTER_BELOW_ZOOM) return;
+    clusterRef.current = clusterLayer(map, e.pts, z).addTo(map);
+  }, [zoom, regionId, ready, version, netOn.distribution_transformers]); // eslint-disable-line
 
   // The source marker, and grey for what the chosen source does not energise (off: topology only, normal colours).
   useEffect(() => {
@@ -672,7 +706,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
       }
       map.flyTo([item.lat, item.lon], Math.max(map.getZoom(), 17), { duration: 0.6 });
       highlight(item.lat, item.lon);
-      selectNet({ mrid: item.ref.mrid, name: item.ref.label, cls: item.ref.type, assetClass: item.ref.assetClass || (item.ref.type === 'Substation' ? 'substation' : null) }, [item.lat, item.lon]);
+      selectNet({ mrid: item.ref.mrid, name: item.ref.label, cls: item.ref.type, feeder: item.ref.feeder, feederName: item.ref.feederName, kv: item.ref.kv, assetClass: item.ref.assetClass || (item.ref.type === 'Substation' ? 'substation' : null) }, [item.lat, item.lon]);
       return;
     }
     if (item.kind === 'incident' && !layers.incidents) setLayers((l) => ({ ...l, incidents: true }));
@@ -690,7 +724,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const opsCount = { incidents: plottedInc.length, crews: crews.length, trails: Object.values(trails).filter((p) => p && p.length).length, scans: scans.length };
   const dataLine = !region ? '' : region.sourceKind === 'cim_xml'
     ? (region.data.fileName ? tOr('map.dataCim', 'Data: {file}, imported {at}').replace('{file}', region.data.fileName).replace('{at}', fmtDay(region.data.importedAt)) : tOr('map.dataNone', 'No CIM file imported for this region yet'))
-    : tOr('map.dataSurvey', 'Data: survey data, graph inferred from GIS (not CIM XML)');
+    : tOr('map.dataSurvey', '{name}: survey data, graph inferred from GIS, CIM export pending').replace('{name}', region.name);
   const netRow = (g) => {
     const key = `${regionId}|${fetchGroup(g)}`, st = layerState[key], n = counts[g] || 0, on = !!netOn[g];
     if (ONLY_IF_ANY.has(g) && !n) return null;
@@ -773,7 +807,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
           <details className="lp-group lp-dq" data-testid="data-quality" onToggle={(e) => setDqOpen(e.currentTarget.open)}>
             <summary className="lp-h" style={{ cursor: 'pointer' }}>{tOr('map.grp.dq', 'Data quality')}</summary>
             {!dq && <div className="lp-sub">{t('map.loadingSm')}</div>}
-            {dq && <DataQuality dq={dq} />}
+            {dq && <DataQuality dq={dq} survey={region?.sourceKind === 'survey_inferred'} />}
           </details>
           <div className="lp-group">
             <div className="lp-h">{t('map.grp.Operations')}</div>
@@ -956,7 +990,7 @@ function CrewTrailInfo({ pts, win, lastFix, onShow }) {
 }
 
 // The data-quality lists for the region on screen (GET /network/data-quality).
-function DataQuality({ dq }) {
+function DataQuality({ dq, survey }) {
   const Row = ({ title, list, render }) => (
     <div className="dq-row" data-dq={title}>
       <div className="dq-t">{title} <span className="lp-count">{(list.count ?? list.length).toLocaleString()}</span></div>
@@ -967,9 +1001,16 @@ function DataQuality({ dq }) {
     <div className="dq">
       <div className="dq-i">Main network: {dq.mainNetwork.equipment.toLocaleString()} equipment; {dq.mainNetwork.pieces.toLocaleString()} connected piece(s)</div>
       <Row title="Sources not connected" list={dq.sourcesNotConnected} render={(x) => <><span className="mono">{x.mrid}</span> {realName(x.name) || ''}{x.voltageKv ? ` · ${x.voltageKv} kV` : ''}</>} />
-      <Row title="Isolated equipment" list={dq.isolatedEquipment} render={(x) => <><span className="mono">{x.mrid}</span> {String(x.class).replace(/_/g, ' ')}</>} />
+      <Row title="Not in main piece" list={dq.notInMainPiece} render={(x) => <><span className="mono">{x.mrid}</span> {String(x.class).replace(/_/g, ' ')}</>} />
+      {survey && dq.pieces && (
+        <div className="dq-row" data-dq="Pieces">
+          <div className="dq-t">Other pieces <span className="lp-count">{dq.pieces.otherPieces.toLocaleString()}</span></div>
+          <div className="dq-i">by size: {Object.entries(dq.pieces.bySize).map(([k, n]) => `${k}: ${n.toLocaleString()}`).join(' · ')}</div>
+          <div className="dq-i">with a substation bus node: {dq.pieces.withBusNode.toLocaleString()} · without: {dq.pieces.withoutBusNode.toLocaleString()}</div>
+        </div>)}
       <Row title="Equipment without geometry" list={dq.equipmentWithoutGeometry} render={(x) => <><span className="mono">{x.mrid}</span> {String(x.class).replace(/_/g, ' ')}</>} />
       <Row title="Substations without coordinates" list={dq.substationsWithoutCoordinates} render={(x) => <><span className="mono">{x.mrid}</span> {clean(x.name)}</>} />
+      <div className="dq-i dq-note">"Not in main piece" means outside the largest connected piece, not necessarily unconnected. Energisation can cross voltage levels through nodes the source file shares between them (e.g. 33 kV and 11 kV lines on one transformer terminal node).</div>
       <Row title="Linked by derivation" list={dq.derivedSubstationLinks} render={(x) => <><span className="mono">{x.mrid}</span> → {x.substation} ({x.method})</>} />
     </div>);
 }
