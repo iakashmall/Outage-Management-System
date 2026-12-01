@@ -205,6 +205,22 @@ export async function pathToSource(region, mrid, source) {
   return pathBetween(graph, mrid, source);
 }
 
+// The pieces other than the main one: by size, and whether they hold a substation bus node (the inferred Haridwar
+// importer's 'CN:SS:' nodes; a CIM file has none, so there every piece counts as without).
+const SIZE_BUCKETS = [['1', 1, 1], ['2-3', 2, 3], ['4-10', 4, 10], ['11-50', 11, 50], ['over 50', 51, Infinity]];
+export function pieceBreakdown(g, comp, sizes, main) {
+  const withBus = new Set();
+  for (const [node, eqs] of g.nodes) if (node.startsWith('CN:SS:')) for (const e of eqs) withBus.add(comp.get(e));
+  const bySize = Object.fromEntries(SIZE_BUCKETS.map(([k]) => [k, 0]));
+  let withBusNode = 0, withoutBusNode = 0;
+  for (const [cid, n] of sizes) {
+    if (cid === main) continue;
+    bySize[SIZE_BUCKETS.find(([, lo, hi]) => n >= lo && n <= hi)[0]]++;
+    if (withBus.has(cid)) withBusNode++; else withoutBusNode++;
+  }
+  return { otherPieces: sizes.size - (main == null ? 0 : 1), bySize, withBusNode, withoutBusNode, mainHasBusNode: main != null && withBus.has(main) };
+}
+
 export async function dataQuality(region) {
   const { rows, graph } = await loadGraph(region);
   const { comp, sizes, main } = components(graph);
@@ -218,7 +234,9 @@ export async function dataQuality(region) {
     region, runKey: await runKey(region),
     mainNetwork: { equipment: main == null ? 0 : sizes.get(main), pieces: sizes.size },
     sourcesNotConnected: cap(iso.filter((r) => r.assetClass === 'energy_source').map((r) => ({ ...item(r), voltageKv: r.rated_voltage_v == null ? null : Number(r.rated_voltage_v) / 1000 }))),
-    isolatedEquipment: cap(iso.map((r) => ({ ...item(r), pieceSize: sizes.get(comp.get(r.mrid)) }))),
+    // "not in the main piece" = outside the largest connected piece (switch states ignored); it is not the same as unconnected
+    notInMainPiece: cap(iso.map((r) => ({ ...item(r), pieceSize: sizes.get(comp.get(r.mrid)) }))),
+    pieces: pieceBreakdown(graph, comp, sizes, main),
     equipmentWithoutGeometry: cap(noGeo.map(item)),
     substationsWithoutCoordinates: subsNoCoord,
     derivedSubstationLinks: cap(derived),
