@@ -1123,3 +1123,6 @@ html[lang="hi"] *{letter-spacing:0!important;text-transform:none!important}
 .dq-row{margin-top:8px}.dq-t{font-weight:600;display:flex;justify-content:space-between}
 .dq-i{padding:1px 0;color:var(--muted);word-break:break-all}.dq-more{color:var(--faint);font-style:italic}
 .map-areas{position:absolute;z-index:500;top:62px;left:12px;width:260px}
+/* Maps tab, Phase 4: transformer clusters, data-quality note */
+.mk-cluster{border-radius:50%;background:rgba(59,130,246,.85);border:2px solid #fff;color:#fff;font:700 11px/1 var(--mono,monospace);text-align:center;box-shadow:0 1px 4px rgba(15,27,45,.45);cursor:pointer}
+.dq-note{font-style:italic;margin-top:8px}
