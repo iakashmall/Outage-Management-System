@@ -118,7 +118,7 @@ const server = app.listen(0, async () => {
 
     console.log('-- search');
     r = await call('/network/search?region=dehradun&q=CIMST-DT');
-    check('search by mRID', r.body.results.some((x) => x.mrid === 'CIMST-DT' && Number.isFinite(x.lat) && x.group === 'distribution_transformers'));
+    check('search by mRID, with feeder and rated voltage', r.body.results.some((x) => x.mrid === 'CIMST-DT' && Number.isFinite(x.lat) && x.group === 'distribution_transformers' && x.feeder === 'CIMST-F1' && x.feederName === 'SELFTEST feeder' && x.kv === 11), JSON.stringify(r.body.results.find((x) => x.mrid === 'CIMST-DT')));
     r = await call('/network/search?region=dehradun&q=selftest%20feeder');
     check('search by name finds the feeder (with its extent)', r.body.results.some((x) => x.type === 'Feeder' && x.mrid === 'CIMST-F1' && x.bbox.length === 4));
     r = await call('/network/search?region=dehradun&q=H%20dt');
