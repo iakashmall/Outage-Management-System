@@ -1,367 +1,491 @@
-// Imports a real CIM RDF/XML network export (IEC 61970-301/61968, as used by
-// GridQ ADMS and Schneider Electric SEDMS exports) into the network.* Postgres
-// schema (db/migrations/network_topology_schema.sql).
+// Imports a CIM RDF/XML network export (CIM17, as used by the Dehradun export)
+// into the network.* Postgres schema. The XML is read ONLY here; at runtime the
+// Maps tab and every API read the database.
 //
-// This replaces the flat network.json + in-memory haversine search
-// (backend/src/infra/geo.js) with real PostGIS tables and genuine
-// ConnectivityNode/Terminal topology, so a future sectionalizing trace (down
-// to FPI level) can walk a real graph instead of a list of points.
+// The file is final for its region: a re-import makes the database match the
+// file exactly, in ONE transaction. Rows of the same region that are not in the
+// file are deleted; rows of another region (Haridwar) are never touched.
 //
-// Scope, stated plainly: this script imports the network MODEL only. It does
-// NOT yet rewire geo.js/the app to read from these tables instead of
-// network.json -- that's the next step, deliberately kept separate so this
-// change can be verified on its own first.
+// Coordinates: the file declares its coordinate system as a Diagram whose mRID
+// is CoordinateSystem_EPSG_<code> (Dehradun: 32644, WGS_1984_UTM_Zone_44N). That
+// declaration is used only if the converted bounding box lies inside the
+// region's plausible area (Uttarakhand). No declaration, an unsupported code or
+// a box outside the area stops the import: nothing is guessed. An explicit
+// `--epsg <code>` overrides the declaration (the box check still applies).
 //
-// Idempotent: every insert is ON CONFLICT (cim_mrid) DO UPDATE, so re-running
-// against the same or an updated file is always safe.
+// Not stored as equipment: TextDiagramObject (geometry), PowerTransformerEnd,
+// TransformerMeshImpedance, PerLengthSequenceImpedance (their values become
+// attributes of the transformer / line), UsagePoint and ServiceLocation (own
+// table, network.usage_points).
 //
-// HONEST FINDING FROM TESTING: this source file's single Diagram element
-// declares EPSG:4326 (WGS84) for every DiagramObject, but that is not true
-// for every point -- all ACLineSegment geometry is UTM easting/northing in
-// metres, not lon/lat degrees. PostGIS's geography cast does not reject an
-// out-of-range value; it silently normalizes it into a coordinate that looks
-// valid but is geographic nonsense (one line landed mid-Pacific), so every
-// point is classified on its RAW parsed value before it reaches PostGIS.
+// Prerequisites: db/migrations/network_topology_schema.sql and
+// db/migrations/network_cim_import.sql applied.
 //
-// Recovery, and why it is safe: metre-valued points are converted from UTM
-// only when the zone can be PROVEN from the file itself -- the candidate zone
-// (derived from the file's own lon/lat points) must place >=99% of them inside
-// the area those points cover. For the Dehradun file that is zone 44N: all 232
-// line endpoints land within 30 m of a pole (median 4.1 m), while zone 43N puts
-// them ~570 km away. If no single zone can be proven, nothing is converted;
-// the points are dropped and counted, never guessed.
-//
-// Reported every run: pointsConvertedFromUtm, utmZoneUsed,
-// pointsSkippedOutOfRange, equipmentWithNoGeog.
-//
-// Run: node src/infra/importCimNetwork.js <path-to-cim.xml>
-import 'dotenv/config';
+// Run (DATABASE_URL must be set explicitly, there is no default):
+//   node src/infra/importCimNetwork.js <path-to-cim.xml> [--epsg 32644]
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { XMLParser } from 'fast-xml-parser';
-import { db, migrate } from './db.js';
+import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { utmToLonLat, zoneOfLon } from './utm.js';
-
+import { XMLParser } from 'fast-xml-parser';
+import { db } from './db.js';
+import { utmToLonLat } from './utm.js';
 
 const RDF_ID = '@_rdf:ID';
 const RDF_RESOURCE = '@_rdf:resource';
 
-function parseCimXml(path) {
-  const xml = readFileSync(path, 'utf8');
-  const parser = new XMLParser({
-    ignoreAttributes: false,
-    attributeNamePrefix: '@_',
-    parseTagValue: false, // keep every value as a string; we cast explicitly where it matters
-  });
-  const doc = parser.parse(xml);
-  const root = doc['rdf:RDF'];
+export const REGION = 'dehradun';
+// Plausible area for the Dehradun file's converted coordinates (Uttarakhand).
+export const REGION_BOUNDS = { minLon: 77, maxLon: 81, minLat: 28.7, maxLat: 31.5 };
+export const POWER_TRANSFORMER_MIN_V = 33000;
 
-  // Every "cim:X" or "sedms:X" key at the root is one class of elements;
-  // fast-xml-parser gives a single object (not an array) when there's only
-  // one instance of a tag, so normalize everything to an array up front.
-  const elements = []; // { tag, id, attrs: { fullQualName: value | {resource} } }
+export class CimImportError extends Error {}
+export class ImportRefused extends Error {}
+
+export function parseCimXml(path) {
+  return parseCimText(readFileSync(path, 'utf8'));
+}
+
+export function parseCimText(xml) {
+  const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseTagValue: false });
+  const root = parser.parse(xml)['rdf:RDF'];
+  const elements = []; // { tag, id, attrs }
   for (const [tag, val] of Object.entries(root)) {
     if (tag.startsWith('@_') || tag === '#text') continue;
-    const list = Array.isArray(val) ? val : [val];
-    for (const node of list) {
-      const id = node?.[RDF_ID];
+    for (const node of Array.isArray(val) ? val : [val]) {
       const attrs = {};
       for (const [k, v] of Object.entries(node || {})) {
         if (k === RDF_ID || k.startsWith('@_')) continue;
-        if (v && typeof v === 'object' && RDF_RESOURCE in v) {
-          attrs[k] = { resource: v[RDF_RESOURCE].replace(/^#/, '') };
-        } else {
-          attrs[k] = typeof v === 'object' ? (v['#text'] ?? '') : v;
-        }
+        if (v && typeof v === 'object' && RDF_RESOURCE in v) attrs[k] = { resource: v[RDF_RESOURCE].replace(/^#/, '') };
+        else attrs[k] = typeof v === 'object' ? (v['#text'] ?? '') : v;
       }
-      elements.push({ tag, id, attrs });
+      elements.push({ tag, id: node?.[RDF_ID], attrs });
     }
   }
   return elements;
 }
 
-function byTag(elements, tag) {
-  return elements.filter((e) => e.tag === tag);
-}
+// ---------- small accessors (properties come as cim:X.y or pp:X.y) ----------
+const get = (e, name) => { for (const p of ['cim:', 'pp:', 'sedms:']) { const v = e.attrs[p + name]; if (v !== undefined) return v; } return undefined; };
+const refOf = (e, name) => { const v = get(e, name); return v && typeof v === 'object' ? v.resource : undefined; };
+const num = (v) => { if (v === undefined || v === null || v === '') return null; const n = Number(v); return Number.isFinite(n) ? n : null; };
+const bool = (v) => (v === 'true' ? true : v === 'false' ? false : null);
+const byTag = (els, tag) => els.filter((e) => e.tag === tag);
 
-// Every CIM equipment class we might encounter maps into ONE table
-// (network.conducting_equipment), so a class this importer has never seen
-// before still imports correctly -- it just gets cim_class = its own tag
-// name and every attribute preserved in raw_attrs. Classes that get their
-// OWN dedicated table (Substation, Feeder, ConnectivityNode, Terminal) are
-// excluded here; everything else, cim: or sedms:, is "equipment".
+// Classes that are never "equipment" (own tables, geometry, or folded into another row).
 const NON_EQUIPMENT_TAGS = new Set([
   'cim:Substation', 'cim:Feeder', 'cim:ConnectivityNode', 'cim:Terminal',
   'cim:GeographicalRegion', 'cim:SubGeographicalRegion', 'cim:VoltageLevel',
-  'cim:PSRType', 'cim:Diagram', 'cim:DiagramObject', 'cim:DiagramObjectPoint',
+  'cim:PSRType', 'cim:Diagram', 'cim:DiagramObject', 'cim:DiagramObjectPoint', 'cim:TextDiagramObject',
+  'cim:PowerTransformerEnd', 'cim:TransformerMeshImpedance', 'cim:PerLengthSequenceImpedance',
+  'cim:UsagePoint', 'cim:ServiceLocation',
 ]);
-// Protection/asset-layer classes (Level 10) land in network.protection_assets
-// instead of conducting_equipment -- scoped in now per the FPI decision, even
-// though no source file we have today populates FaultIndicator/
-// ProtectionEquipment. Whenever one appears, it's already routed correctly.
 const PROTECTION_TAGS = { 'cim:FaultIndicator': 'FaultIndicator', 'cim:ProtectionEquipment': 'ProtectionEquipment', 'cim:RemoteUnit': 'RTU' };
 
-async function importCim(path) {
-  await migrate(); // ensure the base app schema exists; network_topology_schema.sql is applied separately (see README note at bottom)
+const CLASS_OF_TAG = {
+  'cim:Busbar': 'busbar', 'cim:Fuse': 'fuse', 'cim:LoadBreakSwitch': 'load_break_switch', 'cim:Breaker': 'breaker',
+  'cim:SurgeArrester': 'surge_arrester', 'cim:CurrentTransformer': 'current_transformer',
+  'cim:PotentialTransformer': 'potential_transformer', 'cim:DMSSectionalizer': 'sectionalizer',
+  'cim:EnergySource': 'energy_source',
+};
 
-  const elements = parseCimXml(path);
-  const byId = new Map(elements.filter((e) => e.id).map((e) => [e.id, e]));
-
-  // ---- Diagram geometry: DiagramObject -> asset mRID, and its point(s) ----
-  const diagramObjToAsset = new Map();   // DiagramObject id -> asset mRID
-  for (const dObj of byTag(elements, 'cim:DiagramObject')) {
-    const ref = dObj.attrs['cim:DiagramObject.IdentifiedObject'];
-    if (ref?.resource) diagramObjToAsset.set(dObj.id, ref.resource);
+// ---------- coordinate system ----------
+/** The declared EPSG code, from the Diagram mRID CoordinateSystem_EPSG_<code>; null if none. */
+export function declaredCrs(elements) {
+  for (const d of byTag(elements, 'cim:Diagram')) {
+    const m = /^CoordinateSystem_EPSG_(\d+)$/.exec(String(d.id || ''));
+    if (m) return { epsg: Number(m[1]), name: get(d, 'IdentifiedObject.name') || null };
   }
-  // Collect EVERY raw point first (no filtering yet) -- whether a point is
-  // lon/lat degrees or UTM metres can only be judged against the rest of the
-  // file, so classification happens in a second pass below.
-  const rawPoints = []; // { diagObj, seq, x, y }
-  for (const pt of byTag(elements, 'cim:DiagramObjectPoint')) {
-    const ref = pt.attrs['cim:DiagramObjectPoint.DiagramObject'];
-    if (!ref?.resource) continue;
-    const seq = Number(pt.attrs['cim:DiagramObjectPoint.sequenceNumber'] ?? 0);
-    const x = Number(pt.attrs['cim:DiagramObjectPoint.xPosition']);
-    const y = Number(pt.attrs['cim:DiagramObjectPoint.yPosition']);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    rawPoints.push({ diagObj: ref.resource, seq, x, y });
+  return null;
+}
+
+/** x,y in the CRS -> [lon, lat]. Supports EPSG:4326 and WGS84 UTM (326xx north, 327xx south). */
+export function converterFor(epsg) {
+  if (epsg === 4326) return (x, y) => [x, y];
+  if (epsg >= 32601 && epsg <= 32660) return (x, y) => utmToLonLat(x, y, epsg - 32600, true);
+  if (epsg >= 32701 && epsg <= 32760) return (x, y) => utmToLonLat(x, y, epsg - 32700, false);
+  throw new CimImportError(`EPSG:${epsg} is not supported (EPSG:4326 and WGS84 UTM 326xx/327xx are); not guessing`);
+}
+
+/**
+ * Convert every raw point and prove the result: the declared (or overridden) CRS
+ * is accepted only if the converted bounding box lies inside `bounds`.
+ * Returns { crs, overridden, bbox, convert }. Throws CimImportError otherwise.
+ */
+export function resolveCrs(elements, rawPoints, { epsgOverride = null, bounds = REGION_BOUNDS } = {}) {
+  const declared = declaredCrs(elements);
+  const epsg = epsgOverride ?? declared?.epsg ?? null;
+  if (epsg == null) throw new CimImportError('the file declares no coordinate system (no Diagram "CoordinateSystem_EPSG_<code>"); pass --epsg <code> to set one explicitly');
+  const convert = converterFor(epsg);
+  if (!rawPoints.length) throw new CimImportError('the file has no diagram points, so the coordinate system cannot be proven');
+  const box = { minLon: Infinity, maxLon: -Infinity, minLat: Infinity, maxLat: -Infinity };
+  for (const p of rawPoints) {
+    const [lo, la] = convert(p.x, p.y);
+    if (!Number.isFinite(lo) || !Number.isFinite(la)) throw new CimImportError(`EPSG:${epsg}: a point converts to a non-finite coordinate`);
+    box.minLon = Math.min(box.minLon, lo); box.maxLon = Math.max(box.maxLon, lo);
+    box.minLat = Math.min(box.minLat, la); box.maxLat = Math.max(box.maxLat, la);
   }
-
-  // FINDINGS FROM TESTING (see header): the file declares EPSG:4326 for every
-  // DiagramObject, but line geometry is really UTM easting/northing in metres.
-  // Classification:
-  //   * |x|<=180 and |y|<=90  -> lon/lat degrees, used as-is ("valid")
-  //   * anything else          -> projected metres; converted from UTM ONLY if
-  //     a zone can be proven from the file itself (below), else dropped.
-  const isDegrees = (p) => Math.abs(p.x) <= 180 && Math.abs(p.y) <= 90;
-  const valid = rawPoints.filter(isDegrees);
-  const projected = rawPoints.filter((p) => !isDegrees(p));
-
-  let utmZone = null;
-  let utmNorth = true;
-  let pointsConvertedFromUtm = 0;
-  let skippedOutOfRange = 0;
-  if (projected.length) {
-    // The zone is NOT assumed. It is derived from where the file's own valid
-    // lon/lat points are, then PROVEN: a candidate zone is accepted only if
-    // (nearly) every projected point, once converted, lands inside the area
-    // covered by the valid points (plus a ~10 km margin). Zones 43 vs 44 are
-    // 570 km apart for this file, so a wrong zone cannot pass this test.
-    // If the file has no valid points to compare against, or zero or more
-    // than one zone passes, NOTHING is converted -- points are dropped and
-    // reported, exactly as before, rather than guessed.
-    if (valid.length) {
-      const lons = valid.map((p) => p.x).sort((a, b) => a - b);
-      const lats = valid.map((p) => p.y).sort((a, b) => a - b);
-      const MARGIN = 0.1; // degrees, ~10 km
-      const box = { w: lons[0] - MARGIN, e: lons[lons.length - 1] + MARGIN, s: lats[0] - MARGIN, n: lats[lats.length - 1] + MARGIN };
-      const medianLat = lats[Math.floor(lats.length / 2)];
-      const north = medianLat >= 0;
-      utmNorth = north;
-      const z0 = zoneOfLon(lons[Math.floor(lons.length / 2)]);
-      const passing = [];
-      for (const z of [z0 - 1, z0, z0 + 1].filter((z) => z >= 1 && z <= 60)) {
-        const inside = projected.filter((p) => {
-          const [lo, la] = utmToLonLat(p.x, p.y, z, north);
-          return lo >= box.w && lo <= box.e && la >= box.s && la <= box.n;
-        }).length;
-        if (inside / projected.length >= 0.99) passing.push(z);
-      }
-      if (passing.length === 1) utmZone = passing[0];
-      else console.warn(`WARNING: could not prove a single UTM zone for ${projected.length} projected points (candidates passing: ${JSON.stringify(passing)}) -- they will be skipped, not guessed.`);
-    } else {
-      console.warn(`WARNING: ${projected.length} projected points but no lon/lat points to verify a UTM zone against -- skipped, not guessed.`);
-    }
-  }
-
-  const pointsByDiagramObj = new Map(); // DiagramObject id -> [{seq, lon, lat}]
-  const addPoint = (diagObj, seq, lon, lat) => {
-    const list = pointsByDiagramObj.get(diagObj) || [];
-    list.push({ seq, lon, lat });
-    pointsByDiagramObj.set(diagObj, list);
+  const inside = box.minLon >= bounds.minLon && box.maxLon <= bounds.maxLon && box.minLat >= bounds.minLat && box.maxLat <= bounds.maxLat;
+  const fmt = (b) => `lon ${b.minLon.toFixed(4)}..${b.maxLon.toFixed(4)}, lat ${b.minLat.toFixed(4)}..${b.maxLat.toFixed(4)}`;
+  if (!inside) throw new CimImportError(`EPSG:${epsg} puts the data at ${fmt(box)}, outside the expected area (${fmt(bounds)}); nothing imported`);
+  const round = (n) => Math.round(n * 1e6) / 1e6;
+  return {
+    crs: `EPSG:${epsg}${declared && declared.epsg === epsg && declared.name ? ` (${declared.name})` : ''}`,
+    overridden: epsgOverride != null && epsgOverride !== declared?.epsg,
+    bbox: { minLon: round(box.minLon), maxLon: round(box.maxLon), minLat: round(box.minLat), maxLat: round(box.maxLat) },
+    convert,
   };
-  for (const p of valid) addPoint(p.diagObj, p.seq, p.x, p.y);
-  for (const p of projected) {
-    if (utmZone == null) { skippedOutOfRange++; continue; }
-    const [lon, lat] = utmToLonLat(p.x, p.y, utmZone, utmNorth);
-    addPoint(p.diagObj, p.seq, lon, lat);
-    pointsConvertedFromUtm++;
-  }
+}
 
-  // Per asset: a representative point (lowest sequence) for the marker /
-  // distance queries, and -- when the asset has 2+ points -- the full ordered
-  // path so line equipment can actually be DRAWN on the map.
-  const assetPoint = new Map(); // asset mRID -> {lat, lon}
-  const assetPath = new Map();  // asset mRID -> [[lon, lat], ...]
-  for (const [diagObjId, assetId] of diagramObjToAsset) {
-    const pts = (pointsByDiagramObj.get(diagObjId) || []).sort((a, b) => a.seq - b.seq);
+// ---------- model ----------
+/**
+ * Pure: elements -> rows ready to write. No database. Throws CimImportError when
+ * the coordinate system cannot be proven.
+ */
+export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUNDS } = {}) {
+  const warnings = [];
+  const warn = (m) => warnings.push(m);
+
+  // ---- geometry ----
+  const objToAsset = new Map(); // diagram object id -> asset mRID
+  for (const tag of ['cim:DiagramObject', 'cim:TextDiagramObject']) {
+    for (const d of byTag(elements, tag)) { const a = refOf(d, 'DiagramObject.IdentifiedObject'); if (a) objToAsset.set(d.id, a); }
+  }
+  const raw = [];
+  for (const p of byTag(elements, 'cim:DiagramObjectPoint')) {
+    const obj = refOf(p, 'DiagramObjectPoint.DiagramObject');
+    const x = num(get(p, 'DiagramObjectPoint.xPosition')), y = num(get(p, 'DiagramObjectPoint.yPosition'));
+    if (!obj || x == null || y == null) continue;
+    raw.push({ obj, seq: num(get(p, 'DiagramObjectPoint.sequenceNumber')) ?? 0, x, y });
+  }
+  const { crs, overridden, bbox, convert } = resolveCrs(elements, raw, { epsgOverride, bounds });
+  const ptsByObj = new Map();
+  for (const p of raw) {
+    const [lon, lat] = convert(p.x, p.y);
+    if (!ptsByObj.has(p.obj)) ptsByObj.set(p.obj, []);
+    ptsByObj.get(p.obj).push({ seq: p.seq, lon, lat });
+  }
+  const geomOf = new Map(); // asset mRID -> { wkt, pathWkt }
+  for (const [obj, asset] of objToAsset) {
+    const pts = (ptsByObj.get(obj) || []).sort((a, b) => a.seq - b.seq);
     if (!pts.length) continue;
-    assetPoint.set(assetId, { lat: pts[0].lat, lon: pts[0].lon });
-    if (pts.length >= 2) assetPath.set(assetId, pts.map((q) => [q.lon, q.lat]));
+    geomOf.set(asset, {
+      wkt: `SRID=4326;POINT(${pts[0].lon} ${pts[0].lat})`,
+      pathWkt: pts.length >= 2 ? `SRID=4326;LINESTRING(${pts.map((q) => `${q.lon} ${q.lat}`).join(',')})` : null,
+    });
   }
-  const geogSql = (mrid) => {
-    const p = assetPoint.get(mrid);
-    return p ? { rawtext: `ST_SetSRID(ST_MakePoint(${p.lon},${p.lat}),4326)::geography` } : null;
+  const wkt = (id) => geomOf.get(id)?.wkt ?? null;
+
+  // ---- substations, feeders ----
+  const subEls = byTag(elements, 'cim:Substation');
+  const subIds = new Set(subEls.map((s) => s.id));
+  const substations = subEls.map((s) => ({
+    mrid: s.id, name: get(s, 'IdentifiedObject.name') || null,
+    code: get(s, 'IdentifiedObject.localName') || get(s, 'IdentifiedObject.aliasName') || null,
+    wkt: wkt(s.id), attrs: s.attrs,
+  }));
+  const feederEls = byTag(elements, 'cim:Feeder');
+  const feederIds = new Set(feederEls.map((f) => f.id));
+  const feeders = feederEls.map((f) => {
+    const sub = refOf(f, 'EquipmentContainer.BelongsToEquipmentContainer');
+    if (!sub || !subIds.has(sub)) warn(`feeder ${f.id} has no substation (BelongsToEquipmentContainer ${sub ?? 'missing'})`);
+    return {
+      mrid: f.id, name: get(f, 'IdentifiedObject.name') || null,
+      code: get(f, 'IdentifiedObject.localName') || get(f, 'IdentifiedObject.aliasName') || f.id,
+      substation: sub && subIds.has(sub) ? sub : null, attrs: f.attrs,
+    };
+  });
+  const feederOf = (e) => {
+    const direct = refOf(e, 'Equipment.Feeder');
+    if (direct && feederIds.has(direct)) return direct;
+    const c = refOf(e, 'Equipment.EquipmentContainer');
+    return c && feederIds.has(c) ? c : null;
   };
-  const pathSql = (mrid) => {
-    const path = assetPath.get(mrid);
-    if (!path) return null;
-    return { rawtext: `ST_GeogFromText('SRID=4326;LINESTRING(${path.map(([lo, la]) => `${lo} ${la}`).join(',')})')` };
-  };
 
-  const stats = { substations: 0, feeders: 0, equipment: 0, terminals: 0, connectivityNodes: 0, protectionAssets: 0, pointsConvertedFromUtm, utmZoneUsed: utmZone, pointsSkippedOutOfRange: skippedOutOfRange };
-
-  // ---- Substations ----
-  const substations = byTag(elements, 'cim:Substation');
-  for (const s of substations) {
-    const geog = geogSql(s.id);
-    await db.none(
-      `INSERT INTO network.substations (cim_mrid, name, code, geog, raw_attrs)
-       VALUES ($/mrid/, $/name/, $/code/, ${geog ? geog.rawtext : 'NULL'}, $/attrs/)
-       ON CONFLICT (cim_mrid) DO UPDATE SET name=EXCLUDED.name, code=EXCLUDED.code,
-         geog=COALESCE(EXCLUDED.geog, network.substations.geog), raw_attrs=EXCLUDED.raw_attrs`,
-      {
-        mrid: s.id,
-        name: s.attrs['cim:IdentifiedObject.name'] || null,
-        // Real source data has no single "code" field on Substation -- the
-        // profile's own aliasName/localName split (localName is the short
-        // operational code, e.g. "RRD") is the closest equivalent; both are
-        // still kept verbatim in raw_attrs regardless of this choice.
-        code: s.attrs['cim:IdentifiedObject.localName'] || s.attrs['cim:IdentifiedObject.aliasName'] || null,
-        attrs: s.attrs,
-      }
-    );
-    stats.substations++;
+  // ---- transformer ends, impedances (folded into the transformer / line) ----
+  const endsOf = new Map(); // transformer id -> { 1: attrs, 2: attrs }
+  const endToTx = new Map();
+  for (const en of byTag(elements, 'cim:PowerTransformerEnd')) {
+    const tx = refOf(en, 'PowerTransformerEnd.PowerTransformer');
+    const n = num(get(en, 'TransformerEnd.endNumber'));
+    if (!tx || n == null) continue;
+    if (!endsOf.has(tx)) endsOf.set(tx, {});
+    endsOf.get(tx)[n] = en.attrs;
+    endToTx.set(en.id, tx);
   }
-  // This file has exactly one substation and its Feeder carries no explicit
-  // substation link at all -- documented assumption, not silently guessed:
-  // with exactly one substation present, every feeder in the file belongs to
-  // it. With more than one substation and no explicit link, this default is
-  // wrong and must not be applied -- flagged loudly instead of guessing.
-  const singleSubstationId = substations.length === 1 ? substations[0].id : null;
-  if (substations.length > 1) {
-    console.warn(`WARNING: ${substations.length} substations present with no explicit Feeder->Substation link in the source -- feeders will NOT be auto-linked; set feeder_id manually.`);
+  const meshOf = new Map();
+  for (const m of byTag(elements, 'cim:TransformerMeshImpedance')) {
+    const tx = endToTx.get(refOf(m, 'TransformerMeshImpedance.FromTransformerEnd'));
+    if (tx) meshOf.set(tx, m.attrs);
   }
+  const plsi = new Map(byTag(elements, 'cim:PerLengthSequenceImpedance').map((p) => [p.id, p.attrs]));
+  const endVal = (attrs, k) => num(attrs?.[`cim:PowerTransformerEnd.${k}`]);
 
-  // ---- Feeders ----
-  for (const f of byTag(elements, 'cim:Feeder')) {
-    await db.none(
-      `INSERT INTO network.feeders (cim_mrid, name, code, substation_id, raw_attrs)
-       VALUES ($/mrid/, $/name/, $/code/,
-         (SELECT id FROM network.substations WHERE cim_mrid=$/subMrid/), $/attrs/)
-       ON CONFLICT (cim_mrid) DO UPDATE SET name=EXCLUDED.name, code=EXCLUDED.code,
-         substation_id=EXCLUDED.substation_id, raw_attrs=EXCLUDED.raw_attrs`,
-      {
-        mrid: f.id,
-        name: f.attrs['cim:IdentifiedObject.name'] || null,
-        code: f.attrs['cim:IdentifiedObject.localName'] || f.attrs['cim:IdentifiedObject.aliasName'] || null,
-        subMrid: singleSubstationId,
-        attrs: f.attrs,
-      }
-    );
-    stats.feeders++;
+  // ---- equipment ----
+  const equipment = [];
+  const unclassified = {};
+  for (const e of elements) {
+    if (!e.id || NON_EQUIPMENT_TAGS.has(e.tag) || PROTECTION_TAGS[e.tag]) continue;
+    const cls = e.tag.replace(/^[a-z]+:/, '');
+    const row = {
+      mrid: e.id, cls, name: get(e, 'IdentifiedObject.name') || null, feeder: feederOf(e),
+      wkt: wkt(e.id), pathWkt: geomOf.get(e.id)?.pathWkt ?? null, attrs: { ...e.attrs },
+      assetClass: CLASS_OF_TAG[e.tag] ?? null,
+      ratedVoltageV: num(get(e, 'ConductingEquipment.ratedVoltage')) ?? num(get(e, 'EnergySource.nominalVoltage')),
+      ratedS: null, secondaryVoltageV: null, lengthM: null, underground: null, normalOpen: bool(get(e, 'Switch.normalOpen')),
+      substation: null,
+    };
+    if (e.tag === 'cim:PowerTransformer') {
+      const ends = endsOf.get(e.id) || {};
+      const u1 = endVal(ends[1], 'ratedU');
+      if (u1 == null) warn(`transformer ${e.id} has no end-1 ratedU; classified by its ratedVoltage`);
+      const u = u1 ?? row.ratedVoltageV;
+      row.assetClass = u == null ? null : u >= POWER_TRANSFORMER_MIN_V ? 'power_transformer' : 'distribution_transformer';
+      row.ratedVoltageV = u;
+      row.ratedS = endVal(ends[1], 'ratedS');
+      row.secondaryVoltageV = endVal(ends[2], 'ratedU');
+      row.attrs.derived = { end1: ends[1] ?? null, end2: ends[2] ?? null, meshImpedance: meshOf.get(e.id) ?? null };
+    } else if (e.tag === 'cim:ACLineSegment') {
+      row.underground = bool(get(e, 'PowerSystemResource.underground'));
+      row.assetClass = row.underground ? 'underground_line' : 'overhead_line';
+      row.lengthM = num(get(e, 'Conductor.length'));
+      const pl = refOf(e, 'ACLineSegment.PerLengthImpedance');
+      row.attrs.derived = { perLengthImpedance: pl ? plsi.get(pl) ?? null : null };
+    }
+    if (!row.assetClass) unclassified[cls] = (unclassified[cls] || 0) + 1;
+    equipment.push(row);
   }
+  for (const [c, n] of Object.entries(unclassified)) warn(`${n} ${c} row(s) imported without a classification`);
+  const equipmentIds = new Set(equipment.map((e) => e.mrid));
 
-  // ---- Equipment (every other cim:/sedms: class not handled above) ----
-  const equipmentElements = elements.filter((e) => !NON_EQUIPMENT_TAGS.has(e.tag) && !PROTECTION_TAGS[e.tag] && e.id);
-  for (const eq of equipmentElements) {
-    const feederRef = eq.attrs['cim:Equipment.Feeder'];
-    const geog = geogSql(eq.id);
-    const pathG = pathSql(eq.id);
-    await db.none(
-      `INSERT INTO network.conducting_equipment (cim_mrid, cim_class, name, feeder_id, geog, path_geog, raw_attrs)
-       VALUES ($/mrid/, $/cls/, $/name/,
-         (SELECT id FROM network.feeders WHERE cim_mrid=$/feederMrid/),
-         ${geog ? geog.rawtext : 'NULL'}, ${pathG ? pathG.rawtext : 'NULL'}, $/attrs/)
-       ON CONFLICT (cim_mrid) DO UPDATE SET cim_class=EXCLUDED.cim_class, name=EXCLUDED.name,
-         feeder_id=EXCLUDED.feeder_id,
-         -- the latest file is the truth: a re-import must be able to CLEAR a stale or
-         -- wrong coordinate (an earlier COALESCE here preserved bad values through re-imports)
-         geog=EXCLUDED.geog, path_geog=EXCLUDED.path_geog,
-         raw_attrs=EXCLUDED.raw_attrs`,
-      {
-        mrid: eq.id,
-        cls: eq.tag.split(':')[1],
-        name: eq.attrs['cim:IdentifiedObject.name'] || null,
-        feederMrid: feederRef?.resource || null,
-        attrs: eq.attrs,
-      }
-    );
-    stats.equipment++;
+  // ---- connectivity nodes, terminals ----
+  const nodes = byTag(elements, 'cim:ConnectivityNode').map((n) => {
+    const c = refOf(n, 'ConnectivityNode.ConnectivityNodeContainer');
+    return { mrid: n.id, feeder: c && feederIds.has(c) ? c : null, wkt: wkt(n.id) };
+  });
+  const terminals = byTag(elements, 'cim:Terminal').map((t) => ({
+    mrid: t.id, equipment: refOf(t, 'Terminal.ConductingEquipment') ?? null,
+    node: refOf(t, 'Terminal.ConnectivityNode') ?? null, seq: num(get(t, 'ACDCTerminal.sequenceNumber')),
+  }));
+  const orphanT = terminals.filter((t) => !t.equipment || !equipmentIds.has(t.equipment)).length;
+  if (orphanT) warn(`${orphanT} terminal(s) point at something that is not imported equipment`);
+
+  // ---- equipment with no feeder of its own: substation derived through connectivity ----
+  // A terminal's node (its own feeder container, and the other equipment on it) tells which feeders, and so which substation, that side belongs to. Linked only
+  // when at least two of the equipment's terminals reach feeders and every one of them is in the same
+  // substation (the 33/11 kV transformer between two feeders). Anything less stays unlinked.
+  const nodesOfEq = new Map(), eqAtNode = new Map();
+  for (const t of terminals) {
+    if (!t.equipment || !t.node || !equipmentIds.has(t.equipment)) continue;
+    if (!nodesOfEq.has(t.equipment)) nodesOfEq.set(t.equipment, new Set());
+    nodesOfEq.get(t.equipment).add(t.node);
+    if (!eqAtNode.has(t.node)) eqAtNode.set(t.node, new Set());
+    eqAtNode.get(t.node).add(t.equipment);
   }
-
-  // ---- Connectivity nodes ----
-  for (const cn of byTag(elements, 'cim:ConnectivityNode')) {
-    const containerRef = cn.attrs['cim:ConnectivityNode.ConnectivityNodeContainer'];
-    await db.none(
-      `INSERT INTO network.connectivity_nodes (cim_mrid, feeder_id)
-       VALUES ($/mrid/, (SELECT id FROM network.feeders WHERE cim_mrid=$/feederMrid/))
-       ON CONFLICT (cim_mrid) DO UPDATE SET feeder_id=EXCLUDED.feeder_id`,
-      { mrid: cn.id, feederMrid: containerRef?.resource || null }
-    );
-    stats.connectivityNodes++;
-  }
-
-  // ---- Terminals (the actual graph edges) ----
-  for (const t of byTag(elements, 'cim:Terminal')) {
-    const eqRef = t.attrs['cim:Terminal.ConductingEquipment'];
-    const cnRef = t.attrs['cim:Terminal.ConnectivityNode'];
-    await db.none(
-      `INSERT INTO network.terminals (cim_mrid, equipment_id, connectivity_node_id, sequence_number)
-       VALUES ($/mrid/,
-         (SELECT id FROM network.conducting_equipment WHERE cim_mrid=$/eqMrid/),
-         (SELECT id FROM network.connectivity_nodes WHERE cim_mrid=$/cnMrid/),
-         $/seq/)
-       ON CONFLICT (cim_mrid) DO UPDATE SET equipment_id=EXCLUDED.equipment_id,
-         connectivity_node_id=EXCLUDED.connectivity_node_id, sequence_number=EXCLUDED.sequence_number`,
-      {
-        mrid: t.id,
-        eqMrid: eqRef?.resource || null,
-        cnMrid: cnRef?.resource || null,
-        seq: Number(t.attrs['cim:ACDCTerminal.sequenceNumber'] ?? 0) || null,
-      }
-    );
-    stats.terminals++;
-  }
-
-  // ---- Protection/asset layer (RTU/FRTU, ProtectionEquipment, FaultIndicator) ----
-  // None of these tags appear in the Dehradun sample -- this loop runs 0
-  // times against it today, and that's the point: it costs nothing to have
-  // ready, and needs no changes when a file that DOES contain FPIs arrives.
-  for (const [tag, kind] of Object.entries(PROTECTION_TAGS)) {
-    for (const pa of byTag(elements, tag)) {
-      const termRef = pa.attrs['cim:AuxiliaryEquipment.Terminal'];
-      const geog = geogSql(pa.id);
-      await db.none(
-        `INSERT INTO network.protection_assets (cim_mrid, kind, name, terminal_id, geog, raw_attrs)
-         VALUES ($/mrid/, $/kind/, $/name/,
-           (SELECT id FROM network.terminals WHERE cim_mrid=$/termMrid/),
-           ${geog ? geog.rawtext : 'NULL'}, $/attrs/)
-         ON CONFLICT (cim_mrid) DO UPDATE SET kind=EXCLUDED.kind, name=EXCLUDED.name,
-           terminal_id=EXCLUDED.terminal_id, geog=COALESCE(EXCLUDED.geog, network.protection_assets.geog),
-           raw_attrs=EXCLUDED.raw_attrs`,
-        { mrid: pa.id, kind, name: pa.attrs['cim:IdentifiedObject.name'] || null, termMrid: termRef?.resource || null, attrs: pa.attrs }
-      );
-      stats.protectionAssets++;
+  const eqById = new Map(equipment.map((e) => [e.mrid, e]));
+  const subOfFeeder = new Map(feeders.map((f) => [f.mrid, f.substation]));
+  const feederOfNode = new Map(nodes.map((n) => [n.mrid, n.feeder]));
+  for (const e of equipment) {
+    if (e.feeder || e.assetClass === 'energy_source') continue;
+    const sides = [];
+    for (const n of nodesOfEq.get(e.mrid) || []) {
+      const fs = [feederOfNode.get(n), ...[...(eqAtNode.get(n) || [])].filter((o) => o !== e.mrid).map((o) => eqById.get(o).feeder)].filter(Boolean);
+      if (fs.length) sides.push({ node: n, feeders: [...new Set(fs)] });
+    }
+    const subs = new Set(sides.flatMap((x) => x.feeders).map((f) => subOfFeeder.get(f)).filter(Boolean));
+    if (sides.length >= 2 && subs.size === 1) {
+      e.substation = [...subs][0];
+      e.attrs.derived = { ...(e.attrs.derived || {}), substation: { mrid: e.substation, method: 'connectivity', feedersOnSides: sides.map((x) => x.feeders) } };
+    } else if (e.assetClass) {
+      warn(`${e.cls} ${e.mrid} has no feeder and its substation could not be derived from connectivity (${sides.length} side(s) with feeders, ${subs.size} substation(s))`);
     }
   }
 
-  const noGeogCount = await db.one(
-    `SELECT count(*)::int n FROM network.conducting_equipment WHERE geog IS NULL`
-  );
-  stats.equipmentWithNoGeog = noGeogCount.n;
-  return stats;
+  // ---- usage points and service locations ----
+  const slEls = byTag(elements, 'cim:ServiceLocation');
+  const slFeeder = new Map(slEls.map((s) => { const c = refOf(s, 'ServiceLocation.EquipmentContainer'); return [s.id, c && feederIds.has(c) ? c : null]; }));
+  const usagePoints = [];
+  for (const u of byTag(elements, 'cim:UsagePoint')) {
+    const sl = refOf(u, 'UsagePoint.ServiceLocation') ?? null;
+    usagePoints.push({
+      mrid: u.id, kind: 'usage_point', name: get(u, 'IdentifiedObject.name') || null, serviceLocation: sl,
+      feeder: sl ? slFeeder.get(sl) ?? null : null, phaseCode: get(u, 'UsagePoint.phaseCode') ?? null,
+      consumerType: get(u, 'UsagePoint.consumerType') ?? null, wkt: wkt(u.id), attrs: u.attrs,
+    });
+  }
+  for (const s of slEls) {
+    usagePoints.push({
+      mrid: s.id, kind: 'service_location', name: get(s, 'IdentifiedObject.name') || null, serviceLocation: s.id,
+      feeder: slFeeder.get(s.id), phaseCode: get(s, 'ServiceLocation.phases') ?? null, consumerType: null, wkt: wkt(s.id), attrs: s.attrs,
+    });
+  }
+
+  // ---- protection assets: not in this file; counted so a future file is noticed ----
+  const protection = Object.keys(PROTECTION_TAGS).reduce((n, t) => n + byTag(elements, t).length, 0);
+  if (protection) warn(`${protection} protection asset(s) in the file are not imported by this importer`);
+
+  // ---- report numbers ----
+  const byClass = {};
+  for (const e of equipment) { const k = e.assetClass ?? `unclassified:${e.cls}`; byClass[k] = (byClass[k] || 0) + 1; }
+  const equipmentNoFeeder = equipment.filter((e) => !e.feeder).map((e) => ({ mrid: e.mrid, cls: e.cls, name: e.name }));
+  const counts = {
+    substations: substations.length, feeders: feeders.length, connectivityNodes: nodes.length, terminals: terminals.length,
+    equipment: equipment.length, usagePointRows: usagePoints.length,
+    equipmentByClass: byClass,
+    withGeometry: {
+      substations: substations.filter((s) => s.wkt).length, equipment: equipment.filter((e) => e.wkt).length,
+      equipmentPath: equipment.filter((e) => e.pathWkt).length, connectivityNodes: nodes.filter((n) => n.wkt).length,
+      usagePoints: usagePoints.filter((u) => u.wkt).length,
+    },
+    equipmentWithoutGeometry: equipment.filter((e) => !e.wkt).length,
+    equipmentWithoutFeeder: equipmentNoFeeder.length,
+    equipmentSubstationDerived: equipment.filter((e) => e.substation).length,
+  };
+  return { crs, crsOverridden: overridden, bbox, substations, feeders, nodes, equipment, terminals, usagePoints, equipmentNoFeeder, counts, warnings };
+}
+
+// ---------- database ----------
+const TABLES_OF_REGION = ['substations', 'feeders', 'connectivity_nodes', 'terminals', 'conducting_equipment', 'usage_points'];
+
+async function assertSchema(cx) {
+  const r = await cx.one(`SELECT to_regclass('network.import_runs') IS NOT NULL AS runs, to_regclass('network.conducting_equipment') IS NOT NULL AS ce,
+    EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='network' AND table_name='conducting_equipment' AND column_name='region') AS region`);
+  if (!r.ce) throw new CimImportError('network.* schema not found: apply db/migrations/network_topology_schema.sql first');
+  if (!r.runs || !r.region) throw new CimImportError('apply db/migrations/network_cim_import.sql first (region columns, usage_points, import_runs)');
+}
+
+const J = (rows) => JSON.stringify(rows);
+const GEOG = (c) => `CASE WHEN r.${c} IS NULL THEN NULL ELSE ST_GeogFromText(r.${c}) END`;
+
+/** Writes a built model for `region` in one transaction. */
+export async function writeModel(model, { fileName, sha256, region = REGION } = {}) {
+  return db.tx(async (t) => {
+    await assertSchema(t);
+    const ids = {
+      substations: model.substations.map((r) => r.mrid), feeders: model.feeders.map((r) => r.mrid),
+      connectivity_nodes: model.nodes.map((r) => r.mrid), terminals: model.terminals.map((r) => r.mrid),
+      conducting_equipment: model.equipment.map((r) => r.mrid), usage_points: model.usagePoints.map((r) => r.mrid),
+    };
+    // a file mRID that already belongs to another region is never taken over
+    for (const tb of TABLES_OF_REGION) {
+      const clash = await t.any(`SELECT cim_mrid, region FROM network.${tb} WHERE cim_mrid = ANY($1) AND region <> $2 LIMIT 5`, [ids[tb], region]);
+      if (clash.length) throw new ImportRefused(`network.${tb}: mRID(s) of this file already belong to another region (e.g. ${clash.map((c) => `${c.cim_mrid}=${c.region}`).join(', ')}); refusing to take them over`);
+    }
+    const inserted = {}, deleted = {};
+    const upsert = async (tb, sql, rows) => {
+      const res = await t.any(`${sql} RETURNING (xmax = 0) AS ins`, [J(rows)]);
+      inserted[tb] = res.filter((x) => x.ins).length;
+    };
+
+    await upsert('substations', `
+      INSERT INTO network.substations (cim_mrid, name, code, geog, raw_attrs, region)
+      SELECT r.mrid, r.name, r.code, ${GEOG('wkt')}, r.attrs, '${region}'
+      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, name text, code text, wkt text, attrs jsonb)
+      ON CONFLICT (cim_mrid) DO UPDATE SET name=EXCLUDED.name, code=EXCLUDED.code, geog=EXCLUDED.geog, raw_attrs=EXCLUDED.raw_attrs, region=EXCLUDED.region`, model.substations);
+    await upsert('feeders', `
+      INSERT INTO network.feeders (cim_mrid, name, code, substation_id, raw_attrs, region)
+      SELECT r.mrid, r.name, r.code, s.id, r.attrs, '${region}'
+      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, name text, code text, substation text, attrs jsonb)
+      LEFT JOIN network.substations s ON s.cim_mrid = r.substation
+      ON CONFLICT (cim_mrid) DO UPDATE SET name=EXCLUDED.name, code=EXCLUDED.code, substation_id=EXCLUDED.substation_id, raw_attrs=EXCLUDED.raw_attrs, region=EXCLUDED.region`, model.feeders);
+    await upsert('connectivity_nodes', `
+      INSERT INTO network.connectivity_nodes (cim_mrid, feeder_id, geog, region)
+      SELECT r.mrid, f.id, ${GEOG('wkt')}, '${region}'
+      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, feeder text, wkt text)
+      LEFT JOIN network.feeders f ON f.cim_mrid = r.feeder
+      ON CONFLICT (cim_mrid) DO UPDATE SET feeder_id=EXCLUDED.feeder_id, geog=EXCLUDED.geog, region=EXCLUDED.region`, model.nodes);
+    await upsert('conducting_equipment', `
+      INSERT INTO network.conducting_equipment (cim_mrid, cim_class, name, feeder_id, geog, path_geog, raw_attrs, region,
+        asset_class, rated_voltage_v, rated_s, secondary_voltage_v, length_m, underground, normal_open, substation_id)
+      SELECT r.mrid, r.cls, r.name, f.id, ${GEOG('wkt')}, ${GEOG('"pathWkt"')}, r.attrs, '${region}',
+        r."assetClass", r."ratedVoltageV", r."ratedS", r."secondaryVoltageV", r."lengthM", r.underground, r."normalOpen", su.id
+      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, cls text, name text, feeder text, wkt text, "pathWkt" text, attrs jsonb,
+        "assetClass" text, "ratedVoltageV" numeric, "ratedS" numeric, "secondaryVoltageV" numeric, "lengthM" numeric, underground boolean, "normalOpen" boolean, substation text)
+      LEFT JOIN network.feeders f ON f.cim_mrid = r.feeder
+      LEFT JOIN network.substations su ON su.cim_mrid = r.substation
+      ON CONFLICT (cim_mrid) DO UPDATE SET cim_class=EXCLUDED.cim_class, name=EXCLUDED.name, feeder_id=EXCLUDED.feeder_id, geog=EXCLUDED.geog,
+        path_geog=EXCLUDED.path_geog, raw_attrs=EXCLUDED.raw_attrs, region=EXCLUDED.region, asset_class=EXCLUDED.asset_class,
+        rated_voltage_v=EXCLUDED.rated_voltage_v, rated_s=EXCLUDED.rated_s, secondary_voltage_v=EXCLUDED.secondary_voltage_v,
+        length_m=EXCLUDED.length_m, underground=EXCLUDED.underground, normal_open=EXCLUDED.normal_open, substation_id=EXCLUDED.substation_id`, model.equipment);
+    await upsert('terminals', `
+      INSERT INTO network.terminals (cim_mrid, equipment_id, connectivity_node_id, sequence_number, region)
+      SELECT r.mrid, e.id, n.id, r.seq, '${region}'
+      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, equipment text, node text, seq int)
+      LEFT JOIN network.conducting_equipment e ON e.cim_mrid = r.equipment
+      LEFT JOIN network.connectivity_nodes n ON n.cim_mrid = r.node
+      ON CONFLICT (cim_mrid) DO UPDATE SET equipment_id=EXCLUDED.equipment_id, connectivity_node_id=EXCLUDED.connectivity_node_id,
+        sequence_number=EXCLUDED.sequence_number, region=EXCLUDED.region`, model.terminals);
+    await upsert('usage_points', `
+      INSERT INTO network.usage_points (cim_mrid, region, kind, name, service_location_mrid, feeder_id, phase_code, consumer_type, geog, raw_attrs)
+      SELECT r.mrid, '${region}', r.kind, r.name, r."serviceLocation", f.id, r."phaseCode", r."consumerType", ${GEOG('wkt')}, r.attrs
+      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, kind text, name text, "serviceLocation" text, feeder text, "phaseCode" text, "consumerType" text, wkt text, attrs jsonb)
+      LEFT JOIN network.feeders f ON f.cim_mrid = r.feeder
+      ON CONFLICT (cim_mrid) DO UPDATE SET region=EXCLUDED.region, kind=EXCLUDED.kind, name=EXCLUDED.name, service_location_mrid=EXCLUDED.service_location_mrid,
+        feeder_id=EXCLUDED.feeder_id, phase_code=EXCLUDED.phase_code, consumer_type=EXCLUDED.consumer_type, geog=EXCLUDED.geog, raw_attrs=EXCLUDED.raw_attrs`, model.usagePoints);
+
+    // Stale equipment that something still points at by foreign key would make the delete fail half way: say so first,
+    // with names, and write nothing (the whole transaction is rolled back).
+    const refs = await t.any(`
+      SELECT 'incidents ' || i.id AS dependent, e.cim_mrid AS equipment
+        FROM network.conducting_equipment e JOIN incidents i ON i.tripped_equipment_id = e.id
+        WHERE to_regclass('public.incidents') IS NOT NULL AND e.region = $1 AND NOT (e.cim_mrid = ANY($2))
+      UNION ALL
+      SELECT 'protection_asset ' || p.cim_mrid, e.cim_mrid
+        FROM network.protection_assets p JOIN network.conducting_equipment e ON e.id = p.equipment_id
+        WHERE e.region = $1 AND NOT (e.cim_mrid = ANY($2))
+      UNION ALL
+      SELECT 'protection_asset ' || p.cim_mrid, e.cim_mrid
+        FROM network.protection_assets p JOIN network.terminals x ON x.id = p.terminal_id
+        JOIN network.conducting_equipment e ON e.id = x.equipment_id
+        WHERE x.region = $1 AND NOT (e.cim_mrid = ANY($2))
+      ORDER BY 1 LIMIT 20`, [region, ids.conducting_equipment]).catch((e) => { if (e.code === '42P01') return []; throw e; });
+    if (refs.length) throw new ImportRefused(`refused: equipment that is not in this file is still referenced (${refs.map((r) => `${r.dependent} -> ${r.equipment}`).join('; ')}); nothing was written`);
+
+    // the file is final: rows of THIS region that are not in it go, children first
+    for (const tb of ['terminals', 'usage_points', 'conducting_equipment', 'connectivity_nodes', 'feeders', 'substations']) {
+      deleted[tb] = (await t.result(`DELETE FROM network.${tb} WHERE region = $1 AND NOT (cim_mrid = ANY($2))`, [region, ids[tb]])).rowCount;
+    }
+
+    const counts = { ...model.counts, inserted, deleted };
+    const run = await t.one(
+      `INSERT INTO network.import_runs (region, file_name, sha256, declared_crs, crs_overridden, bbox, counts, warnings)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, imported_at`,
+      [region, fileName, sha256, model.crs, model.crsOverridden, model.bbox, counts, J(model.warnings)]);
+    return { runId: run.id, importedAt: run.imported_at, counts, inserted, deleted };
+  });
+}
+
+export function requireExplicitDatabase() {
+  const u = process.env.DATABASE_URL;
+  if (!u) throw new CimImportError('DATABASE_URL is not set. Set it explicitly to the target database; there is no default.');
+  try { const p = new URL(u); return `${p.hostname}:${p.port || '5432'}${p.pathname}`; } catch { throw new CimImportError('DATABASE_URL is not a valid URL'); }
+}
+
+export async function importCim(path, { epsgOverride = null, region = REGION } = {}) {
+  const target = requireExplicitDatabase();
+  const buf = readFileSync(path);
+  const sha256 = createHash('sha256').update(buf).digest('hex');
+  const model = buildModel(parseCimText(buf.toString('utf8')), { epsgOverride });
+  const res = await writeModel(model, { fileName: basename(path), sha256, region });
+  return { target, sha256, crs: model.crs, bbox: model.bbox, warnings: model.warnings, equipmentNoFeeder: model.equipmentNoFeeder, ...res };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const path = process.argv[2];
-  if (!path) {
-    console.error('usage: node src/infra/importCimNetwork.js <path-to-cim.xml>');
+  const args = process.argv.slice(2);
+  const i = args.indexOf('--epsg');
+  const epsgOverride = i >= 0 ? Number(args.splice(i, 2)[1]) : null;
+  const path = args[0];
+  if (!path || (i >= 0 && !Number.isInteger(epsgOverride))) {
+    console.error('usage: DATABASE_URL=<db> node src/infra/importCimNetwork.js <path-to-cim.xml> [--epsg <code>]');
     process.exit(1);
   }
-  const stats = await importCim(path);
-  console.log('[importCimNetwork]', stats);
-  process.exit(0);
+  try {
+    const r = await importCim(path, { epsgOverride });
+    console.log(`[importCimNetwork] target ${r.target}`);
+    console.log(JSON.stringify(r, null, 2));
+    process.exit(0);
+  } catch (e) {
+    console.error(`[importCimNetwork] ${e.message}`);
+    process.exit(e instanceof CimImportError || e instanceof ImportRefused ? 2 : 1);
+  }
 }
-
-export { importCim, parseCimXml };
