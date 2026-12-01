@@ -169,6 +169,32 @@ let failed = false;
 try { await writeModel({ ...bad, equipment: bad.equipment.map((e) => ({ ...e, name: 'CHANGED' })) }, meta('bad')); } catch { failed = true; }
 check('one transaction: a failure part-way rolls everything back', failed && (await fp()) === before);
 
+// ---- feeder identity follows the import ----
+console.log('identity aliases after an import');
+{
+  const { importCim } = await import('./infra/importCimNetwork.js');
+  const { refreshNetworkIdentity, norm } = await import('./infra/networkIdentity.js');
+  const { writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  await cleanup();
+  // the legacy state: the feeder as an older import left it (code = its name, no substation), identity built from that
+  await writeModel(model(cimXml()), meta('legacy'));
+  await db.none(`UPDATE network.feeders SET code = name, substation_id = NULL WHERE cim_mrid = 'CIMST-F1'`);
+  await refreshNetworkIdentity();
+  const alias = (a) => db.oneOrNone('SELECT feeder_code, substation FROM feeder_identity WHERE alias_norm = $1', [norm(a)]);
+  const before = await alias('CIMST-F1');
+  check('precondition: the old import left the alias on the old feeder code, with no substation', before?.feeder_code === 'SELFTEST feeder' && before.substation === null, JSON.stringify(before));
+  const file = join(tmpdir(), 'selftest-identity.xml');
+  writeFileSync(file, cimXml());
+  let r;
+  try { r = await importCim(file); } finally { rmSync(file, { force: true }); }
+  const a1 = await alias('CIMST-F1'), a2 = await alias('SELFTEST feeder');
+  check('the importer rebuilt the identity tables', r.identity && r.identity.feederAliases > 0, JSON.stringify(r.identity));
+  check('the feeder code alias (CIMST-F1) now maps to the new feeder code, with its substation', a1?.feeder_code === 'CIMST-F1' && a1.substation === 'SELFTEST S/s', JSON.stringify(a1));
+  check('the old feeder-name alias maps to the same new feeder code', a2?.feeder_code === 'CIMST-F1', JSON.stringify(a2));
+  check('the key function resolves through the rebuilt table', (await db.one("SELECT oms_feeder_key('CIMST-F1') AS k")).k === 'CIMST-F1');
+}
 await cleanup();
 check('cleanup leaves no selftest rows', (await db.one(`SELECT count(*)::int n FROM network.conducting_equipment WHERE cim_mrid LIKE 'CIMST-%'`)).n === 0);
 console.log(`\nselftest-cim-import: ${passes} passed, ${fails} failed`);

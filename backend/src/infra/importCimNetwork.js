@@ -30,6 +30,7 @@ import { pathToFileURL } from 'node:url';
 import { XMLParser } from 'fast-xml-parser';
 import { db } from './db.js';
 import { utmToLonLat } from './utm.js';
+import { refreshNetworkIdentity } from './networkIdentity.js';
 
 const RDF_ID = '@_rdf:ID';
 const RDF_RESOURCE = '@_rdf:resource';
@@ -467,7 +468,13 @@ export async function importCim(path, { epsgOverride = null, region = REGION } =
   const sha256 = createHash('sha256').update(buf).digest('hex');
   const model = buildModel(parseCimText(buf.toString('utf8')), { epsgOverride });
   const res = await writeModel(model, { fileName: basename(path), sha256, region });
-  return { target, sha256, crs: model.crs, bbox: model.bbox, warnings: model.warnings, equipmentNoFeeder: model.equipmentNoFeeder, ...res };
+  // feeder_identity / substation_identity are a cache of the network names (SCADA tags, complaints and incidents are
+  // resolved through them). They were only rebuilt at the next app start, so after an import an alias such as the
+  // feeder's code still pointed at the old feeder name and no substation. Rebuild them now, from the imported rows
+  // (data only, its own transaction; skipped on a database that has no identity tables).
+  const hasIdentity = (await db.one("SELECT to_regclass('public.feeder_identity') IS NOT NULL AS ok")).ok;
+  const identity = hasIdentity ? await refreshNetworkIdentity() : null;
+  return { target, sha256, crs: model.crs, bbox: model.bbox, warnings: model.warnings, equipmentNoFeeder: model.equipmentNoFeeder, identity, ...res };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
