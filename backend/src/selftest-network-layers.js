@@ -15,6 +15,8 @@ let fails = 0, passes = 0;
 const check = (name, ok, extra = '') => { ok ? passes++ : fails++; console.log(`  [${ok ? 'PASS' : 'FAIL'}] ${name} ${extra}`); };
 
 await migrate();
+// CI's database image ships PostGIS but nothing creates the extension: create it when it is available
+await db.none('CREATE EXTENSION IF NOT EXISTS postgis').catch(() => {});
 if (!(await db.oneOrNone("SELECT 1 FROM pg_extension WHERE extname = 'postgis'"))) { console.log('  [FAIL] needs PostGIS on this database'); process.exit(1); }
 if (!(await db.one("SELECT to_regclass('network.conducting_equipment') IS NOT NULL AS ok")).ok) {
   await db.none(readFileSync(new URL('../../db/migrations/network_topology_schema.sql', import.meta.url), 'utf8'));
