@@ -296,6 +296,15 @@ jobs:
           REDIS_URL: redis://localhost:6379
         run: node src/selftest-haridwar-identity.js
 
+      # Complaints in Haridwar are matched to live CIM transformers (else marked "survey (unverified)"); Dehradun
+      # unchanged. Needs the real files: [SKIP] in CI.
+      - name: Run complaint location self-test (skips without the files)
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://oms:oms@localhost:5432/oms
+          REDIS_URL: redis://localhost:6379
+        run: node src/selftest-complaint-cim.js
+
       # G10/G11 light: 3 + 3 SIGKILL restarts of the worker and the API at
       # 200 SCADA/s and 40 complaints/s. Regression test for the restart
       # deadlock and the qid counter rewind. Fixed ports 4101/4102, sender
