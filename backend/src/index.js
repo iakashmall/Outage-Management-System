@@ -190,10 +190,6 @@ if (!RUNS_HTTP_API) {
   createServer(app).listen(PORT, async () => {
     console.log(`\n  OMS worker running (ROLE=worker) - Health → http://localhost:${PORT}/api/health\n`);
     startupDone = true;
-    // Live SCADA over DNP3 (backend/config/dnp3.json); no config = no live feed. Runs in the process that
-    // serves the API (ROLE=all or api) so /scada/links and the test RTU route see it; events go into the
-    // durable intake queue, which the worker drains.
-    if (ROLE !== 'worker') startDnp3Links().catch((e) => console.error('[dnp3] not started:', e.message));
     await startBackgroundJobs('listening');
   });
 } else {
@@ -248,6 +244,10 @@ if (!RUNS_HTTP_API) {
     console.log(`  WS     → ws://localhost:${PORT}`);
     console.log(`  Health → http://localhost:${PORT}/api/health\n`);
     startupDone = true;
+    // Live SCADA over DNP3 (backend/config/dnp3.json); no config = no live feed. Runs in the process that
+    // serves the API (ROLE=all or api) so /scada/links and the test RTU route see it; events go into the
+    // durable intake queue, which the worker drains.
+    startDnp3Links().catch((e) => console.error('[dnp3] not started:', e.message));
     if (RUNS_JOBS) await startBackgroundJobs('listening');
     else console.log('  [role] api: no background jobs and no intake consumer in this process (run ROLE=worker)');
   });
