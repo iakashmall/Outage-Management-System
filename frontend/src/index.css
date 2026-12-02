@@ -1100,3 +1100,32 @@ html[lang="hi"] *{letter-spacing:0!important;text-transform:none!important}
 /* OMS-05 what-if: a simulation, never live state */
 .trace-box.sim{background:#f5f3ff;border-color:#c4b5fd}.trace-box.sim h4{color:#5b21b6}
 .sim-banner{position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:1000;background:#5b21b6;color:#fff;font-weight:700;font-size:13px;padding:7px 14px;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,.25);pointer-events:none}
+
+/* Maps tab: region switch, data line, All on / All off, per-feeder list */
+.rg-switch{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:10px;background:var(--surface);align-self:center}
+.rg-btn{border:0;background:transparent;padding:6px 14px;border-radius:8px;font-size:13px;font-weight:600;color:var(--muted);cursor:pointer}
+.rg-btn.on{background:var(--navy,#12294a);color:#fff}
+.rg-btn:focus-visible{outline:2px solid var(--accent,#0fb39d);outline-offset:1px}
+.map-dataline{font-size:12.5px;color:var(--muted)}
+.lp-allrow{display:flex;gap:6px;padding:2px 2px 8px}
+.lp-allrow .lp-clear{flex:1;margin:0}
+.lp-row.lp-empty{opacity:.5;cursor:default}
+.lp-err{color:#b91c1c}
+.lp-feeders{max-height:240px;overflow:auto;margin-left:10px;border-left:2px solid var(--line);padding-left:4px}
+.lp-feeders.off{opacity:.5}
+.lp-feeder{padding:4px 6px;font-size:12px}
+/* Maps tab, Phase 3: source, data quality, jump-to-area */
+.mk-source{width:28px;height:28px;border-radius:50%;background:#facc15;border:3px solid #12294a;color:#12294a;font-size:15px;line-height:22px;text-align:center;box-shadow:0 0 0 4px rgba(250,204,21,.35),0 2px 8px rgba(15,27,45,.5)}
+.lp-src-info{font-size:12px;padding:4px 8px 6px;color:var(--ink)}
+.lp-src-why{font-size:11px;color:var(--muted);margin:2px 0 6px}
+.lp-src-counts{font-size:11.5px;padding:2px 8px 6px;color:var(--muted)}
+.lp-select{width:100%;font-size:11.5px;padding:4px 6px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink)}
+.lp-sub{font-size:11px;color:var(--muted);padding:0 8px 4px}
+.lp-dq summary{list-style:none}
+.dq{font-size:11.5px;padding:0 6px}
+.dq-row{margin-top:8px}.dq-t{font-weight:600;display:flex;justify-content:space-between}
+.dq-i{padding:1px 0;color:var(--muted);word-break:break-all}.dq-more{color:var(--faint);font-style:italic}
+.map-areas{position:absolute;z-index:500;top:62px;left:12px;width:260px}
+/* Maps tab, Phase 4: transformer clusters, data-quality note */
+.mk-cluster{border-radius:50%;background:rgba(59,130,246,.85);border:2px solid #fff;color:#fff;font:700 11px/1 var(--mono,monospace);text-align:center;box-shadow:0 1px 4px rgba(15,27,45,.45);cursor:pointer}
+.dq-note{font-style:italic;margin-top:8px}
