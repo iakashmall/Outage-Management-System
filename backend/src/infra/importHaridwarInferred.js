@@ -868,6 +868,9 @@ export async function writeGraph(g, { dryRun = false, endPool = true } = {}) {
       if (r.leftover !== allowed) throw new Error(`${table}: ${r.leftover} row(s) of this importer left over after the stale delete (expected ${allowed}) -- rolled back`);
       out[table] = r.written;
     }
+    // survey data is superseded by the CIM files: kept, never shown on the Maps tab (db/migrations/network_haridwar_cim.sql)
+    const hasFlag = (await t.one("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='network' AND table_name='conducting_equipment' AND column_name='is_superseded') AS ok")).ok;
+    if (hasFlag) for (const table of Object.keys(built)) await t.none(`UPDATE network.${table} SET is_superseded = true WHERE cim_mrid LIKE ANY($1)`, [OWNED[table]]);
     const noGeog = await t.one(`SELECT count(*)::int n FROM network.conducting_equipment WHERE cim_mrid LIKE ANY($1) AND geog IS NULL`, [OWNED.conducting_equipment]);
     return { written: out, deleted, nodesLeftAlone, referencesChecked: checked, referenceChecksSkipped: skipped, equipmentWithNoGeog: noGeog.n };
   });
