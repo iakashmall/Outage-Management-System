@@ -268,6 +268,34 @@ jobs:
           REDIS_URL: redis://localhost:6379
         run: node src/selftest-network-source.js
 
+      # Maps tab, Haridwar: CIM only (survey rows superseded, never on the map), one file per
+      # substation, feeder qualification, identity aliases, persisted source designations.
+      # Fixture files only. CI=true (set by GitHub Actions) stands in for a "scratch" database name.
+      - name: Run Haridwar CIM self-test
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://oms:oms@localhost:5432/oms
+          REDIS_URL: redis://localhost:6379
+        run: node src/selftest-haridwar-cim.js
+
+      # The same with the real Dehradun + Haridwar files in all 6 import orders. The files are
+      # git-ignored, so in CI this prints [SKIP] and passes; it runs where the files are present.
+      - name: Run Haridwar real-file self-test (skips without the files)
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://oms:oms@localhost:5432/oms
+          REDIS_URL: redis://localhost:6379
+        run: node src/selftest-haridwar-real.js
+
+      # SCADA faults naming Haridwar feeders resolve to the right feeder/substation; the bare incomer name stays
+      # unresolved. Needs the real files too: [SKIP] in CI.
+      - name: Run Haridwar identity self-test (skips without the files)
+        working-directory: backend
+        env:
+          DATABASE_URL: postgres://oms:oms@localhost:5432/oms
+          REDIS_URL: redis://localhost:6379
+        run: node src/selftest-haridwar-identity.js
+
       # G10/G11 light: 3 + 3 SIGKILL restarts of the worker and the API at
       # 200 SCADA/s and 40 complaints/s. Regression test for the restart
       # deadlock and the qid counter rewind. Fixed ports 4101/4102, sender
