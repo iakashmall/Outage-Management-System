@@ -41,12 +41,12 @@ export async function topologyGeoJSON() {
            ce.raw_attrs->>'sedms:ConductingEquipment.ratedVoltage' AS rated_voltage
     FROM network.conducting_equipment ce
     LEFT JOIN network.feeders f ON f.id = ce.feeder_id
-    WHERE COALESCE(ce.path_geog, ce.geog) IS NOT NULL
+    WHERE NOT ce.is_superseded AND COALESCE(ce.path_geog, ce.geog) IS NOT NULL
     ORDER BY ce.cim_class, ce.cim_mrid`);
 
   const subs = await db.any(`
     SELECT cim_mrid, name, code, ST_AsGeoJSON(geog::geometry, 7)::json AS geometry
-    FROM network.substations`);
+    FROM network.substations WHERE NOT is_superseded`);
 
   // Substations that actually have imported topology (equipment on one of
   // their feeders), with the extent of that equipment -- the map labels its
@@ -62,7 +62,7 @@ export async function topologyGeoJSON() {
       FROM network.substations s
       JOIN network.feeders f ON f.substation_id = s.id
       JOIN network.conducting_equipment ce ON ce.feeder_id = f.id
-      WHERE COALESCE(ce.path_geog, ce.geog) IS NOT NULL
+      WHERE NOT s.is_superseded AND NOT f.is_superseded AND NOT ce.is_superseded AND COALESCE(ce.path_geog, ce.geog) IS NOT NULL
       GROUP BY s.id, s.cim_mrid, s.name, s.code
     ) a
     ORDER BY name`);

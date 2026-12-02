@@ -75,6 +75,7 @@ if (!(await db.one("SELECT to_regclass('network.conducting_equipment') IS NOT NU
   await db.none(readFileSync(new URL('../../db/migrations/network_topology_schema.sql', import.meta.url), 'utf8'));
 }
 await db.none(readFileSync(new URL('../../db/migrations/network_cim_import.sql', import.meta.url), 'utf8'));
+await db.none(readFileSync(new URL('../../db/migrations/network_haridwar_cim.sql', import.meta.url), 'utf8'));
 await migrate();
 
 // Rows left by earlier selftests (SELFTEST ids) that the migration just labelled dehradun belong to no CIM file:

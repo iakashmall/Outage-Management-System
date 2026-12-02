@@ -22,6 +22,7 @@ if (!(await db.one("SELECT to_regclass('network.conducting_equipment') IS NOT NU
   await db.none(readFileSync(new URL('../../db/migrations/network_topology_schema.sql', import.meta.url), 'utf8'));
 }
 await db.none(readFileSync(new URL('../../db/migrations/network_cim_import.sql', import.meta.url), 'utf8'));
+await db.none(readFileSync(new URL('../../db/migrations/network_haridwar_cim.sql', import.meta.url), 'utf8'));
 await migrate();
 // Rows left by earlier selftests (SELFTEST ids) that the migration just labelled dehradun belong to no CIM file:
 // call them haridwar (the column default) so the fixture import never deletes them.
@@ -45,6 +46,8 @@ await db.none(`INSERT INTO network.feeders (cim_mrid, name, substation_id) SELEC
 await db.none(`INSERT INTO network.conducting_equipment (cim_mrid, cim_class, name, feeder_id, geog, raw_attrs) SELECT 'DT:CIMST-HDT', 'PowerTransformer', 'H dt', id, ST_GeogFromText('SRID=4326;POINT(78.11 29.96)'), '{}' FROM network.feeders WHERE cim_mrid = 'CIMST-HF'`);
 await db.none(`INSERT INTO network.conducting_equipment (cim_mrid, cim_class, name, feeder_id, path_geog, geog, raw_attrs) SELECT 'LINE:CIMST-HL', 'ACLineSegment', 'H line', id, ST_GeogFromText('SRID=4326;LINESTRING(78.1 29.95,78.11 29.96)'), ST_GeogFromText('SRID=4326;POINT(78.1 29.95)'), '{"original":{"kv":"33"}}' FROM network.feeders WHERE cim_mrid = 'CIMST-HF'`);
 await writeModel(buildModel(parseCimText(cimXml())), { fileName: 'selftest-layers.xml', sha256: 'a'.repeat(64) });
+// These rows stand for the old Haridwar survey data. Haridwar now shows CIM only, so they are superseded and must never appear on the map.
+for (const t of ['substations', 'feeders', 'conducting_equipment']) await db.none(`UPDATE network.${t} SET is_superseded = true WHERE cim_mrid LIKE '%CIMST-H%'`);
 
 const app = express();
 app.use(express.json());
@@ -58,12 +61,13 @@ const server = app.listen(0, async () => {
     console.log('-- regions');
     let r = await call('/network/regions');
     const reg = Object.fromEntries((r.body.regions || []).map((x) => [x.id, x]));
-    check('lists dehradun and haridwar with their source kinds', reg.dehradun?.sourceKind === 'cim_xml' && reg.haridwar?.sourceKind === 'survey_inferred');
+    check('lists dehradun and haridwar, both CIM XML', reg.dehradun?.sourceKind === 'cim_xml' && reg.haridwar?.sourceKind === 'cim_xml');
     check('dehradun data label comes from the latest import run (file, time, CRS, box)',
       reg.dehradun.data.fileName === 'selftest-layers.xml' && reg.dehradun.data.importedAt && reg.dehradun.data.crs.startsWith('EPSG:32644') && reg.dehradun.bbox[0] > 78 && reg.dehradun.bbox.length === 4);
     check('region counts: dehradun fixture', reg.dehradun.counts.distribution_transformers === 1 && reg.dehradun.counts.power_transformers === 1 && reg.dehradun.counts.fuses === 1
       && reg.dehradun.counts.underground_lines === 1 && reg.dehradun.counts.overhead_lines === 0 && reg.dehradun.counts.usage_points === 1 && reg.dehradun.counts.nodes === 1, JSON.stringify(reg.dehradun.counts));
-    check('region filtering: haridwar rows are not in the dehradun counts', reg.dehradun.counts.other_lines === 0 && reg.haridwar.counts.distribution_transformers >= 1 && reg.haridwar.counts.other_lines >= 1);
+    const liveHw = await db.one(`SELECT (SELECT count(*) FROM network.substations WHERE region = 'haridwar' AND NOT is_superseded)::int s, (SELECT count(*) FROM network.conducting_equipment WHERE region = 'haridwar' AND NOT is_superseded AND asset_class = 'distribution_transformer')::int dt, (SELECT count(*) FROM network.conducting_equipment WHERE region = 'haridwar' AND is_superseded)::int sup`);
+    check('superseded survey rows are in no count: haridwar counts equal its live rows only, and the sentinels are superseded', liveHw.sup >= 2 && reg.haridwar.counts.substations === liveHw.s && reg.haridwar.counts.distribution_transformers === liveHw.dt && reg.dehradun.counts.other_lines === 0 && reg.dehradun.counts.other_lines === 0);
 
     console.log('-- layers: counts');
     r = await call('/network/layers?region=dehradun');
@@ -112,9 +116,9 @@ const server = app.listen(0, async () => {
 
     console.log('-- layers: region filtering');
     r = await call('/network/layers?region=haridwar&group=distribution_transformers');
-    check('haridwar DT appears in haridwar and not in dehradun', mrids(r).includes('DT:CIMST-HDT') && !mrids(r).includes('CIMST-DT,') && !mrids(r).endsWith(',CIMST-DT'));
+    check('the superseded survey DT is in neither region', !mrids(r).includes('DT:CIMST-HDT') && r.body.features.length === 0 && !mrids((await call('/network/layers?region=dehradun&group=distribution_transformers'))).includes('DT:CIMST-HDT'));
     r = await call('/network/layers?region=haridwar&group=other_lines');
-    check('haridwar lines are "other_lines" (type unknown) and carry the 33 kV', r.body.features.some((f) => f.properties.mrid === 'LINE:CIMST-HL' && f.properties.kv === 33));
+    check('the superseded survey line is not drawn', !r.body.features.some((f) => f.properties.mrid === 'LINE:CIMST-HL'));
     r = await call('/network/layers?region=dehradun&group=other_lines');
     check('dehradun has none of them', r.body.features.length === 0);
 
@@ -126,7 +130,7 @@ const server = app.listen(0, async () => {
     r = await call('/network/search?region=dehradun&q=H%20dt');
     check('search is region-scoped', r.body.results.length === 0);
     r = await call('/network/search?region=haridwar&q=H%20dt');
-    check('...and finds the haridwar row in haridwar', r.body.results.some((x) => x.mrid === 'DT:CIMST-HDT'));
+    check('...and search does not find the superseded survey row', !r.body.results.some((x) => x.mrid === 'DT:CIMST-HDT'));
     r = await call('/network/search?region=dehradun&q=a');
     check('a one-letter query returns nothing', r.body.results.length === 0);
 
