@@ -223,7 +223,20 @@ api.post('/network/whatif', async (req, res) => {
 });
 
 // ---------- incidents ----------
-api.get('/incidents', async (req, res) => res.json(await repo.incidents()));
+// Screen list. Default: the live view (not finished, or opened/resolved in the
+// last LIST_RECENT_HOURS, default 24) -- the full table grows forever and every
+// screen used to download all of it. ?q=text searches all incidents (newest 20,
+// ?limit up to 100). ?scope=all is the full history (Analytics, until it moves
+// to server-side figures).
+const listHours = () => Math.min(24 * 31, Math.max(1, Number(process.env.LIST_RECENT_HOURS) || 24));
+const intParam = (v, def, max) => Math.min(max, Math.max(1, Number.parseInt(v, 10) || def));
+api.get('/incidents', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (q) return res.json(await repo.searchIncidents(q.slice(0, 100), intParam(req.query.limit, 20, 100)));
+  if (req.query.scope === 'all') return res.json(await repo.incidents());
+  const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
+  res.json(await repo.incidentsLive({ hours }));
+});
 
 api.get('/incidents/:id', async (req, res) => {
   const inc = await repo.incident(req.params.id);
@@ -602,7 +615,24 @@ api.get('/incidents/:id/nearest-crews', async (req, res) => {
 });
 
 // ---------- alarms ----------
-api.get('/alarms', async (req, res) => res.json(await repo.alarms()));
+// Screen list: unacknowledged alarms first, then the last LIST_RECENT_HOURS
+// (default 24), newest first, at most ?limit (default 500, max 5000).
+// ?before=<ISO time> pages further back. Headers carry the true totals so the
+// screen can show counts even when the list is capped: X-Alarms-Unacked,
+// X-Alarms-Unacked-P1/P2/P3, and X-List-Truncated: true when the cap was hit.
+api.get('/alarms', async (req, res) => {
+  const limit = intParam(req.query.limit, 500, 5000);
+  const before = req.query.before && !Number.isNaN(Date.parse(req.query.before)) ? new Date(req.query.before).toISOString() : null;
+  const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
+  const [rows, counts] = await Promise.all([repo.alarmsLive({ hours, limit, before }), repo.alarmCounts()]);
+  res.set({
+    'X-Alarms-Unacked': String(counts.unacked), 'X-Alarms-Unacked-P1': String(counts.p1),
+    'X-Alarms-Unacked-P2': String(counts.p2), 'X-Alarms-Unacked-P3': String(counts.p3),
+    'X-List-Truncated': String(rows.length >= limit),
+    'Access-Control-Expose-Headers': 'X-Alarms-Unacked, X-Alarms-Unacked-P1, X-Alarms-Unacked-P2, X-Alarms-Unacked-P3, X-List-Truncated',
+  });
+  res.json(rows);
+});
 
 api.post('/alarms/:id/ack', async (req, res) => {
   const a = await repo.updateAlarm(req.params.id, { ack: 1 });
@@ -680,12 +710,11 @@ api.post('/scada/dnp3-test/:index/:action', requireRole('scada_operator', 'syste
 api.post('/alarms/ack-all', async (req, res) => {
   // NOTE: was `.forEach(async ...)` - that pattern doesn't await, so it's a
   // correctness bug once repo calls are async. Use a real loop instead.
-  const alarms = await repo.alarms();
-  for (const a of alarms.filter(a => !a.ack)) {
+  for (const a of await repo.unackedAlarms()) {
     await repo.updateAlarm(a.id, { ack: 1 });
     bus.publish(TOPICS.ALARM_ACKED, { ...a, ack: 1 });
   }
-  res.json(await repo.alarms());
+  res.json(await repo.alarmsLive({ hours: listHours() }));
 });
 
 // ---------- trouble calls ----------

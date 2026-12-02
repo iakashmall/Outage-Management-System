@@ -263,7 +263,7 @@ export default function Analytics() {
   const load = () => {
     api.indicators().then(setInd);
     api.monthly().then((m) => setMonthly(m.saidi || []));
-    api.incidents().then(setInc);
+    api.incidentsAll().then(setInc); // history: drill-downs by zone and period
     api.mttr().then(setMttr);
     api.slaCompliance().then(setSla);
     api.crewProductivity().then(setCrewProd);

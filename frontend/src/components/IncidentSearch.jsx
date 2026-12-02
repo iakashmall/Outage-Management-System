@@ -23,7 +23,17 @@ export default function IncidentSearch({ onOpen }) {
   const [active, setActive] = useState(-1);
   const wrapRef = useRef(null);
 
-  useEffect(() => { api.incidents().then(setAll); }, []);
+  // No text: the live list (small). Text: search ALL incidents on the server, 250 ms after
+  // typing stops -- this box used to download every incident ever on each app load.
+  const [found, setFound] = useState(null);
+  useEffect(() => { api.incidents().then(setAll).catch(() => {}); }, []);
+  useEffect(() => {
+    const term = q.trim();
+    if (!term) { setFound(null); return undefined; }
+    let alive = true;
+    const t = setTimeout(() => { api.searchIncidents(term).then((r) => alive && setFound(r)).catch(() => alive && setFound([])); }, 250);
+    return () => { alive = false; clearTimeout(t); };
+  }, [q]);
 
   // close on outside click
   useEffect(() => {
@@ -33,12 +43,13 @@ export default function IncidentSearch({ onOpen }) {
   }, []);
 
   const query = q.trim().toLowerCase();
+  // While the server search is on its way, filter what is already here.
   const results = (query
-    ? all.filter((i) =>
+    ? (found || all.filter((i) =>
         i.id.toLowerCase().includes(query) ||
         (i.zone || '').toLowerCase().includes(query) ||
         (i.feeder || '').toLowerCase().includes(query)
-      )
+      ))
     : all
   ).slice(0, 12);
 
