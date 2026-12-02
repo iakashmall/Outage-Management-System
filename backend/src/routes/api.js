@@ -23,7 +23,7 @@ import { cacheGet, cacheSet, cacheDel } from '../infra/redis.js';
 import { traceSection } from '../domain/sectionalize.js';
 import { traceUpstream, simulateOpen } from '../domain/supplyTrace.js';
 import { topologyGeoJSON } from '../domain/topology.js';
-import { sourceCandidates, energisedSets, dataQuality, pathToSource } from '../domain/networkSource.js';
+import { sourceCandidates, energisedSets, dataQuality, pathToSource, setDesignation, setSourceEnabled, designationHistory, DesignationError } from '../domain/networkSource.js';
 import { regions as networkRegions, layerCounts, layerGeoJSON, search as networkSearch, isRegion, isGroup, GROUPS } from '../domain/networkLayers.js';
 import { decodePhotoDataUrl, compressPhoto, PHOTO_STAGES } from '../domain/photos.js';
 import { siteCheck } from '../domain/geofence.js';
@@ -167,25 +167,64 @@ api.get('/network/source', async (req, res) => {
   if (!isRegion(req.query.region)) return badRegion(res);
   res.json(await sourceCandidates(req.query.region));
 });
-// ?region=&source=<busbar mRID> (default: the nearest busbar). Cached by import run and source.
+// Which roles may do what with a substation's source (realm roles, infra/keycloak-realm.json):
+//   designate (confirm or change the busbar): system_admin, dms_operator
+//   switch the source on/off for everyone:    oms_operator and above (oms_operator, dms_operator, system_admin)
+export const SOURCE_DESIGNATE_ROLES = ['system_admin', 'dms_operator'];
+export const SOURCE_TOGGLE_ROLES = ['oms_operator', 'dms_operator', 'system_admin'];
+const designationFail = (res, e) => {
+  if (e instanceof DesignationError) return res.status(e.status).json({ error: e.code, message: e.message });
+  throw e;
+};
+// Confirm a substation's source busbar or designate another one of that substation's busbars (a reason is required to
+// change it). Persisted in network.source_designations (origin 'operator'), each change in source_designation_history;
+// the importer keeps it on re-import while the busbar exists.
+api.put('/network/source/designation', requireRole(...SOURCE_DESIGNATE_ROLES), async (req, res) => {
+  const { region, substation, busbar, reason } = req.body || {};
+  if (!isRegion(region)) return badRegion(res);
+  if (!substation || !busbar) return res.status(400).json({ error: 'bad_input', message: 'substation and busbar are required' });
+  try {
+    const out = await setDesignation({ region, substation: String(substation), busbar: String(busbar), by: actor(req), reason: reason == null ? '' : String(reason) });
+    await repo.audit(actor(req), `network.source.${out.action}`, `${region}:${out.substation}:${out.busbar}`);
+    res.json(out);
+  } catch (e) { return designationFail(res, e); }
+});
+// Switch a substation's source on or off for every user (stored, audited). Off: its network is shown de-energised.
+api.put('/network/source/enabled', requireRole(...SOURCE_TOGGLE_ROLES), async (req, res) => {
+  const { region, substation, enabled, reason } = req.body || {};
+  if (!isRegion(region)) return badRegion(res);
+  if (!substation || typeof enabled !== 'boolean') return res.status(400).json({ error: 'bad_input', message: 'substation and enabled (true/false) are required' });
+  try {
+    const out = await setSourceEnabled({ region, substation: String(substation), enabled, by: actor(req), reason: reason == null ? '' : String(reason) });
+    if (out.action !== 'unchanged') await repo.audit(actor(req), `network.source.${out.action}`, `${region}:${out.substation}:${out.busbar ?? ''}`);
+    res.json(out);
+  } catch (e) { return designationFail(res, e); }
+});
+api.get('/network/source/history', async (req, res) => {
+  if (!req.query.substation) return res.status(400).json({ error: 'bad_input', message: 'substation is required' });
+  res.json({ history: await designationHistory(String(req.query.substation)) });
+});
+// ?region=&source=<busbar mRID> or &sources=<a,b> (several: energised from any). Neither: the designated sources of the
+// region's substations, else the nearest busbar. Cached by import run and sources.
 api.get('/network/energised', async (req, res) => {
   const { region } = req.query;
   if (!isRegion(region)) return badRegion(res);
-  let source = req.query.source ? String(req.query.source) : null;
-  if (!source) {
+  let sources = String(req.query.sources || req.query.source || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!sources.length) {
     const c = await sourceCandidates(region);
-    if (!c.default) return res.status(422).json({ error: 'no_source', message: c.reason || 'this region has no source busbar' });
-    source = c.default.mrid;
+    sources = c.designatedSources?.length ? c.designatedSources : c.default ? [c.default.mrid] : [];
+    if (!sources.length) return res.status(422).json({ error: 'no_source', message: c.reason || 'this region has no source busbar' });
   }
-  const out = await energisedSets(region, source);
-  if (!out) return res.status(404).json({ error: 'bad_source', message: `${source} is not a busbar of region ${region}` });
+  const out = await energisedSets(region, sources);
+  if (!out) return res.status(404).json({ error: 'bad_source', message: `${sources.join(', ')}: not all are busbars of region ${region}` });
   res.json(out);
 });
 api.get('/network/data-quality', async (req, res) => {
   if (!isRegion(req.query.region)) return badRegion(res);
   res.json(await dataQuality(req.query.region));
 });
-// the path from a device to the chosen source busbar, same shape as /network/upstream (which has no source parameter)
+// the path from a device to the chosen source busbar, same shape as /network/upstream (which has no source parameter);
+// source may list several busbars (a,b): the one that feeds the device is used (sourceChosen)
 api.get('/network/trace-to-source', async (req, res) => {
   const { region, mrid, source } = req.query;
   if (!isRegion(region)) return badRegion(res);
@@ -749,7 +788,7 @@ api.get('/complaints/:qid/trace', async (req, res) => {
   res.json({
     complaint: { qid: c.qid, externalId: c.external_id, customer: c.customer, category: c.category, address: c.address, ts: c.ts, action: c.action },
     incident: inc ? { id: inc.id, type: inc.type, severity: inc.severity, status: inc.status, customers: inc.customers } : null,
-    feeder: c.feeder, substation: c.substation, dt: c.dt_id,
+    feeder: c.feeder, substation: c.substation, dt: c.dt_id, locationSource: c.location_source ?? null,
     grouped: siblings.length, groupedIds: siblings.map((s) => s.qid),
   });
 });

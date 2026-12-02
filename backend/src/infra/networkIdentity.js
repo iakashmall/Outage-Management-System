@@ -20,8 +20,18 @@
 //   network.feeders / network.substations (CIM import), when installed
 //   network_aliases (kind 'feeder' | 'substation', alias -> canonical), the
 //     hand-kept tag dictionary, e.g. ('feeder', 'DEHRA.FDR7', 'UPCL-BW-A')
-// A generated alias that points at two different canonical ids is dropped
-// (ambiguous = unknown); a network_aliases row always wins.
+// A generated alias is dropped (ambiguous = unknown) when it points at two
+// different canonical ids OR at one id in two different substations (the
+// incomer feeders "11-KV-I-C-1", "11 kV I/C From PTR-1" exist at every
+// substation). The result depends only on the data, never on row order.
+// A network_aliases row always wins.
+//
+// CIM feeders also get "<substation mRID>:<original feeder id>" as an alias
+// (UPCL-RRD:11-KV-I-C-1), so a feeder whose bare id is ambiguous can still be
+// named exactly. A feeder qualified on import (Haridwar) has that as its mRID
+// and its code; its original id (raw_attrs 'oms:originalMrid') is an alias too,
+// so the bare name is seen as shared and dropped instead of resolving to
+// whichever substation happens to keep it.
 import { db } from './db.js';
 import { substations as NET_SUBSTATIONS, distTx as NET_DIST_TX } from './geo.js';
 
@@ -70,19 +80,23 @@ export async function migrateNetworkIdentity(cx = db) {
 // Rebuilds feeder_identity and substation_identity from every source.
 // Call again after a CIM import or a change to network_aliases.
 export async function refreshNetworkIdentity(cx = db) {
-  const feeders = new Map();     // alias_norm -> Map(code -> { substation, source })
+  const feeders = new Map();     // alias_norm -> Map(code -> { subs: Set(substation), source, raw })
   const subs = new Map();        // alias_norm -> Map(name -> source)
   const subByCode = new Map(NET_SUBSTATIONS.map((s) => [s.code, s.name]));
+  // Sources are added in a fixed order (network.json, then the CIM tables sorted by mRID); the first source that
+  // names an alias is the one recorded. Which aliases survive does not depend on any order (see below).
   const addSub = (alias, name, source) => {
     const k = norm(alias); if (!k || !name) return;
     if (!subs.has(k)) subs.set(k, new Map());
-    subs.get(k).set(name, source);
+    if (!subs.get(k).has(name)) subs.get(k).set(name, source);
   };
   const addFeeder = (alias, code, substation, source) => {
     const k = norm(alias); if (!k || !code) return;
     if (!feeders.has(k)) feeders.set(k, new Map());
     const m = feeders.get(k);
-    if (!m.has(code) || (!m.get(code).substation && substation)) m.set(code, { substation: substation || null, source });
+    if (!m.has(code)) m.set(code, { subs: new Set(), source, raw: new Set() });
+    if (substation) m.get(code).subs.add(substation);
+    m.get(code).raw.add(String(alias));
   };
 
   // 1. network.json
@@ -94,29 +108,46 @@ export async function refreshNetworkIdentity(cx = db) {
   // 2. CIM network model, when installed
   const cim = (await cx.one("SELECT to_regclass('network.feeders') IS NOT NULL AND to_regclass('network.substations') IS NOT NULL AS ok")).ok;
   if (cim) {
-    for (const s of await cx.any('SELECT cim_mrid, name, code FROM network.substations')) {
+    for (const s of await cx.any('SELECT cim_mrid, name, code FROM network.substations ORDER BY cim_mrid')) {
       const name = s.name || s.code || s.cim_mrid;
       for (const a of [s.name, coreName(s.name), s.code, s.cim_mrid]) addSub(a, name, 'network.substations');
     }
-    const rows = await cx.any(`SELECT f.cim_mrid, f.name, f.code, COALESCE(s.name, s.code, s.cim_mrid) AS substation
-      FROM network.feeders f LEFT JOIN network.substations s ON s.id = f.substation_id`);
+    const rows = await cx.any(`SELECT f.cim_mrid, f.name, f.code, COALESCE(s.name, s.code, s.cim_mrid) AS substation, s.cim_mrid AS sub_mrid,
+        COALESCE(f.raw_attrs->>'oms:originalMrid', f.cim_mrid) AS original
+      FROM network.feeders f LEFT JOIN network.substations s ON s.id = f.substation_id ORDER BY f.cim_mrid`);
     for (const f of rows) {
       const code = f.code || f.name || f.cim_mrid;
-      for (const a of [f.code, f.name, f.cim_mrid]) addFeeder(a, code, f.substation, 'network.feeders');
+      const qualified = f.sub_mrid ? `${f.sub_mrid}:${f.original}` : null;
+      for (const a of [f.code, f.name, f.cim_mrid, f.original, qualified]) addFeeder(a, code, f.substation, 'network.feeders');
     }
   }
 
-  // Generated aliases: keep only the unambiguous ones.
+  // Generated aliases: keep only the unambiguous ones -- one canonical code, and that code in at most one substation.
+  // Substations are compared by their canonical name (through the substation aliases), so two spellings of the
+  // same substation are not a conflict.
   const feederRows = new Map(), subRows = new Map();
-  for (const [k, m] of feeders) if (m.size === 1) { const [[code, v]] = [...m]; feederRows.set(k, { code, substation: v.substation, source: v.source }); }
-  for (const [k, m] of subs) if (m.size === 1) { const [[name, source]] = [...m]; subRows.set(k, { name, source }); }
-  // A feeder's own substation must be canonical too.
-  for (const v of feederRows.values()) {
-    if (v.substation) v.substation = subRows.get(norm(v.substation))?.name || v.substation;
+  const dropped = { feeders: [], substations: [] };
+  for (const [k, m] of subs) {
+    if (m.size === 1) { const [[name, source]] = [...m]; subRows.set(k, { name, source }); }
+    else dropped.substations.push({ alias: k, names: [...m.keys()].sort() });
   }
+  const canonSub = (s) => subRows.get(norm(s))?.name || s;
+  for (const [k, m] of feeders) {
+    const codes = [...m.keys()].sort();
+    const subsOf = new Map(); // norm(canonical substation) -> canonical name
+    for (const v of m.values()) for (const s of v.subs) { const c = canonSub(s); subsOf.set(norm(c), c); }
+    if (codes.length === 1 && subsOf.size <= 1) {
+      const v = m.get(codes[0]);
+      feederRows.set(k, { code: codes[0], substation: subsOf.size ? [...subsOf.values()][0] : null, source: v.source });
+    } else {
+      dropped.feeders.push({ alias: k, codes, substations: [...subsOf.values()].sort(), reason: codes.length > 1 ? 'several feeders' : 'one feeder code in several substations' });
+    }
+  }
+  dropped.feeders.sort((a, b) => a.alias.localeCompare(b.alias));
+  dropped.substations.sort((a, b) => a.alias.localeCompare(b.alias));
 
   // 3. hand-kept aliases win
-  for (const a of await cx.any('SELECT kind, alias, canonical FROM network_aliases')) {
+  for (const a of await cx.any('SELECT kind, alias, canonical FROM network_aliases ORDER BY kind, alias')) {
     if (a.kind === 'substation') {
       const name = subRows.get(norm(a.canonical))?.name || a.canonical;
       subRows.set(norm(a.alias), { name, source: 'alias' });
@@ -135,7 +166,7 @@ export async function refreshNetworkIdentity(cx = db) {
     if (fr.length) await t.none(pgp.helpers.insert(fr, ['alias_norm', 'feeder_code', 'substation', 'source'], 'feeder_identity'));
     if (sr.length) await t.none(pgp.helpers.insert(sr, ['alias_norm', 'substation', 'source'], 'substation_identity'));
   });
-  return { feederAliases: feederRows.size, substationAliases: subRows.size };
+  return { feederAliases: feederRows.size, substationAliases: subRows.size, dropped };
 }
 
 // The canonical scope of an event: { feederKey, substationKey, feeder, substation }.
