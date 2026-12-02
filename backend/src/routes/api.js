@@ -3,6 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { repo } from '../infra/repo.js';
+import { sendCachedList, clearListCache } from '../infra/listCache.js';
 import { requireRole } from './auth.js';
 import { bus, TOPICS } from '../domain/bus.js';     
 import { canTransition, nextStates, LABELS } from '../domain/lifecycle.js';
@@ -48,6 +49,19 @@ import { slaDueAt } from '../domain/sla.js';
 import * as wo from '../domain/workOrder.js';
 
 export const api = Router();
+
+// A change made by a person (ack an alarm, move an incident, assign a crew)
+// clears the shared screen lists at once, so the screen that made it reloads
+// the new state. High-volume machine traffic -- SCADA, complaint and call
+// intake, crew GPS -- does not: its bus events refresh the lists at most every
+// LIST_CACHE_MIN_MS instead (infra/listCache.js).
+const MACHINE_WRITES = /^\/(scada\/(fault|simulate)|complaints(\/simulate)?|calls|mobile\/crews\/[^/]+\/(location|locations|tracking))\/?$/;
+api.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !MACHINE_WRITES.test(req.path)) {
+    res.on('finish', () => { if (res.statusCode < 400) clearListCache(); });
+  }
+  next();
+});
 
 // Every route below is an async handler with no try/catch. If the returned
 // promise rejects, Express never learns about it and the request just hangs
@@ -235,7 +249,8 @@ api.get('/incidents', async (req, res) => {
   if (q) return res.json(await repo.searchIncidents(q.slice(0, 100), intParam(req.query.limit, 20, 100)));
   if (req.query.scope === 'all') return res.json(await repo.incidents());
   const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
-  res.json(await repo.incidentsLive({ hours }));
+  // The live view is the same for every screen: built once and shared (infra/listCache.js).
+  return sendCachedList(req, res, `incidents:live:${hours}`, async () => ({ data: await repo.incidentsLive({ hours }) }));
 });
 
 api.get('/incidents/:id', async (req, res) => {
@@ -624,14 +639,26 @@ api.get('/alarms', async (req, res) => {
   const limit = intParam(req.query.limit, 500, 5000);
   const before = req.query.before && !Number.isNaN(Date.parse(req.query.before)) ? new Date(req.query.before).toISOString() : null;
   const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
-  const [rows, counts] = await Promise.all([repo.alarmsLive({ hours, limit, before }), repo.alarmCounts()]);
-  res.set({
-    'X-Alarms-Unacked': String(counts.unacked), 'X-Alarms-Unacked-P1': String(counts.p1),
-    'X-Alarms-Unacked-P2': String(counts.p2), 'X-Alarms-Unacked-P3': String(counts.p3),
-    'X-List-Truncated': String(rows.length >= limit),
-    'Access-Control-Expose-Headers': 'X-Alarms-Unacked, X-Alarms-Unacked-P1, X-Alarms-Unacked-P2, X-Alarms-Unacked-P3, X-List-Truncated',
-  });
-  res.json(rows);
+  const produce = async () => {
+    const [rows, counts] = await Promise.all([repo.alarmsLive({ hours, limit, before }), repo.alarmCounts()]);
+    return {
+      data: rows,
+      headers: {
+        'X-Alarms-Unacked': String(counts.unacked), 'X-Alarms-Unacked-P1': String(counts.p1),
+        'X-Alarms-Unacked-P2': String(counts.p2), 'X-Alarms-Unacked-P3': String(counts.p3),
+        'X-List-Truncated': String(rows.length >= limit),
+        'Access-Control-Expose-Headers': 'X-Alarms-Unacked, X-Alarms-Unacked-P1, X-Alarms-Unacked-P2, X-Alarms-Unacked-P3, X-List-Truncated',
+      },
+    };
+  };
+  // The default page is the same for every screen: built once and shared (infra/listCache.js).
+  // Older pages (?before) are per user and rare: built per request.
+  if (before) {
+    const { data, headers } = await produce();
+    res.set(headers);
+    return res.json(data);
+  }
+  return sendCachedList(req, res, `alarms:${hours}:${limit}`, produce);
 });
 
 api.post('/alarms/:id/ack', async (req, res) => {

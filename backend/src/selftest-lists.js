@@ -135,6 +135,52 @@ const server = app.listen(0, async () => {
     const left = (await db.one('SELECT count(*)::int n FROM alarms WHERE ack = 0')).n;
     check('ack-all acknowledged every alarm, including the 20-day-old one', left === 0, `left=${left}`);
 
+    console.log('-- shared list cache and compression (1b/1c)');
+    const { listCacheStats } = await import('./infra/listCache.js');
+    const { bus, TOPICS } = await import('./domain/bus.js');
+    const raw = (path, headers = {}) => fetch(`http://127.0.0.1:${port}/api${path}`, { headers });
+    let rr = await raw('/incidents', { 'Accept-Encoding': 'gzip' });
+    check('live incidents are sent gzipped to a client that accepts gzip', rr.headers.get('content-encoding') === 'gzip', String(rr.headers.get('content-encoding')));
+    const etag = rr.headers.get('etag');
+    check('live incidents carry an ETag and Cache-Control: no-cache', !!etag && /no-cache/.test(rr.headers.get('cache-control') || ''), String(etag));
+    await rr.arrayBuffer();
+    rr = await raw('/incidents', { 'If-None-Match': etag });
+    check('same ETag -> 304 Not Modified, no body', rr.status === 304, String(rr.status));
+    rr = await raw('/incidents', { 'Accept-Encoding': 'identity' });
+    const plain = await rr.json();
+    check('a client without gzip gets plain JSON, same list', rr.headers.get('content-encoding') == null && Array.isArray(plain) && plain.some((x) => x.id === 'LST-NEW'));
+
+    const b0 = listCacheStats.builds;
+    const many = await Promise.all(Array.from({ length: 50 }, () => call('GET', '/incidents')));
+    check('50 screens at once: every one gets the list', many.every((m) => m.status === 200 && m.body.length === plain.length));
+    check('50 screens at once: the list is built at most once', listCacheStats.builds - b0 <= 1, `builds=${listCacheStats.builds - b0}`);
+
+    // A person's change clears the lists at once: the screen that made it sees it on its next load.
+    await addAlarm('LST-A-CACHE', { tsAgo: 1000, ack: 0 });
+    await new Promise((r) => setTimeout(r, 1100)); // past LIST_CACHE_MS, so the next GET rebuilds
+    check('a new alarm shows up after the cache period', (await call('GET', '/alarms')).body.some((a) => a.id === 'LST-A-CACHE' && a.ack === 0));
+    r = await call('POST', '/alarms/LST-A-CACHE/ack');
+    r = await call('GET', '/alarms');
+    check('ack by an operator is visible on the very next load (cache cleared)', r.body.some((a) => a.id === 'LST-A-CACHE' && a.ack === 1));
+
+    // Machine traffic marks the lists changed: the screens reload on that very event and must see it.
+    await call('GET', '/incidents');
+    await addIncident('LST-BUS', { status: 'open', openedAgo: 1000, feeder: 'LST-F9' });
+    bus.publish(TOPICS.INCIDENT_CREATED, { id: 'LST-BUS' });
+    check('the reload right after an incident event already shows it', (await call('GET', '/incidents')).body.some((x) => x.id === 'LST-BUS'));
+    // A change that lands while a build is running is not lost to the requests that come after it.
+    const slow = call('GET', '/incidents?hours=25');            // starts a build (its own key, cold)
+    await addIncident('LST-RACE', { status: 'open', openedAgo: 1000, feeder: 'LST-F10' });
+    bus.publish(TOPICS.INCIDENT_CREATED, { id: 'LST-RACE' });    // a change during that build
+    const after = await call('GET', '/incidents?hours=25');
+    await slow;
+    check('a change during a running build: the next request still sees it', after.body.some((x) => x.id === 'LST-RACE'));
+    // Screens reloading together after one event: one build serves them all.
+    bus.publish(TOPICS.INCIDENT_UPDATED, { id: 'LST-BUS' });
+    const b1 = listCacheStats.builds;
+    await Promise.all(Array.from({ length: 50 }, () => call('GET', '/incidents')));
+    check('50 screens reloading after one event: one build', listCacheStats.builds - b1 <= 1, `builds=${listCacheStats.builds - b1}`);
+
     console.log('-- indexes');
     const idx = (await db.any(`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()
       AND indexname IN ('idx_incidents_opened_at','idx_incidents_resolved_at','idx_alarms_ts','idx_alarms_unacked_ts')`)).map((x) => x.indexname);
