@@ -83,4 +83,13 @@ Real frontend (Vite) and real backend (`index.js`, real `requireAuth`) against s
 
 ## Branch, commits, PR
 
-See the PR description. The commit list is in the PR, and the PR link is added below once it exists.
+- **Branch:** `feature/haridwar-cim`, pushed to `origin`. It was cut from `feature/map-ui-refresh`.
+- **PR:** https://github.com/iakashmall/Outage-Management-System/pull/63, into `master`. Not merged, not deployed.
+- **Commits** (on top of `380f3be` and `ad5bee5`, the two unpushed `feature/map-ui-refresh` commits this builds on):
+  - `07b6d2c` Haridwar from CIM: migration and per-substation importer
+  - `677ac49` Feeder identity: drop aliases shared across substations, deterministically
+  - `4d6a5d3` Source designation: persisted per substation, roles, history, server-side on/off
+  - `fc12a36` Maps tab: Haridwar CIM only, substation header, source panel, capacitor banks
+  - `697db58` Tests and CI for Haridwar CIM
+  - `8f2b9f4` Docs: Haridwar CIM deploy guide and final report
+  - The commit that adds this section.
