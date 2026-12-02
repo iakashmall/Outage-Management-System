@@ -136,7 +136,12 @@ export const api = {
   networkLayer: (region, group) => req('GET', `/network/layers?region=${encodeURIComponent(region)}&group=${encodeURIComponent(group)}`),
   // Phase 3: the virtual source (nearest busbar), the energisation walk from it, data quality, path to the chosen source
   networkSource: (region) => req('GET', `/network/source?region=${encodeURIComponent(region)}`),
-  networkEnergised: (region, source) => req('GET', `/network/energised?region=${encodeURIComponent(region)}&source=${encodeURIComponent(source)}`),
+  // an operator confirms a substation's source busbar or picks another one (persisted): { region, substation, busbar }
+  networkDesignateSource: (body) => req('PUT', '/network/source/designation', body),
+  // switch a substation's source on/off for every user (stored, audited): { region, substation, enabled, reason? }
+  networkSourceEnabled: (body) => req('PUT', '/network/source/enabled', body),
+  // source: one busbar mRID or several, comma separated (energised from any of them)
+  networkEnergised:(region, source) => req('GET', `/network/energised?region=${encodeURIComponent(region)}&source=${encodeURIComponent(source)}`),
   networkDataQuality: (region) => req('GET', `/network/data-quality?region=${encodeURIComponent(region)}`),
   networkTraceToSource: (region, mrid, source) => req('GET', `/network/trace-to-source?region=${encodeURIComponent(region)}&mrid=${encodeURIComponent(mrid)}&source=${encodeURIComponent(source)}`),
   networkSearch: (region, q) => req('GET', `/network/search?region=${encodeURIComponent(region)}&q=${encodeURIComponent(q)}`),

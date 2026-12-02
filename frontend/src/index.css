@@ -1115,6 +1115,10 @@ html[lang="hi"] *{letter-spacing:0!important;text-transform:none!important}
 .mk-source{width:28px;height:28px;border-radius:50%;background:#facc15;border:3px solid #12294a;color:#12294a;font-size:15px;line-height:22px;text-align:center;box-shadow:0 0 0 4px rgba(250,204,21,.35),0 2px 8px rgba(15,27,45,.5)}
 .lp-src-info{font-size:12px;padding:4px 8px 6px;color:var(--ink)}
 .lp-src-why{font-size:11px;color:var(--muted);margin:2px 0 6px}
+.lp-src-sub{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.02em;margin-bottom:2px}
+.lp-src-flag{color:#b45309}
+.lp-btn{font-size:11.5px;padding:3px 10px;margin:0 0 6px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);cursor:pointer}
+.lp-btn:disabled{opacity:.6;cursor:default}
 .lp-src-counts{font-size:11.5px;padding:2px 8px 6px;color:var(--muted)}
 .lp-select{width:100%;font-size:11.5px;padding:4px 6px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink)}
 .lp-sub{font-size:11px;color:var(--muted);padding:0 8px 4px}
