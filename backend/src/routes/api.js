@@ -26,10 +26,11 @@ import { topologyGeoJSON } from '../domain/topology.js';
 import { decodePhotoDataUrl, compressPhoto, PHOTO_STAGES } from '../domain/photos.js';
 import { siteCheck, SITE_STATUSES } from '../domain/geofence.js';
 import { notifyCrew } from '../realtime/crewNotify.js';
+import { raiseScadaEvent, ScadaEventError } from '../realtime/scadaIngest.js';
+import { dnp3Status, dnp3TestTrigger } from '../realtime/dnp3Link.js';
 import { CALL_CATEGORIES, CALL_SEVERITY, cleanSubstation, deriveCallState } from '../domain/callState.js';
 import { nanoid } from 'nanoid';
 import { db } from '../infra/db.js';
-import { substationForFeeder } from '../domain/prediction.js';
 import { plannedOutageRoutes } from './plannedOutages.js';
 import { plannedComplaintDecision } from '../domain/plannedComplaints.js';
 import { feederKpiRoutes } from './feederKpi.js';
@@ -579,28 +580,16 @@ api.post('/dms/restore', async (req, res) => {
 // Shared by /scada/fault (ingestion) and /scada/simulate (FAT/test hook).
 // event 'trip' (default) or 'reclose' (the same tag's device closed again).
 async function ingestScadaEvent(req, res, auditAction) {
-  const { tag, event = 'trip', customers, lat, lon, cim_mrid } = req.body || {};
-  let { feeder, substation } = req.body || {};
-  if (!tag) return res.status(400).json({ error: 'tag is required' });
-  if (!['trip', 'reclose'].includes(event)) return res.status(400).json({ error: "event must be 'trip' or 'reclose'" });
-  const reclose = event === 'reclose';
-  const condition = req.body?.condition || (reclose ? 'NORMAL' : 'CRITICAL');
-  const limit_val = req.body?.limit_val || (reclose ? 'CLOSED' : 'TRIP');
-  // A network.json feeder code without a substation: fill in the substation's
-  // full name (the incidents.substation format) so dedup and grouping line up.
-  if (feeder && !substation && typeof lat !== 'number') substation = substationForFeeder(feeder) || undefined;
-  const evt = {
-    id: 'ALM-' + Math.random().toString(36).slice(2, 7),
-    tag, event, condition, limit_val,
-    priority: reclose ? 3 : condition === 'CRITICAL' ? 1 : condition === 'MAJOR' ? 2 : 3,
-    customers, feeder, substation, lat, lon, cim_mrid,
-    message: reclose ? `${tag} reclosed` : `${condition} injected on ${tag}`,
-    ts: new Date().toISOString(), ack: 0,
-  };
-  await repo.createAlarm({ id: evt.id, tag: evt.tag, condition: evt.condition, limit_val: evt.limit_val, priority: evt.priority, message: evt.message, ts: evt.ts, ack: reclose ? 1 : 0 });
-  bus.publish(TOPICS.ALARM_RAISED, evt);
-  await repo.audit(actor(req), auditAction, `${tag}:${event}`);
-  res.status(202).json({ accepted: true, event: evt });
+  const b = req.body || {};
+  const condition = b.condition || (b.event === 'reclose' ? 'NORMAL' : 'CRITICAL');
+  const message = b.event === 'reclose' ? undefined : `${condition} injected on ${b.tag}`;
+  try {
+    const evt = await raiseScadaEvent({ ...b, ...(message ? { message } : {}) }, actor(req), auditAction);
+    res.status(202).json({ accepted: true, event: evt });
+  } catch (e) {
+    if (e instanceof ScadaEventError) return res.status(400).json({ error: e.message });
+    console.error("[scada] ingest failed", e); res.status(500).json({ error: "internal server error" });
+  }
 }
 
 // Ingestion route (stand-in for a live SCADA feed). Behaviour change: was open
@@ -614,6 +603,22 @@ api.post('/scada/simulate', requireRole('system_admin'), (req, res) => {
     return res.status(403).json({ error: 'SCADA simulation is disabled. Set ENABLE_SCADA_SIMULATION=true on the backend to enable it (test/FAT environments only).' });
   }
   return ingestScadaEvent(req, res, 'scada.simulate');
+});
+
+// Live DNP3 feed: one row per configured RTU/gateway (connected, last poll and
+// response, last event, error). Any signed-in user: the header badge uses it.
+api.get('/scada/links', (req, res) => res.json(dnp3Status()));
+
+// Built-in test RTU (DNP3_TEST_OUTSTATION_PORT set): change one of its binary
+// inputs so the live DNP3 link sees a real trip/reclose over TCP. SCADA operators and admins.
+api.post('/scada/dnp3-test/:index/:action', requireRole('scada_operator', 'system_admin'), async (req, res) => {
+  const index = Number(req.params.index);
+  const action = req.params.action;
+  if (!Number.isInteger(index) || index < 0 || index > 255) return res.status(400).json({ error: 'index must be 0-255' });
+  if (!['trip', 'reclose'].includes(action)) return res.status(400).json({ error: "action must be 'trip' or 'reclose'" });
+  if (!dnp3TestTrigger(index, action)) return res.status(403).json({ error: 'The test RTU is off. Set DNP3_TEST_OUTSTATION_PORT on the backend (test environments only).' });
+  await repo.audit(actor(req), 'scada.dnp3.test', `${index}:${action}`);
+  res.status(202).json({ accepted: true, index, action, note: 'The DNP3 link picks this up on its next poll.' });
 });
 
 api.post('/alarms/ack-all', async (req, res) => {

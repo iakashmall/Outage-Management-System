@@ -36,6 +36,7 @@ import { startFeederTelemetrySim } from './realtime/feederTelemetrySim.js';
 import { startStaleLocationMonitor } from './realtime/staleLocation.js';
 import { startCrewNotifications } from './realtime/crewNotify.js';
 import { startEscalations } from './realtime/escalation.js';
+import { startDnp3Links } from './realtime/dnp3Link.js';
 import { startFeederManagerAlerts } from './realtime/feederManagers.js';
 import { deepHealth, startUptimeMonitor } from './realtime/uptime.js';
 // ...alongside your other startX() calls at boot:
@@ -141,4 +142,6 @@ http.listen(PORT, () => {
   startUptimeMonitor();       // P8.6g availability samples + alerts
   startFeederManagerAlerts(); // outage / restoration SMS to the feeder's manager
   startEscalations();    // FR-OMS-008 SLA escalation SMS to officers
+  // Live SCADA over DNP3 (backend/config/dnp3.json); no config = no live feed.
+  startDnp3Links().catch((e) => console.error('[dnp3] not started:', e.message));
 });

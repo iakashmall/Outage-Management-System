@@ -119,6 +119,20 @@ PACK_TEST_REGIONS=delhi-ncr npm run roads:build     # leave out PACK_TEST_REGION
 Copy `backend/tiles/` to the same place on the server, then `docker compose -f docker-compose.deploy.yml up -d --no-deps
 oms-backend` and restart `oms-web`. Phones pick it up the next time they download the offline map.
 
+## Live SCADA over DNP3
+The backend connects to each RTU / SCADA gateway in `backend/config/dnp3.json` as a DNP3 master over TCP, polls it,
+and turns each breaker trip or reclose into a SCADA event (same processing as `POST /api/scada/fault`). No file means
+no live feed. The web header shows `SCADA DNP3 n/m live`; `GET /api/scada/links` has the details.
+- Real RTUs: copy `backend/config/dnp3.example.json` to `dnp3.json`, fill in host, port, DNP3 addresses and the point
+  list from UPCL's SCADA team, open the firewall from this server to the RTU port, then
+  `docker compose -p oms -f docker-compose.deploy.yml up -d --no-deps oms-backend`. `dnp3.json` is not in git.
+- Test without hardware: copy `dnp3.test.json` to `dnp3.json` and start the backend with the built-in test RTU:
+  `OMS_DNP3_TEST_PORT=20000 docker compose -p oms -f docker-compose.deploy.yml up -d --no-deps oms-backend`.
+  Trip point 0 or 1 with `POST /api/scada/dnp3-test/<index>/trip` (scada_operator or system_admin), close it with `.../reclose`.
+  Never leave the test RTU on in production.
+- Limits: polled Binary Input Events (Group 2 Var 1) only; no unsolicited responses, integrity polls or DNP3 secure
+  authentication yet. Check the RTU settings against this before going live.
+
 ## Backups
 Everything the OMS keeps, including every crew photo and QR asset scan, is in the `pgdata` volume. Keep it:
 - Never run `down -v`, and always use this folder's `docker-compose.deploy.yml` (project name `oms`); another
