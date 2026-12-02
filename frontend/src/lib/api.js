@@ -130,6 +130,16 @@ export const api = {
   audit: () => req('GET', '/audit'),
   network: () => req('GET', '/network'),
   networkTopology: () => req('GET', '/network/topology'),
+  // Maps tab (network.* tables): regions with their data label, per-group counts + feeders, one group's GeoJSON, search
+  networkRegions: () => req('GET', '/network/regions'),
+  networkLayerCounts: (region) => req('GET', `/network/layers?region=${encodeURIComponent(region)}`),
+  networkLayer: (region, group) => req('GET', `/network/layers?region=${encodeURIComponent(region)}&group=${encodeURIComponent(group)}`),
+  // Phase 3: the virtual source (nearest busbar), the energisation walk from it, data quality, path to the chosen source
+  networkSource: (region) => req('GET', `/network/source?region=${encodeURIComponent(region)}`),
+  networkEnergised: (region, source) => req('GET', `/network/energised?region=${encodeURIComponent(region)}&source=${encodeURIComponent(source)}`),
+  networkDataQuality: (region) => req('GET', `/network/data-quality?region=${encodeURIComponent(region)}`),
+  networkTraceToSource: (region, mrid, source) => req('GET', `/network/trace-to-source?region=${encodeURIComponent(region)}&mrid=${encodeURIComponent(mrid)}&source=${encodeURIComponent(source)}`),
+  networkSearch: (region, q) => req('GET', `/network/search?region=${encodeURIComponent(region)}&q=${encodeURIComponent(q)}`),
   mapRegions: () => req('GET', '/map/regions'),   // regions the OMS can cut out of the in-house map
   networkSection: (mrid) => req('GET', `/network/section/${encodeURIComponent(mrid)}`),
   networkUpstream: (mrid) => req('GET', `/network/upstream/${encodeURIComponent(mrid)}`), // OMS-05: path to the nearest substation
