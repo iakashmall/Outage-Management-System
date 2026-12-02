@@ -4,7 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import '@maplibre/maplibre-gl-leaflet'; // adds L.maplibreGL (vector basemap inside the existing Leaflet map)
 import { api, socket } from '../lib/api.js';
-import { authHeader } from '../lib/auth.js';
+import { authHeader, currentUser } from '../lib/auth.js';
 
 import { TRAIL_WINDOWS, DEFAULT_WINDOW, MAX_POINTS, windowMs, normalizeTrack, splitTrail, summarize, thinDots, fmtClock, fmtDur, fmtAgo } from '../lib/trail.js';
 import { Icon, SevBadge, StatusBadge, useLiveRefresh } from '../lib/ui.jsx';
@@ -35,7 +35,7 @@ const REGION_DEFAULT = 'dehradun';
 const PANEL = [
   ['net.ss', 'Substations & transformers', ['substations', 'power_transformers', 'distribution_transformers']],
   ['net.sw', 'Switches', ['fuses', 'load_break_switches', 'breakers', 'sectionalizers', 'other_switches']],
-  ['net.prot', 'Protection & measurement', ['surge_arresters', 'current_transformers', 'potential_transformers']],
+  ['net.prot', 'Protection & measurement', ['surge_arresters', 'current_transformers', 'potential_transformers', 'capacitor_banks']],
   ['net.bus', 'Busbars', ['busbars']],
   ['net.lines', 'Lines', ['overhead_lines', 'underground_lines', 'other_lines', 'lines_33kv', 'lines_11kv']],
   ['net.cust', 'Usage points & nodes', ['usage_points', 'nodes']],
@@ -43,17 +43,17 @@ const PANEL = [
 const NET_LABEL = {
   substations: 'Substations', power_transformers: 'Power transformers', distribution_transformers: 'Distribution transformers',
   fuses: 'Fuses', load_break_switches: 'Load break switches', breakers: 'Breakers', sectionalizers: 'Sectionalizers', other_switches: 'Switches (type unknown)',
-  surge_arresters: 'Surge arresters', current_transformers: 'Current transformers', potential_transformers: 'Potential transformers',
+  surge_arresters: 'Surge arresters', current_transformers: 'Current transformers', potential_transformers: 'Potential transformers', capacitor_banks: 'Capacitor banks',
   busbars: 'Busbars', overhead_lines: 'Overhead lines', underground_lines: 'Underground lines', other_lines: 'Lines (type unknown)',
   lines_33kv: '33 kV lines', lines_11kv: '11 kV lines', usage_points: 'Usage points', nodes: 'Connectivity nodes',
 };
 // shown only when the region has some (Haridwar's switches and lines carry no type)
-const ONLY_IF_ANY = new Set(['other_switches', 'other_lines']);
+const ONLY_IF_ANY = new Set(['other_switches', 'other_lines', 'capacitor_banks']);
 const NET_STYLE = {
   substations: { color: '#12294a', ss: true }, power_transformers: { color: '#2563eb', r: 7 }, distribution_transformers: { color: '#3b82f6', r: 3.5 },
   fuses: { color: '#ea8a12', r: 3 }, load_break_switches: { color: '#8b5cf6', r: 4 }, breakers: { color: '#7c3aed', r: 5.5 }, sectionalizers: { color: '#db2777', r: 4.5 },
   other_switches: { color: '#8b5cf6', r: 3 }, surge_arresters: { color: '#b45309', r: 3.5 }, current_transformers: { color: '#0d9488', r: 4 },
-  potential_transformers: { color: '#0891b2', r: 4 }, busbars: { color: '#111827', w: 5 }, overhead_lines: { color: '#3f5a86', w: 2 },
+  potential_transformers: { color: '#0891b2', r: 4 }, capacitor_banks: { color: '#c026d3', r: 4.5 }, busbars: { color: '#111827', w: 5 }, overhead_lines: { color: '#3f5a86', w: 2 },
   underground_lines: { color: '#8b5cf6', w: 2.5, dash: '6 4' }, other_lines: { color: '#64748b', w: 2 }, lines_33kv: { color: '#c2410c', w: 3 },
   lines_11kv: { color: '#0e7490', w: 2.5 }, usage_points: { color: '#16a34a', r: 3.5 }, nodes: { color: '#94a3b8', r: 2 },
 };
@@ -77,7 +77,7 @@ const SECTIONS = [
   ['lines', 'Lines'],
   ['equipment', 'Equipment', ['substations', 'power_transformers', 'distribution_transformers', 'busbars', 'usage_points', 'nodes']],
   ['switches', 'Switches', ['fuses', 'load_break_switches', 'breakers', 'sectionalizers', 'other_switches']],
-  ['protection', 'Protection', ['surge_arresters', 'current_transformers', 'potential_transformers']],
+  ['protection', 'Protection', ['surge_arresters', 'current_transformers', 'potential_transformers', 'capacitor_banks']],
   ['ops', 'Operations'],
   ['dq', 'Data quality'],
 ];
@@ -142,7 +142,7 @@ function buildGroup(group, fc, { idx, onPick }) {
     if (!g) continue;
     const isLine = g.type !== 'Point';
     let layer, base = null, latlng;
-    const tip = p.cls === 'Substation' ? (clean(p.name) || p.mrid) : `${p.cls} · ${realName(p.name) || p.mrid}`;
+    const tip = p.cls === 'Substation' ? (clean(p.name) || p.mrid) : `${p.cls} · ${realName(p.name) || p.mrid}${!p.feeder && p.substationName ? ` · ${clean(p.substationName)}` : ''}`;
     if (!isLine) {
       const [lo, la] = g.coordinates; latlng = [la, lo];
       if (st.ss) {
@@ -159,6 +159,7 @@ function buildGroup(group, fc, { idx, onPick }) {
         : { color: st.color, weight: st.w || 2.5, opacity: 0.9, dashArray: st.dash || null };
       layer = L.polyline(ll, base).bindTooltip(tip, { sticky: true });
     }
+    layer.omsP = p; // the feature behind the layer (browser checks count drawn features through box.__omsMap)
     layer.on('click', () => onPick(p, latlng, isLine));
     if (group === 'lines') items.push({ layer, p }); else layer.addTo(lg);
     (idx[p.mrid] ||= []).push({ layer, isLine, base, orig: base, latlng, p });
@@ -192,13 +193,16 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const [feedersOff, setFeedersOff] = useState(() => new Set(loadToggles(REGION_DEFAULT).feedersOff));
   const [layers, setLayers] = useState(() => loadToggles(REGION_DEFAULT).ops); // operations overlays
   const [srcOn, setSrcOn] = useState(() => loadToggles(REGION_DEFAULT).source.on);       // "Use nearest busbar as source"
-  const [srcMrid, setSrcMrid] = useState(() => loadToggles(REGION_DEFAULT).source.mrid);   // picked busbar (null = the nearest)
+  const [srcErr, setSrcErr] = useState(null);           // a failed confirm / pick (e.g. 403 for a viewer)
+  const [srcReason, setSrcReason] = useState({});       // substation mRID -> reason typed for a busbar change
+  const [whatIfOff, setWhatIfOff] = useState(() => new Set()); // substations switched off in THIS browser only (what-if, never saved)
+  const [srcBusy, setSrcBusy] = useState(null);         // substation mRID being saved
   const [sourceInfo, setSourceInfo] = useState(null);  // GET /network/source
   const [energy, setEnergy] = useState(null);          // GET /network/energised, as sets
   const [dq, setDq] = useState(null);                  // GET /network/data-quality
   const [dqOpen, setDqOpen] = useState(false);
   const [areas, setAreas] = useState([]);              // offline-map areas (api.mapRegions), for "Jump to area"
-  const srcMarker = useRef(null);
+  const srcMarker = useRef([]);
   const [panelCollapsed, setPanelCollapsed] = useState(() => !!lsGet('oms.map.panelCollapsed', false));
   const [secOpen, setSecOpen] = useState(() => ({ ...SECTIONS_DEFAULT, ...lsGet('oms.map.sections', {}) }));
   const [legendOpen, setLegendOpen] = useState(false);
@@ -243,21 +247,48 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   useEffect(() => { api.networkRegions().then((r) => setRegionList(r.regions || [])).catch(() => { setRegionList([]); setRegionsFailed(true); }); }, []);
   useEffect(() => { setFeederList([]); api.networkLayerCounts(regionId).then((r) => setFeederList(r.feeders || [])).catch(() => {}); }, [regionId]);
   // each region remembers its own toggles in this browser
-  useEffect(() => { saveToggles(regionRef.current, { net: netOn, ops: layers, feedersOff: [...feedersOff], source: { on: srcOn, mrid: srcMrid } }); }, [netOn, layers, feedersOff, srcOn, srcMrid]);
+  useEffect(() => { saveToggles(regionRef.current, { net: netOn, ops: layers, feedersOff: [...feedersOff], source: { on: srcOn, mrid: null } }); }, [netOn, layers, feedersOff, srcOn]);
   useEffect(() => { setSourceInfo(null); setEnergy(null); setDq(null); api.networkSource(regionId).then(setSourceInfo).catch(() => setSourceInfo({ supported: false, reason: 'could not load the source', candidates: [] })); }, [regionId]);
   useEffect(() => { if (dqOpen && !dq) api.networkDataQuality(regionId).then(setDq).catch(() => {}); }, [dqOpen, dq, regionId]);
   useEffect(() => { api.mapRegions().then((r) => setAreas(r.regions || [])).catch(() => {}); }, []);
-  // the busbar in use: the picked one if it is still a candidate, else the nearest
-  const candidates = sourceInfo?.candidates || [];
-  const chosen = sourceInfo?.supported ? (candidates.find((c) => c.mrid === srcMrid) || sourceInfo.default) : null;
-  const chosenMrid = chosen?.mrid;
-  const srcActive = srcOn && !!chosen;
+  // The source of each loaded substation: its persisted designation (GET /network/source -> designation; the importer
+  // writes the nearest busbar as 'auto-default', flagged until an operator confirms it or picks another), else the nearest
+  // busbar when the database has no designation table. Energisation runs from all of them at once.
+  // Each source is used only while it is in service for everyone (enabled, stored on the server) and not switched off
+  // in this browser's what-if.
+  const srcRows = (sourceInfo?.supported ? sourceInfo.substations || [] : []).map((sub) => {
+    const d = sub.designation || null;
+    const mrid = d ? d.busbar : sub.default?.mrid ?? null;
+    const bar = mrid ? (sub.candidates || []).find((c) => c.mrid === mrid) || null : null;
+    const enabled = d ? d.enabled !== false : true;
+    return { sub, d, mrid, bar, enabled, inUse: !!mrid && enabled && !whatIfOff.has(sub.mrid) };
+  });
+  const sourceMrids = [...new Set(srcRows.filter((r) => r.inUse).map((r) => r.mrid))].sort();
+  const myRoles = currentUser().roles || [];
+  const canDesignate = ['system_admin', 'dms_operator'].some((r) => myRoles.includes(r));
+  const canToggle = ['oms_operator', 'dms_operator', 'system_admin'].some((r) => myRoles.includes(r));
+  const srcKey = sourceMrids.join(',');
+  const srcActive = srcOn && sourceMrids.length > 0;
   useEffect(() => {
     if (!srcActive) { setEnergy(null); return undefined; }
     let dead = false;
-    api.networkEnergised(regionId, chosenMrid).then((r) => { if (!dead) setEnergy({ source: r.source, counts: r.counts, off: new Set([...r.deEnergised, ...r.notConnected]), de: new Set(r.deEnergised), nc: new Set(r.notConnected) }); }).catch(() => { if (!dead) setEnergy(null); });
+    api.networkEnergised(regionId, srcKey).then((r) => { if (!dead) setEnergy({ source: r.source, counts: r.counts, off: new Set([...r.deEnergised, ...r.notConnected]), de: new Set(r.deEnergised), nc: new Set(r.notConnected) }); }).catch(() => { if (!dead) setEnergy(null); });
     return () => { dead = true; };
-  }, [srcActive, chosenMrid, regionId]);
+  }, [srcActive, srcKey, regionId]);
+  // Confirm a substation's busbar, or designate another (a reason is required for a change); stored for everyone, with history.
+  const srcCall = async (substation, fn) => {
+    setSrcErr(null); setSrcBusy(substation);
+    try { await fn(); setSourceInfo(await api.networkSource(regionId)); return true; }
+    catch (e) { setSrcErr(e.status === 403 ? tOr('map.srcNoRight', 'Your role may not change this source.') : e.data?.message || e.message); return false; }
+    finally { setSrcBusy(null); }
+  };
+  const designate = (substation, busbar, change = false) => {
+    const reason = (srcReason[substation] || '').trim();
+    if (change && !reason) { setSrcErr(tOr('map.srcReasonNeeded', 'Enter a reason before changing the source busbar.')); return Promise.resolve(false); }
+    return srcCall(substation, () => api.networkDesignateSource({ region: regionId, substation, busbar, reason }))
+      .then((ok) => { if (ok && change) setSrcReason((v) => ({ ...v, [substation]: '' })); return ok; });
+  };
+  const setInService = (substation, enabled) => srcCall(substation, () => api.networkSourceEnabled({ region: regionId, substation, enabled, reason: (srcReason[substation] || '').trim() }));
   const loadLive = () => { api.incidents().then(setInc); api.crews().then(setCrews); };
   useEffect(() => { loadLive(); }, []);
   useLiveRefresh(['oms.incident.updated', 'oms.incident.created'], () => api.incidents().then(setInc));
@@ -419,12 +450,16 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   // The source marker, and grey for what the chosen source does not energise (off: topology only, normal colours).
   useEffect(() => {
     const map = mapRef.current; if (!map) return undefined;
-    if (srcMarker.current) { map.removeLayer(srcMarker.current); srcMarker.current = null; }
-    if (!srcActive || !Number.isFinite(chosen?.lat)) return undefined;
-    srcMarker.current = L.marker([chosen.lat, chosen.lon], { icon: L.divIcon({ className: '', html: '<div class="mk-source" data-source="1">⚡</div>', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 2800 })
-      .bindTooltip(`Source: ${chosen.name || chosen.mrid} · ${chosen.mrid} · ${chosen.voltageKv ?? '?'} kV`).addTo(map);
-    return () => { if (srcMarker.current) { map.removeLayer(srcMarker.current); srcMarker.current = null; } };
-  }, [srcActive, chosenMrid, ready]); // eslint-disable-line
+    const clear = () => { srcMarker.current.forEach((m) => map.removeLayer(m)); srcMarker.current = []; };
+    clear();
+    if (!srcActive) return undefined;
+    for (const { sub, bar } of srcRows) {
+      if (!bar || !Number.isFinite(bar.lat)) continue;
+      srcMarker.current.push(L.marker([bar.lat, bar.lon], { icon: L.divIcon({ className: '', html: '<div class="mk-source" data-source="1">⚡</div>', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 2800 })
+        .bindTooltip(`Source of ${clean(sub.name) || sub.mrid}: ${bar.name || bar.mrid} · ${bar.mrid} · ${bar.voltageKv ?? '?'} kV`).addTo(map));
+    }
+    return clear;
+  }, [srcActive, srcKey, ready]); // eslint-disable-line
   const energyOff = energy ? energy.off : null;
   // grey for what the source does not energise; the Energised / De-energised / Not connected chips hide a whole class
   useEffect(() => {
@@ -688,8 +723,8 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   async function runTrace(mrid, kind = 'section') {
     setTraceBusy(kind);
     try {
-      const r = kind === 'upstream' ? (srcActive ? await api.networkTraceToSource(regionId, mrid, chosenMrid) : await api.networkUpstream(mrid))
-        : kind === 'whatif' ? await api.networkWhatIf({ assumedOpen: [mrid], ...(srcActive ? { sourceMrid: chosenMrid } : {}) })
+      const r = kind === 'upstream' ? (srcActive ? await api.networkTraceToSource(regionId, mrid, srcKey) : await api.networkUpstream(mrid))
+        : kind === 'whatif' ? await api.networkWhatIf({ assumedOpen: [mrid], ...(srcActive ? { sourceMrid: sourceMrids } : {}) })
         : await api.networkSection(mrid);
       setTrace({ ...r, kind, for: mrid });
     } catch (e) { setTrace({ found: false, kind, for: mrid, reason: e.data?.message || e.data?.reason || e.message || tt('map.traceFailed') }); }
@@ -727,7 +762,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     const v = loadToggles(id);
     regionRef.current = id;
     setRegionId(id);
-    setNetOn(v.net); setLayers(v.ops); setFeedersOff(new Set(v.feedersOff)); setSrcOn(v.source.on); setSrcMrid(v.source.mrid);
+    setNetOn(v.net); setLayers(v.ops); setFeedersOff(new Set(v.feedersOff)); setSrcOn(v.source.on); setSrcErr(null); setWhatIfOff(new Set());
     setSel(null); setTrace(null); setQuery(''); setFloatOpen(false); highlight(null);
   }
   // offline-map areas (the same catalogue crew phones download from) that overlap the region on screen
@@ -773,8 +808,16 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   if (regionsFailed) return <div className="screen-error"><h2>{t('map.unavail')}</h2><p>{t('map.unavailSub')}</p></div>;
   const plottedInc = inc.filter((i) => i.lat && i.lon);
   const opsCount = { incidents: plottedInc.length, crews: crews.length, trails: Object.values(trails).filter((p) => p && p.length).length, scans: scans.length };
-  const dataLine = !region ? '' : region.sourceKind === 'cim_xml'
-    ? (region.data.fileName ? tOr('map.dataCim', 'Data: {file}, imported {at}').replace('{file}', region.data.fileName).replace('{at}', fmtDay(region.data.importedAt)) : tOr('map.dataNone', 'No CIM file imported for this region yet'))
+  // A region built file by file (Haridwar): "N substations loaded from CIM", each listed with its file and import time. Only CIM
+  // data is ever shown; with nothing loaded the map shows an empty state, never older survey data.
+  const loadedSubs = region?.byFile ? (region.substations || []) : null;
+  const regionEmpty = !!region?.byFile && loadedSubs.length === 0;
+  const dataLine = !region ? '' : region.byFile
+    ? (loadedSubs.length
+        ? tOr(loadedSubs.length === 1 ? 'map.subsLoaded1' : 'map.subsLoaded', '{n} substations loaded from CIM: {names}').replace('{n}', loadedSubs.length).replace('{names}', loadedSubs.map((s) => s.name).join(', '))
+        : tOr('map.subsNone', 'No CIM substation file imported for {name} yet').replace('{name}', region.name))
+    : region.sourceKind === 'cim_xml'
+    ? (region.data.fileName ?tOr('map.dataCim', 'Data: {file}, imported {at}').replace('{file}', region.data.fileName).replace('{at}', fmtDay(region.data.importedAt)) : tOr('map.dataNone', 'No CIM file imported for this region yet'))
     : tOr('map.dataSurvey', '{name}: survey data, graph inferred from GIS, CIM export pending').replace('{name}', region.name);
   const netRow = (g) => {
     const key = `${regionId}|${fetchGroup(g)}`, st = layerState[key], n = counts[g] || 0, on = !!netOn[g];
@@ -860,6 +903,12 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                 <button key={r.id} className={`rg-btn ${r.id === regionId ? 'on' : ''}`} aria-pressed={r.id === regionId} onClick={() => switchRegion(r.id)}>{r.name}</button>))}
             </div>
             <p className="map-dataline" data-testid="data-line">{dataLine}</p>
+            {loadedSubs?.length > 0 && (
+              <ul className="map-subs" data-testid="loaded-substations">
+                {loadedSubs.map((s) => (
+                  <li key={s.mrid} data-mrid={s.mrid}><b>{s.name}</b> · <span className="mono">{s.fileName || '—'}</span> · {fmtDay(s.importedAt)}</li>))}
+              </ul>)}
+            {regionEmpty && <p className="map-dataline lp-sub" data-testid="region-empty">{tOr('map.subsNoneSub', 'Import a CIM substation file to see this region. Older survey data is not shown.')}</p>}
           </div>
         </div>
 
@@ -872,16 +921,43 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                   <label className="lp-row lp-empty"><input type="checkbox" disabled checked={false} readOnly aria-label={tOr('map.useSource', 'Use nearest busbar as source')} data-testid="source-switch" />
                     <span className="lp-label">{tOr('map.useSource', 'Use nearest busbar as source')}<span className="lp-hidden">{sourceInfo.reason}</span></span></label>)}
                 {sourceInfo?.supported && (<>
-                  <label className={`lp-row ${srcOn ? 'on' : ''}`}><input type="checkbox" checked={srcOn} onChange={() => setSrcOn((v) => !v)} aria-label={tOr('map.useSource', 'Use nearest busbar as source')} data-testid="source-switch" />
-                    <span className="lp-label">{tOr('map.useSource', 'Use nearest busbar as source')}</span></label>
-                  {chosen && (
-                    <div className="lp-src-info" data-testid="source-info">
-                      <b>{chosen.name || chosen.mrid}</b> · <span className="mono">{chosen.mrid}</span> · {chosen.voltageKv ?? '?'} kV · {chosen.distanceM} m
-                      <div className="lp-src-why">{chosen.mrid === sourceInfo.default?.mrid ? `nearest: ${sourceInfo.default.reason}` : tOr('map.srcPicked', 'picked by you')}</div>
-                      <select className="lp-select" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={chosen.mrid} onChange={(e) => setSrcMrid(e.target.value === sourceInfo.default?.mrid ? null : e.target.value)}>
-                        {candidates.map((c) => <option key={c.mrid} value={c.mrid}>{c.mrid} · {c.voltageKv ?? '?'} kV · {c.distanceM} m{c.mrid === sourceInfo.default?.mrid ? ' · nearest' : ''}</option>)}
-                      </select>
-                    </div>)}
+                  <label className={`lp-row ${srcOn ? 'on' : ''}`}><input type="checkbox" checked={srcOn} onChange={() => setSrcOn((v) => !v)} aria-label={tOr('map.useSource', 'Colour by energisation')} data-testid="source-switch" />
+                    <span className="lp-label">{tOr('map.useSource', 'Colour by energisation')} <span className="lp-hidden">{tOr('map.useSourceSub', 'view only, this browser')}</span></span></label>
+                  {srcRows.map(({ sub, d, mrid, bar, enabled }) => (
+                    <div key={sub.mrid} className="lp-src-info" data-testid="source-info" data-substation={sub.mrid} data-origin={d?.origin || (mrid ? 'nearest' : 'none')}
+                      data-needs-confirmation={d?.needsConfirmation ? '1' : '0'} data-enabled={enabled ? '1' : '0'} data-busbar={mrid || ''}>
+                      <div className="lp-src-sub">{clean(sub.name) || sub.mrid}</div>
+                      {bar
+                        ? <><b>{bar.name || bar.mrid}</b> · <span className="mono">{bar.mrid}</span> · {bar.voltageKv ?? '?'} kV{bar.distanceM != null ? ` · ${bar.distanceM} m` : ''}</>
+                        : <b data-testid="source-none">{tOr('map.srcNone', 'No source designated')}</b>}
+                      <div className={`lp-src-why ${d?.needsConfirmation ? 'lp-src-flag' : ''}`} data-testid="source-state">
+                        {!d ? (sub.default ? `nearest: ${sub.default.reason}` : sub.noSourceReason || '')
+                          : d.origin === 'operator' ? tOr('map.srcConfirmed', 'Confirmed by {who}, {at}').replace('{who}', d.confirmedBy || '?').replace('{at}', fmtDay(d.confirmedAt))
+                          : mrid ? `${tOr('map.srcAuto', 'Auto-default, needs operator confirmation')}: ${d.reason}` : (sub.noSourceReason || d.reason)}
+                      </div>
+                      {d && mrid && (
+                        <label className={`lp-row ${enabled ? 'on' : ''}`} title={canToggle ? undefined : tOr('map.srcToggleRole', 'Needs oms_operator, dms_operator or system_admin')}>
+                          <input type="checkbox" checked={enabled} disabled={!canToggle || srcBusy === sub.mrid} data-testid="source-enabled" onChange={() => setInService(sub.mrid, !enabled)} />
+                          <span className="lp-label">{tOr('map.srcInService', 'Source in service (saved, all users)')}</span></label>)}
+                      {mrid && (
+                        <label className={`lp-row ${whatIfOff.has(sub.mrid) ? 'on' : ''}`}>
+                          <input type="checkbox" checked={whatIfOff.has(sub.mrid)} data-testid="source-whatif"
+                            onChange={() => setWhatIfOff((v) => { const n = new Set(v); if (n.has(sub.mrid)) n.delete(sub.mrid); else n.add(sub.mrid); return n; })} />
+                          <span className="lp-label">{tOr('map.srcWhatIf', 'What-if: treat as off (not saved)')}</span></label>)}
+                      {d?.needsConfirmation && mrid && (
+                        <button type="button" className="lp-btn" data-testid="source-confirm" disabled={!canDesignate || srcBusy === sub.mrid}
+                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')} onClick={() => designate(sub.mrid, mrid)}>{tOr('map.srcConfirm', 'Confirm this source')}</button>)}
+                      {(sub.candidates || []).length > 0 && (<>
+                        <input className="lp-select" type="text" data-testid="source-reason" placeholder={tOr('map.srcReason', 'Reason (required to change the busbar)')}
+                          value={srcReason[sub.mrid] || ''} disabled={!canDesignate} onChange={(e) => setSrcReason((v) => ({ ...v, [sub.mrid]: e.target.value }))} />
+                        <select className="lp-select" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={mrid || ''} disabled={!canDesignate || srcBusy === sub.mrid}
+                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')}
+                          onChange={(e) => e.target.value && e.target.value !== mrid && designate(sub.mrid, e.target.value, true)}>
+                          {!mrid && <option value="">{tOr('map.srcPick', '— pick a busbar —')}</option>}
+                          {sub.candidates.map((c) => <option key={c.mrid} value={c.mrid}>{c.mrid} · {c.voltageKv ?? '?'} kV{c.distanceM != null ? ` · ${c.distanceM} m` : ''}{c.mrid === sub.default?.mrid ? ' · nearest' : ''}</option>)}
+                        </select></>)}
+                    </div>))}
+                  {srcErr && <div className="lp-sub lp-err" role="alert" data-testid="source-error">{srcErr}</div>}
                   {srcActive && energy && (<>
                     <div className="lp-src-counts" data-testid="energy-counts">
                       {tOr('map.energised', 'Energised')} {energy.counts.energised.toLocaleString()} · {tOr('map.deEnergised', 'de-energised')} {energy.counts.deEnergised.toLocaleString()} · {tOr('map.notConnected', 'not connected')} {energy.counts.notConnected.toLocaleString()}
@@ -893,8 +969,6 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                         <span className="lp-count">{(energy.counts[k] || 0).toLocaleString()}</span>
                       </label>))}
                   </>)}
-                  {sourceInfo.substations?.filter((x) => !x.hasCoordinates).map((x) => (
-                    <div key={x.mrid} className="lp-sub">{clean(x.name) || x.mrid}: {tOr('map.noSrc', 'no source (no coordinates)')}</div>))}
                   {!srcOn && <div className="lp-sub">{tOr('map.srcOffNote', 'Off: topology only, no energised colouring.')}</div>}
                 </>)}
               </div>
@@ -948,6 +1022,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                   <KV k={t('map.k.name')} v={realName(netSel.name)} />
                   <KV k={tOr('map.k.type', 'Type')} v={netSel.cls} />
                   {netSel.cls !== 'Feeder' && <KV k={t('map.k.feeder')} v={netSel.feederName || netSel.feeder} />}
+                  {netSel.substationName && <KV k={tOr('map.k.substation', 'Substation')} v={clean(netSel.substationName)} />}
                   <KV k={t('map.k.ratedV')} v={netSel.kv ? `${netSel.kv} kV` : null} />
                   <KV k="mRID" v={netSel.mrid} mono />
                   {netSel.lengthM != null && <KV k={tOr('map.k.length', 'Length')} v={`${Number(netSel.lengthM).toFixed(1)} m`} mono />}
