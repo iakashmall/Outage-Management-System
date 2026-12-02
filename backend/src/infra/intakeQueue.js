@@ -79,6 +79,9 @@ export async function migrateIntakeQueue(cx = db) {
     -- complaints.intake_item_id is the queue item that stored the complaint:
     -- the idempotency key of a complaint that has no external id.
     ALTER TABLE complaints ADD COLUMN IF NOT EXISTS intake_item_id BIGINT;
+    -- How the complaint's location was matched (infra/complaintLocate.js): 'cim', 'survey (unverified)', or NULL
+    -- (outside Haridwar, and complaints stored before this column: the survey match, as always).
+    ALTER TABLE complaints ADD COLUMN IF NOT EXISTS location_source TEXT;
     -- D3: which claim holds an item (one token per claim); the heartbeat renews
     -- only that claim's lease, and only that claim may process or fail the item.
     ALTER TABLE intake_queue ADD COLUMN IF NOT EXISTS claimed_by TEXT;

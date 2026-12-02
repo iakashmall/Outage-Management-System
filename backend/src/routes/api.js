@@ -788,7 +788,7 @@ api.get('/complaints/:qid/trace', async (req, res) => {
   res.json({
     complaint: { qid: c.qid, externalId: c.external_id, customer: c.customer, category: c.category, address: c.address, ts: c.ts, action: c.action },
     incident: inc ? { id: inc.id, type: inc.type, severity: inc.severity, status: inc.status, customers: inc.customers } : null,
-    feeder: c.feeder, substation: c.substation, dt: c.dt_id,
+    feeder: c.feeder, substation: c.substation, dt: c.dt_id, locationSource: c.location_source ?? null,
     grouped: siblings.length, groupedIds: siblings.map((s) => s.qid),
   });
 });
