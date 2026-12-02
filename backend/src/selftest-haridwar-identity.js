@@ -1,7 +1,7 @@
 // End to end, with the real files: a SCADA fault that names a Jagjeetpur feeder (qualified) or a Gauri Shanker feeder
 // resolves to that feeder and substation, and its incident has a position inside Haridwar (so it is drawn on the map).
 // A tag naming only the bare "11-KV-I-C-1" stays unresolved: no feeder key, attributed to no substation. A complaint is
-// placed at a Jagjeetpur transformer to record what complaint intake resolves it to (it uses network.json, see below).
+// placed at a Jagjeetpur transformer resolves to its CIM feeder and substation (infra/complaintLocate.js).
 //   DATABASE_URL=<scratch db> HW_DEHRADUN_FILE=<dehradun xml> HW_DIR=<folder with the two Haridwar xml> node src/selftest-haridwar-identity.js
 // Without the files it prints [SKIP] and exits 0. The database name must contain "scratch" (or CI=true).
 process.env.PORT = process.env.PORT || '4100';
@@ -74,7 +74,7 @@ try {
   const keyRow = await db.one('SELECT oms_feeder_key($1) AS k', ['11-KV-I-C-1']);
   check('...and its feeder is reported unresolved (no feeder key)', keyRow.k === null);
 
-  console.log('complaint (records today\'s behaviour: complaint intake locates through network.json, not the CIM tables)');
+  console.log('complaint (located through the live CIM rows)');
   const dt = await db.one(`SELECT ST_Y(ce.geog::geometry) AS lat, ST_X(ce.geog::geometry) AS lon, ce.cim_mrid FROM network.conducting_equipment ce JOIN network.feeders f ON f.id = ce.feeder_id
     WHERE f.cim_mrid = 'UPCL-JGP-A' AND ce.asset_class = 'distribution_transformer' AND ce.geog IS NOT NULL ORDER BY ce.cim_mrid LIMIT 1`);
   const c = await ingestComplaint({ externalId: `HWID-${Date.now()}`, customer: 'HW identity test', phone: '9800000077', category: 'No Supply', lat: Number(dt.lat), lon: Number(dt.lon) }, { username: 'hw-identity-test', roles: ['system_admin'] });
@@ -82,8 +82,8 @@ try {
   const ic = qc.incident_id ? await repo.incident(qc.incident_id) : null; if (ic && !created.includes(ic.id)) created.push(ic.id);
   console.log(`    complaint at Jagjeetpur DT ${dt.cim_mrid} (${Number(dt.lat).toFixed(5)}, ${Number(dt.lon).toFixed(5)}) resolved to feeder=${qc.feeder} substation=${qc.substation} dt=${qc.dt_id}, incident ${qc.incident_id}`);
   check('the complaint is stored and its incident is positioned inside Haridwar (on the map)', !!qc && inHaridwar(ic), `${ic?.id} ${ic?.lat},${ic?.lon}`);
-  check('known limit recorded: the complaint is NOT resolved to a CIM feeder (network.json survey data is used)', !SUBS.slice(1).includes(qc.substation) || !/^UPCL-JGP/.test(qc.feeder || ''),
-    `feeder=${qc.feeder} substation=${qc.substation}`);
+  check('the complaint resolves to that transformer\'s CIM feeder and Jagjeetpur (infra/complaintLocate.js), not a survey feeder',
+    qc.dt_id === dt.cim_mrid && qc.feeder === 'UPCL-JGP-A' && qc.substation === SUBS[1], `feeder=${qc.feeder} substation=${qc.substation}`);
 } finally {
   const ids = created.filter(Boolean);
   if (ids.length) await db.none(`UPDATE incidents SET status = 'closed', tripped_equipment_id = NULL WHERE id = ANY($1)`, [ids]);

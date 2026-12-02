@@ -33,6 +33,7 @@
     "test:haridwar-cim": "node src/selftest-haridwar-cim.js",
     "test:haridwar-real": "node src/selftest-haridwar-real.js",
     "test:haridwar-identity": "node src/selftest-haridwar-identity.js",
+    "test:complaint-cim": "node src/selftest-complaint-cim.js",
     "test:network-source": "node src/selftest-network-source.js",
     "import:cim:latest": "node src/infra/importCimLatest.js",
     "import:cim:haridwar": "node src/infra/importCimHaridwar.js",
