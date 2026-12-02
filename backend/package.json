@@ -53,6 +53,7 @@
     "test:lists": "node src/selftest-lists.js"
   },
   "dependencies": {
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "dotenv": "^17.4.2",
     "express": "^4.19.2",
