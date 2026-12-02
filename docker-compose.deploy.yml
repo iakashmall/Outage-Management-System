@@ -81,6 +81,9 @@ services:
       CUSTOMERS_SERVED: "18500"
       ENABLE_SCADA_SIMULATION: "false"
       SIMULATOR: "off"   # the simulator mixes fake crew GPS, alarms and calls into real data
+      # Built-in DNP3 test RTU for testing the live feed without hardware (with backend/config/dnp3.test.json).
+      # Leave empty in production: OMS_DNP3_TEST_PORT=20000 docker compose ... up -d oms-backend
+      DNP3_TEST_OUTSTATION_PORT: ${OMS_DNP3_TEST_PORT:-}
       MAP_SERVER_URL: http://map-tunnel:8095
       OMS_PUBLIC_URL: https://${OMS_HOST:-localhost}:8443
     ports:
@@ -93,6 +96,8 @@ services:
       # Road graph for crew directions (roads.json + manifest.json), built with npm run roads:build.
       # Optional: without it the crew app draws a straight line to the site. See deploy/ubuntu/DEPLOY.md.
       - ./backend/tiles:/app/backend/tiles:ro
+      # Live SCADA over DNP3: backend/config/dnp3.json (RTU addresses + point list). No file = no live feed.
+      - ./backend/config:/app/backend/config:ro
     env_file:
       - path: ./backend/.env.deploy   # optional extras: MAP_*, BREVO_*, NOTIFY_*, REPORT_*
         required: false

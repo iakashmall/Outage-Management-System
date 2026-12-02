@@ -129,8 +129,12 @@ function buildBinaryInputEventResponse(points) {
 
 // ---------- DNP3 Master (client) ----------
 export class Dnp3Master extends EventEmitter {
-  constructor({ host, port, masterAddr = 1, outstationAddr = 1024, substation, feeder, pointMap = {} }) {
+  // autoPublish=false: only emit 'point' events and let the caller decide what
+  // a point change means (the live link manager in dnp3Link.js does this, so
+  // it can track state per point and store the alarm like /scada/fault does).
+  constructor({ host, port, masterAddr = 1, outstationAddr = 1024, substation, feeder, pointMap = {}, autoPublish = true }) {
     super();
+    this.autoPublish = autoPublish;
     this.host = host; this.port = port;
     this.masterAddr = masterAddr; this.outstationAddr = outstationAddr;
     this.substation = substation; this.feeder = feeder;
@@ -150,7 +154,7 @@ export class Dnp3Master extends EventEmitter {
         resolve();
       });
       this.socket.on('data', (chunk) => this._onData(chunk));
-      this.socket.on('error', (err) => { this.connected = false; reject(err); this.emit('error', err); });
+      this.socket.on('error', (err) => { this.connected = false; reject(err); if (this.listenerCount('error')) this.emit('error', err); });
       this.socket.on('close', () => { this.connected = false; this.emit('close'); });
     });
   }
@@ -173,6 +177,7 @@ export class Dnp3Master extends EventEmitter {
   _handlePoint(point) {
     const mapping = this.pointMap[point.index] || { tag: `${this.substation}.${this.feeder}.BI${point.index}`, description: `Binary input ${point.index}` };
     this.emit('point', { ...point, ...mapping });
+    if (!this.autoPublish) return;
 
     // state=true → per this adapter's convention, the monitored breaker/switch
     // has opened under a fault condition (a real deployment would map this
@@ -223,12 +228,13 @@ export class Dnp3Master extends EventEmitter {
   // a read for the demo/test outstation below, so the request payload is a
   // fixed, minimal "give me your binary input events" fragment.
   requestBinaryInputEvents() {
+    if (!this.socket || !this.connected) return;
     const appRequest = Buffer.from([0xC0, 0x01, 0x02, 0x01, 0x06]); // ctrl, func=READ, obj header (Group2 Var1, qualifier 0x06 = all)
     const frame = buildFrame({ control: CONTROL_MASTER_TO_OUTSTATION, dest: this.outstationAddr, src: this.masterAddr, userData: appRequest });
     this.socket.write(frame);
   }
 
-  close() { if (this.socket) this.socket.end(); }
+  close() { if (this.socket) { this.socket.removeAllListeners('close'); this.socket.destroy(); } this.connected = false; }
 }
 
 // ---------- Test outstation (simulated RTU) ----------

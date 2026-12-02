@@ -42,3 +42,6 @@ deploy/map-tunnel/keys/
 # Server-specific deploy files (secrets; the realm is written by deploy/ubuntu/patch-realm.py)
 backend/.env.deploy
 infra/keycloak-realm.deploy.json
+
+# Live DNP3 config: real RTU addresses, kept on the server only (see backend/config/dnp3.example.json)
+backend/config/dnp3.json
