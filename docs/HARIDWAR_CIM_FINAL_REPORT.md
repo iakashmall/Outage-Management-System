@@ -17,7 +17,7 @@ All CIM folders are git-ignored: `backend/data/cim/dehradun/`, `backend/data/cim
 | 3 | Audit, reason, server-side on/off, local what-if | Done | New append-only table `network.source_designation_history`: old and new busbar, origin and enabled state, a reason (non-empty, enforced by the database), who and when. It records the importer's auto-defaults too. A busbar change without a reason gets 400 `reason_required`. New column `source_designations.enabled`, switched with `PUT /network/source/enabled`, stored for all users, audited in history and `audit_log`. A separate local "What-if: treat as off (not saved)" switch exists per substation. The view toggle is now labelled "Colour by energisation (view only, this browser)". |
 | 4 | Haridwar transformers with no feeder | Done | Before: they were drawn on the map, but unlabelled and not linked to a substation. Now equipment with no feeder in a one-substation Haridwar file is linked to that file's substation by import scope (`raw_attrs.derived.substation.method = 'import-scope'`), never by connectivity. Layer features carry the substation, which appears in the tooltip and the detail card. Result: 2 per file, all 4 linked and drawn. Gauri Shanker's 2 capacitor banks are linked the same way. |
 | 5 | Deploy doc warning | Done | `docs/DEPLOY_HARIDWAR_CIM.md` opens with a bold warning not to re-apply `network_haridwar_cim.sql` after a rollback, and a bold prerequisite to back up first. |
-| 6 | End-to-end identity selftest | Done, with one limit | New `selftest-haridwar-identity.js`, 12 of 12 pass. A SCADA fault naming `UPCL-JGP:11-KV-I-C-1` resolves to that feeder and Jagjeetpur, positioned at 29.904, 78.135 (inside Haridwar, so it is drawn). `UPCL-GAU-A` resolves to Gauri Shanker as a separate incident. A trip naming only `11-KV-I-C-1` becomes a separate incident, attributed to none of the three substations, with no feeder key. **Limit:** complaints carry no feeder name. Intake locates them through `network.json`, the old survey data. A complaint placed at a Jagjeetpur transformer resolved to survey feeder `UPCL-KK-B` / "33/11 kV KANKHAL- 2 S/s". The test records this; it is not fixed. |
+| 6 | End-to-end identity selftest | Done, with one limit | New `selftest-haridwar-identity.js`, 12 of 12 pass. A SCADA fault naming `UPCL-JGP:11-KV-I-C-1` resolves to that feeder and Jagjeetpur, positioned at 29.904, 78.135 (inside Haridwar, so it is drawn). `UPCL-GAU-A` resolves to Gauri Shanker as a separate incident. A trip naming only `11-KV-I-C-1` becomes a separate incident, attributed to none of the three substations, with no feeder key. A complaint placed at a Jagjeetpur transformer first resolved to survey feeder `UPCL-KK-B` at Kankhal-2. **That is now fixed:** see "Follow-up: complaint location" below. The test now asserts the CIM feeder. |
 
 ## Part B: browser check
 
@@ -66,20 +66,63 @@ Real frontend (Vite) and real backend (`index.js`, real `requireAuth`) against s
 - **Linking by import scope:** this applies to all feeder-less equipment in a one-substation Haridwar file, which means the power transformers and the capacitor banks. It never guesses from connectivity, and Dehradun keeps its connectivity rule.
 - **Browser automation:** headless Chrome over the DevTools protocol instead of Playwright, which is not installed.
 - **Map hook:** each drawn map layer now carries its feature (`layer.omsP`), so the check can count drawn features through the existing `box.__omsMap` hook. It is read-only and harmless in production.
-- **Complaints not changed:** complaint intake still locates complaints through `network.json`. Changing that is a separate, risky change to load-tested intake, so it is recorded as a limit.
+- **Complaints:** at first, complaint intake was left on `network.json`. It was changed in the follow-up below.
 - **Not committed:** `PHASE2_REPORT.md` is an earlier phase's file, not this work.
 - **PR target: `master`.** PR #62 merged into `master`, and the remote has no other integration branch (only `master` and personal branches), so `master` is both the preferred and the only target. PR opened, not merged.
 - **Extra commits in the PR:** the branch carries two earlier, unpushed commits from `feature/map-ui-refresh` (`380f3be` icons, `ad5bee5` the Maps layout). This work builds on them, so the PR includes them.
 
 ## Blocked, skipped or risky: check when you're back
 
-1. **Complaints in Haridwar resolve against the old survey data.** For example, a complaint at a Jagjeetpur transformer goes to feeder `UPCL-KK-B` at Kankhal-2. Moving complaint location to the CIM tables is the next step.
+1. **Complaint location.** Fixed in the follow-up below. What remains:
+   - A Haridwar complaint more than 1 km from any loaded CIM transformer still gets the survey match, but marked "survey (unverified)".
+   - A SCADA event that carries only lat/lon (no feeder, no `cim_mrid`) is still located through `network.json`. It was not in scope.
 2. **Every switch is a dead-end stub** in all three files (Jagjeetpur 354, Gauri Shanker 131, Dehradun 283). Opening a switch cuts nothing in the energisation walk yet, and there are no live switch states.
 3. **Source busbars are auto-defaults** awaiting operator confirmation. Within one substation, all busbars energise the same network.
 4. **Survey rows are superseded, not deleted.** They still back Haridwar incidents, OMS-05 traces, aliases and reports.
 5. **Server deploy order:** migration first, after a backup. See `docs/DEPLOY_HARIDWAR_CIM.md`, including the warning about rollback.
 6. **The browser check wasn't run against a real Keycloak or the real map server.** Both are outside scratch.
 7. **Scratch database state:** it holds the history rows from these tests (append-only by design) and the last imported data.
+
+## Follow-up: complaint location (second unattended run, 2 Dec 2026)
+
+**Problem:** a complaint at a Jagjeetpur transformer was matched to survey feeder `UPCL-KK-B` at Kankhal-2.
+
+**How a complaint was located before:**
+- `POST /api/complaints` puts the complaint on the durable intake queue (the storm-safe path, `realtime/intakeWorker.js`).
+- The queue worker calls `ingestComplaint`, whose transaction (`realtime/complaintIntake.js`) called `resolve(lat, lon)` in `infra/geo.js`.
+- That picks the nearest distribution transformer in `network.json`, which is the survey data. It has **no distance limit**. It then takes that transformer's feeder and substation, and `resolveScope` gives the canonical keys.
+- The "complaint simulate" route uses the same path.
+- Trouble calls (TCS) carry no location: a call converted to an incident uses `call.area`.
+- There is no IVR webhook in the code.
+
+**Change (`infra/complaintLocate.js`):**
+- **Haridwar complaints:** a complaint counts as Haridwar when it is inside the `haridwar` division of `infra/map-regions.json` (12 km around 29.9457, 78.1642). It is matched to the nearest **live CIM distribution transformer** of a loaded substation file. That means region `haridwar`, not superseded, with an import scope. A PostGIS nearest-neighbour query on the existing `geog` index finds it, within `COMPLAINT_CIM_MAX_M`, **default 1,000 m**. The code had no limit for this, so this one is new and configurable.
+- **No CIM transformer within the limit:** the survey match is used, but marked `location_source = 'survey (unverified)'`. The complaint's timeline entry says why, for example: "the nearest CIM transformer (1261080659, Jagjeetpur) is 1996 m away, over the 1000 m limit". The note goes inside the complaint's one timeline entry, because each complaint must be written to a timeline exactly once (G6).
+- **Outside the Haridwar division (Dehradun and everywhere else):** exactly the old survey match, with `location_source` NULL.
+- **Storage:** new column `complaints.location_source`, added by the automatic schema migration. It is returned by `GET /complaints/:qid/trace` as `locationSource`.
+
+**Results** (real files, scratch, new `selftest-complaint-cim.js`, 9 of 9 pass):
+
+| Complaint | Before | After |
+|---|---|---|
+| At Jagjeetpur transformer `1261080559` | `UPCL-KK-B` at Kankhal-2 (survey) | `UPCL-JGP-A` at Jagjeetpur (CIM) |
+| About 100 m from that transformer | | Still Jagjeetpur (CIM) |
+| At Gauri Shanker transformer `1261080900` | | `UPCL-GAU-B` at Gauri Shanker (CIM), a separate incident |
+| Inside Haridwar, 2 km from any CIM transformer | | `UPCL-BC-B` at Bairagi Camp (survey), marked "survey (unverified)", reason in the timeline |
+| At a Dehradun transformer | survey match | Identical: same transformer, feeder and substation; no mark, no note |
+
+`selftest-haridwar-identity` now asserts that the Jagjeetpur complaint resolves to `UPCL-JGP-A`, not the survey feeder.
+
+**Tests:**
+- `npm test` with the real-file stages on: PASSED, 27 of 27 stages, 1,103 checks plus 68 node:test, 0 failures. That includes `test:haridwar-real` (the six-order import test, 34 of 34) and `test:complaint-cim` (9 of 9).
+- The first run failed G6 in `test:queue`: the unverified note was a second timeline entry per complaint. I moved it into the complaint's own entry and re-ran.
+- Frontend build: passes.
+
+**Decisions:**
+- "Haridwar" means the `haridwar` division of `map-regions.json`. That is the existing configured area, and it keeps Dehradun completely unchanged.
+- Distance limit: 1,000 m, configurable with `COMPLAINT_CIM_MAX_M`. No limit existed. The only nearby value, the 50 m crew on-site radius, is meant for crews.
+- Only Haridwar CIM rows are searched. Dehradun CIM rows are not used for complaints, because Dehradun behaviour must not change.
+- SCADA events with only a lat/lon were not changed. That was outside this request's scope.
 
 ## Branch, commits, PR
 
