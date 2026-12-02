@@ -49,7 +49,8 @@
     "roads:build": "node scripts/build-road-graph.mjs",
     "photos:export": "node scripts/export-photos.mjs",
     "test-jobs": "node scripts/test-jobs.mjs",
-    "test-jobs:remove": "node scripts/test-jobs.mjs --remove"
+    "test-jobs:remove": "node scripts/test-jobs.mjs --remove",
+    "test:lists": "node src/selftest-lists.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

@@ -207,7 +207,8 @@ if (!RUNS_HTTP_API) {
     res.status(h.status === 'down' ? 503 : 200).json(h);
   });
   app.get('/api/health/ready', async (req, res) => {
-    try { await repo.incidents(); res.json({ status: 'ready' }); }
+    // A cheap read of the incidents table (was: load every incident).
+    try { await db.any('SELECT 1 FROM incidents LIMIT 1'); res.json({ status: 'ready' }); }
     catch (e) { res.status(503).json({ status: 'not ready', error: e.message }); }
   });
   // Public, no-login outage status lookup for customers.

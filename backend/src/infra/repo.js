@@ -282,7 +282,23 @@ async function syncCrewPointer(t, crewId) {
 export const repo = {
   ...feederKpiRepo,
   // ---- incidents
+  // Every incident ever: server-side reports and indices only. Screens use
+  // incidentsLive() / searchIncidents(); the full table grows forever.
   incidents: () => db.any('SELECT * FROM incidents ORDER BY opened_at DESC'),
+  // The live view: every incident that is not finished, plus those opened or
+  // resolved in the last `hours`.
+  incidentsLive: ({ hours = 24 } = {}) => db.any(
+    `SELECT * FROM incidents
+      WHERE status NOT IN ('resolved','closed','cancelled')
+         OR opened_at > now() - make_interval(hours => $1)
+         OR resolved_at > now() - make_interval(hours => $1)
+      ORDER BY opened_at DESC`, [hours]),
+  // Search across all incidents (header search box): id, feeder, zone,
+  // substation, cause; newest first.
+  searchIncidents: (q, limit = 20) => db.any(
+    `SELECT * FROM incidents
+      WHERE id ILIKE $1 OR feeder ILIKE $1 OR zone ILIKE $1 OR substation ILIKE $1 OR cause ILIKE $1
+      ORDER BY opened_at DESC LIMIT $2`, ['%' + String(q).replace(/[\\%_]/g, '\\$&') + '%', limit]),
   // cx: an optional pg-promise task or transaction. Burst-safe intake
   // (infra/intake.js) runs these inside one; everyone else gets the pool.
   incident: (id, cx = db) => cx.oneOrNone('SELECT * FROM incidents WHERE id=$1', [id]),
@@ -576,7 +592,23 @@ export const repo = {
       LIMIT $2
     `, [incidentId, limit]),
   // ---- alarms
+  // Every alarm ever received: server-side use only (reports). Screens use alarmsLive().
   alarms: () => db.any('SELECT * FROM alarms ORDER BY ts DESC'),
+  // What the Alarms screen needs: unacknowledged alarms first, then everything
+  // from the last `hours`, newest first, at most `limit` rows. `before` (ISO)
+  // pages further back. The table keeps every SCADA event, so the unbounded
+  // list grew without limit and every screen downloaded all of it.
+  alarmsLive: ({ hours = 24, limit = 500, before = null } = {}) => db.any(
+    `SELECT * FROM alarms
+      WHERE ($3::timestamptz IS NULL OR ts < $3::timestamptz)
+        AND (ack = 0 OR ts > now() - make_interval(hours => $1))
+      ORDER BY (ack = 0) DESC, ts DESC
+      LIMIT $2`, [hours, limit, before]),
+  unackedAlarms: () => db.any('SELECT * FROM alarms WHERE ack = 0 ORDER BY ts DESC'),
+  alarmCounts: () => db.one(`SELECT count(*) FILTER (WHERE ack = 0)::int AS unacked,
+      count(*) FILTER (WHERE ack = 0 AND priority = 1)::int AS p1,
+      count(*) FILTER (WHERE ack = 0 AND priority = 2)::int AS p2,
+      count(*) FILTER (WHERE ack = 0 AND priority = 3)::int AS p3 FROM alarms`),
   updateAlarm: async (id, patch, cx = db) => {
     await cx.none(`UPDATE alarms SET ${setClause(patch)} WHERE id=$/id/`, { ...patch, id });
     return cx.oneOrNone('SELECT * FROM alarms WHERE id=$1', [id]);

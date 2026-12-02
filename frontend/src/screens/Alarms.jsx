@@ -10,17 +10,35 @@ export default function Alarms({ openIncident } = {}) {
   const { t } = useT();
   const [show, setShow] = useState('active'); // active | all
 
-  const load = () => api.alarms().then(setAlarms);
+  // The server sends at most 500 (unacknowledged first, then the last 24 h); the true
+  // unacknowledged totals come with it, so the counts stay right when the list is capped.
+  const [totals, setTotals] = useState({ unacked: null, byPriority: [null, null, null], truncated: false });
+  const [older, setOlder] = useState([]); // pages loaded with "Load older"
+  const load = () => api.alarmsPage().then(({ rows, unacked, byPriority, truncated }) => {
+    setAlarms(rows); setTotals({ unacked, byPriority, truncated });
+  });
   useEffect(() => { load(); }, []);
   useLiveRefresh(['scada.alarm.raised', 'scada.alarm.acked', 'oms.incident.created'], load);
+  const loadOlder = async () => {
+    const all = [...alarms, ...older];
+    const oldest = all.reduce((m, a) => (!m || (a.ts && a.ts < m) ? a.ts : m), null);
+    if (!oldest) return;
+    try {
+      const { rows: more } = await api.alarmsPage({ before: oldest });
+      const seen = new Set(all.map((a) => a.id));
+      setOlder((o) => [...o, ...more.filter((a) => !seen.has(a.id))]);
+      if (!more.length) toast(tt('al.noOlder'));
+    } catch (e) { toast(e.message, 'err'); }
+  };
 
-  const rows = useMemo(
-    () => alarms.filter((a) => (show === 'active' ? !a.ack : true))
-      .sort((a, b) => (a.priority - b.priority) || (b.ts || '').localeCompare(a.ts || '')),
-    [alarms, show]
-  );
-  const unacked = alarms.filter((a) => !a.ack).length;
-  const counts = [1, 2, 3].map((p) => alarms.filter((a) => a.priority === p && !a.ack).length);
+  const rows = useMemo(() => {
+    const ids = new Set(alarms.map((a) => a.id));
+    return [...alarms, ...older.filter((a) => !ids.has(a.id))]
+      .filter((a) => (show === 'active' ? !a.ack : true))
+      .sort((a, b) => (a.priority - b.priority) || (b.ts || '').localeCompare(a.ts || ''));
+  }, [alarms, older, show]);
+  const unacked = totals.unacked ?? alarms.filter((a) => !a.ack).length;
+  const counts = [1, 2, 3].map((p, i) => totals.byPriority[i] ?? alarms.filter((a) => a.priority === p && !a.ack).length);
 
   const ack = async (id) => { try { await api.ackAlarm(id); toast(tt('al.ackedToast')); load(); } catch (e) { toast(e.message, 'err'); } };
   const ackAll = async () => { try { await api.ackAll(); toast(tt('al.allAckedToast')); load(); } catch (e) { toast(e.message, 'err'); } };
@@ -54,7 +72,14 @@ export default function Alarms({ openIncident } = {}) {
       </div>
 
       <div className="card">
-        <div className="card-h"><h3>{t('al.list')}</h3><span className="eyebrow">{t('al.shown', { n: rows.length })}</span></div>
+        <div className="card-h">
+          <h3>{t('al.list')}</h3>
+          <span className="eyebrow">
+            {t('al.shown', { n: rows.length })}
+            {totals.truncated && <> · {t('al.capped')}</>}
+          </span>
+          <button className="btn btn-ghost" onClick={loadOlder}>{t('al.loadOlder')}</button>
+        </div>
         <div className="card-b" style={{ padding: 0 }}>
           <table className="tbl">
             <thead><tr><th>{t('al.colPrio')}</th><th>{t('al.colTag')}</th><th>{t('al.colCondition')}</th><th>{t('al.colLimit')}</th><th>{t('al.colMessage')}</th><th>{t('al.colIncident')}</th><th>{t('al.colRaised')}</th><th></th></tr></thead>
