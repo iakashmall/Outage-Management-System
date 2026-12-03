@@ -14,6 +14,7 @@
 // only (see bp-stack.mjs): BASE_URL, default http://127.0.0.1:4100. The token needs
 // a role allowed on POST /api/scada/fault (scada_operator or system_admin).
 import http from 'node:http';
+import https from 'node:https';
 import { io } from 'socket.io-client';
 
 const [mode, token, nScreens = '50', rate = '100', secs = '60'] = process.argv.slice(2);
@@ -22,13 +23,16 @@ if (!['old', 'new'].includes(mode) || !token) {
   process.exit(2);
 }
 const BASE = process.env.BASE_URL || 'http://127.0.0.1:4100';
-const agent = new http.Agent({ keepAlive: true, maxSockets: 256 });
+// https (through Caddy) or http (straight to a test backend). A self-signed or internal-CA certificate:
+// NODE_EXTRA_CA_CERTS=<ca.pem>, never NODE_TLS_REJECT_UNAUTHORIZED=0 against a real host.
+const H = BASE.startsWith('https:') ? https : http;
+const agent = new H.Agent({ keepAlive: true, maxSockets: 256 });
 const RUN = Date.now().toString(36).toUpperCase();
 
 function get(p) {
   const t0 = performance.now();
   return new Promise((resolve) => {
-    const req = http.request(BASE + p, { agent, headers: { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip' } }, (res) => {
+    const req = H.request(BASE + p, { agent, headers: { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'gzip' } }, (res) => {
       let n = 0; res.on('data', (c) => { n += c.length; }); res.on('end', () => resolve({ status: res.statusCode, ms: performance.now() - t0, bytes: n }));
     });
     req.on('error', () => resolve({ status: 0, ms: performance.now() - t0, bytes: 0 }));
@@ -39,7 +43,7 @@ function post(p, body) {
   const t0 = performance.now();
   const data = JSON.stringify(body);
   return new Promise((resolve) => {
-    const req = http.request(BASE + p, { method: 'POST', agent, headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
+    const req = H.request(BASE + p, { method: 'POST', agent, headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } }, (res) => {
       res.resume(); res.on('end', () => resolve({ status: res.statusCode, ms: performance.now() - t0 }));
     });
     req.on('error', () => resolve({ status: 0, ms: performance.now() - t0 }));
