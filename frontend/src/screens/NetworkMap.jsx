@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import '@maplibre/maplibre-gl-leaflet'; // adds L.maplibreGL (vector basemap inside the existing Leaflet map)
 import { api, socket } from '../lib/api.js';
+import { useLiveIncidents } from '../lib/liveIncidents.js';
 import { authHeader } from '../lib/auth.js';
 
 import { TRAIL_WINDOWS, DEFAULT_WINDOW, MAX_POINTS, windowMs, normalizeTrack, dropGpsNoise, splitTrail, summarize, thinDots, fmtClock, fmtDur, fmtAgo } from '../lib/trail.js';
@@ -182,7 +183,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const [zoom, setZoom] = useState(null);           // map zoom, for transformer clustering
   const clusterRef = useRef(null);
   const [version, setVersion] = useState(0);         // bumped when a layer finished loading
-  const [inc, setInc] = useState([]);
+  const inc = useLiveIncidents(); // shared live list, updated in place from socket events
   const [crews, setCrews] = useState([]);
   const [sel, setSel] = useState(null);
   const [ready, setReady] = useState(false);
@@ -231,9 +232,8 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     api.networkEnergised(regionId, chosenMrid).then((r) => { if (!dead) setEnergy({ source: r.source, counts: r.counts, off: new Set([...r.deEnergised, ...r.notConnected]) }); }).catch(() => { if (!dead) setEnergy(null); });
     return () => { dead = true; };
   }, [srcActive, chosenMrid, regionId]);
-  const loadLive = () => { api.incidents().then(setInc); api.crews().then(setCrews); };
+  const loadLive = () => { api.crews().then(setCrews); };
   useEffect(() => { loadLive(); }, []);
-  useLiveRefresh(['oms.incident.updated', 'oms.incident.created'], () => api.incidents().then(setInc));
   const loadScans = () => api.recentAssetScans(7).then(setScans).catch(() => {});
   useEffect(() => { loadScans(); }, []);
   useLiveRefresh(['crew.job.updated'], loadScans); // a new scan publishes its job

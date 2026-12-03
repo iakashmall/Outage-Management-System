@@ -1,18 +1,18 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
+import { useLiveIncidents } from '../lib/liveIncidents.js';
 import { CrewDot, Icon, SevBadge, StatusBadge, timeAgo, useLiveRefresh, RowButton } from '../lib/ui.jsx';
 import ReliabilityRings from '../components/ReliabilityRings.jsx';
 import { useT, tOr } from '../lib/i18n.js';
 
 export default function Dashboard({ go }) {
   const { t } = useT();
-  const [inc, setInc] = useState([]);
+  const inc = useLiveIncidents(); // shared live list, updated in place from socket events
   const [crews, setCrews] = useState([]);
   const [ind, setInd] = useState(null);
   const [feed, setFeed] = useState([]);
 
   const load = () => {
-    api.incidents().then(setInc);
     api.crews().then(setCrews);
     api.indicators().then(setInd);
   };

@@ -876,14 +876,29 @@ api.post('/complaints/simulate', requireSimulators, async (req, res) => {
 // short TTL cache takes the repeat load off Postgres without risking a
 // stale value for more than a few seconds. Cache is invalidated explicitly
 // wherever an incident is created/updated (see invalidateIndicators below).
-api.get('/indicators', async (req, res) => {
+// The indices read the WHOLE incident history. The Redis copy is deleted on
+// every new or changed incident, so in a storm every dashboard's refresh
+// recomputed them -- many at once -- on the same CPU that accepts SCADA trips
+// (storm test, 3 Dec 2026: 50 screens, 100 trips/s). Now one computation at a
+// time is shared by every request, and it runs at most every
+// INDICATORS_MIN_MS (default 5 s) however often the cache is deleted.
+const indicatorsMinMs = () => Math.max(0, Number(process.env.INDICATORS_MIN_MS ?? 5000));
+let indicatorsMemo = { at: 0, value: null, pending: null };
+async function currentIndicators() {
+  if (indicatorsMemo.value && Date.now() - indicatorsMemo.at < indicatorsMinMs()) return indicatorsMemo.value;
   const cached = await cacheGet('indicators');
-  if (cached) return res.json(cached);
-  // `planned` (OMS-01) is additive: planned outages, reported separately.
-  const fresh = { ...computeIndices(await repo.incidents()), planned: computePlannedIndices(await repo.plannedOutagesForIndices()) };
-  await cacheSet('indicators', fresh, 15);
-  res.json(fresh);
-});
+  if (cached) return cached;
+  if (indicatorsMemo.pending) return indicatorsMemo.pending;
+  indicatorsMemo.pending = (async () => {
+    // `planned` (OMS-01) is additive: planned outages, reported separately.
+    const fresh = { ...computeIndices(await repo.incidents()), planned: computePlannedIndices(await repo.plannedOutagesForIndices()) };
+    await cacheSet('indicators', fresh, 15);
+    indicatorsMemo = { at: Date.now(), value: fresh, pending: null };
+    return fresh;
+  })();
+  try { return await indicatorsMemo.pending; } finally { indicatorsMemo.pending = null; }
+}
+api.get('/indicators', async (req, res) => res.json(await currentIndicators()));
 api.get('/analytics/monthly', async (req, res) => {
   // Real, stored monthly snapshots -- see POST /analytics/snapshot below for
   // how these get captured. Falls back to the live current-month figure only

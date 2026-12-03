@@ -270,7 +270,8 @@ export default function Analytics() {
     api.outageFrequency().then(setOutageFreq);
   };
   useEffect(() => { load(); }, []);
-  useLiveRefresh(['oms.indices.updated', 'oms.incident.updated', 'oms.incident.created'], load);
+  // Reloads the full incident history (heavy): at most every 30 s, however many events arrive.
+  useLiveRefresh(['oms.indices.updated', 'oms.incident.updated', 'oms.incident.created'], load, { throttleMs: 30000 });
 
   const feeders = useMemo(() => {
     const map = {};

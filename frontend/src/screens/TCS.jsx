@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
+import { useLiveIncidents } from '../lib/liveIncidents.js';
 import { Icon, SevBadge, StatusBadge, timeAgo, useLiveRefresh, toast, useDialog } from '../lib/ui.jsx';
 import { useT, t as tt, tOr } from '../lib/i18n.js';
 
@@ -34,7 +35,7 @@ function groupByArea(rows, areaOf) {
 export default function TCS() {
   const { t: tr } = useT();
   const [calls, setCalls] = useState([]);
-  const [incidents, setIncidents] = useState([]);
+  const incidents = useLiveIncidents(); // shared live list, updated in place from socket events
   const [tab, setTab] = useState('Unassigned');
   const [busy, setBusy] = useState(null);
   const [logging, setLogging] = useState(false);
@@ -42,10 +43,9 @@ export default function TCS() {
 
   const load = () => {
     api.calls().then(setCalls).catch((e) => toast(e.message, 'err'));
-    api.incidents().then(setIncidents).catch(() => {});
   };
   useEffect(() => { load(); }, []);
-  useLiveRefresh(['tcs.call.received', 'tcs.call.updated', 'oms.incident.created', 'oms.incident.updated'], load);
+  useLiveRefresh(['tcs.call.received', 'tcs.call.updated'], load);
 
   const outages = useMemo(() => incidents.filter((i) => i.source === 'SCADA'), [incidents]);
   const count = (t) => (t.key === 'Outages' ? outages.length : calls.filter(t.match).length);
