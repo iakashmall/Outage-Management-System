@@ -40,6 +40,8 @@ if (!(await db.one("SELECT to_regclass('network.conducting_equipment') IS NOT NU
 
 // ---- the synthetic graph (re-runs start clean) ----
 await db.none(`DELETE FROM network.terminals WHERE cim_mrid LIKE 'SELFTEST-T:%'`);
+// terminals of any other SELFTEST- equipment (selftest-haridwar-import leaves 'SELFTEST-DDN-1#T1/T2' behind), or the delete below fails
+await db.none(`DELETE FROM network.terminals WHERE equipment_id IN (SELECT id FROM network.conducting_equipment WHERE cim_mrid LIKE 'SELFTEST-%')`);
 await db.none(`DELETE FROM network.connectivity_nodes WHERE cim_mrid LIKE 'CN:SS:SELFTEST-%' OR cim_mrid LIKE 'CN:SELFTEST-%'`);
 await db.none(`DELETE FROM network.conducting_equipment WHERE cim_mrid LIKE 'SELFTEST-%'`);
 const INF = (kva) => ({ source: 'network.json#selftest', original: kva === undefined ? {} : { kva } });

@@ -415,7 +415,7 @@ export const repo = {
   complaint: (qid, cx = db) => cx.oneOrNone(
     `SELECT qid, external_id, customer,
        safe_decrypt_text(phone, $/key/) AS phone,
-       address, category, lat, lon, dt_id, feeder, substation, incident_id, action, ts
+       address, category, lat, lon, dt_id, feeder, substation, incident_id, action, ts, location_source
      FROM complaints WHERE qid=$/qid/`,
     { qid, key: process.env.ENCRYPTION_KEY }
   ),
@@ -449,9 +449,9 @@ export const repo = {
   },
   addComplaint: async (c, cx = db) => {
     await cx.none(`INSERT INTO complaints
-      (qid,external_id,customer,phone,address,category,lat,lon,dt_id,feeder,substation,incident_id,action,ts,intake_item_id)
-      VALUES ($/qid/,$/external_id/,$/customer/,pgp_sym_encrypt($/phone/,$/key/),$/address/,$/category/,$/lat/,$/lon/,$/dt_id/,$/feeder/,$/substation/,$/incident_id/,$/action/,$/ts/,$/intake_item_id/)`,
-      { intake_item_id: null, ...c, key: process.env.ENCRYPTION_KEY });
+      (qid,external_id,customer,phone,address,category,lat,lon,dt_id,feeder,substation,incident_id,action,ts,intake_item_id,location_source)
+      VALUES ($/qid/,$/external_id/,$/customer/,pgp_sym_encrypt($/phone/,$/key/),$/address/,$/category/,$/lat/,$/lon/,$/dt_id/,$/feeder/,$/substation/,$/incident_id/,$/action/,$/ts/,$/intake_item_id/,$/location_source/)`,
+      { intake_item_id: null, location_source: null, ...c, key: process.env.ENCRYPTION_KEY });
     return repo.complaint(c.qid, cx);
   },
   // Active incidents at a substation within the correlation window (most recent first).
