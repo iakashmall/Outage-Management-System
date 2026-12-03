@@ -70,6 +70,7 @@ if (!(await db.one("SELECT to_regclass('network.conducting_equipment') IS NOT NU
   await db.none(readFileSync(new URL('../../db/migrations/network_topology_schema.sql', import.meta.url), 'utf8'));
 }
 await db.none(readFileSync(new URL('../../db/migrations/network_cim_import.sql', import.meta.url), 'utf8'));
+await db.none(readFileSync(new URL('../../db/migrations/network_haridwar_cim.sql', import.meta.url), 'utf8'));
 await migrate();
 for (const tb of ['terminals', 'usage_points', 'conducting_equipment', 'connectivity_nodes', 'feeders', 'substations']) {
   await db.none(`UPDATE network.${tb} SET region = 'haridwar' WHERE region = 'dehradun' AND cim_mrid LIKE 'SELFTEST%'`);

@@ -13,7 +13,7 @@
 import { db } from '../infra/db.js';
 import { repo } from '../infra/repo.js';
 import { bus, TOPICS } from '../domain/bus.js';
-import { resolve as resolveAsset } from '../infra/geo.js';
+import { locateComplaint, SURVEY_UNVERIFIED } from '../infra/complaintLocate.js';
 import { cacheDel } from '../infra/redis.js';
 import { plannedComplaintDecision } from '../domain/plannedComplaints.js';
 import { lockScope, lockExternalId, runIntake, runEffectsSafely, intakeTestHooks, IntakeRejected } from '../infra/intake.js';
@@ -102,11 +102,17 @@ async function complaintTx(t, body, who, qid, ts, itemId = null) {
   const category = body.category || 'No Supply';
   const lat = typeof body.lat === 'number' ? body.lat : null;
   const lon = typeof body.lon === 'number' ? body.lon : null;
-  const loc = resolveAsset(lat, lon);                       // nearest DT, feeder, substation (in-memory, sync)
+  // nearest DT, feeder, substation: in Haridwar the live CIM rows first, else the survey match marked unverified
+  // (infra/complaintLocate.js); elsewhere the survey match exactly as before
+  const loc = await locateComplaint(lat, lon, t);
   const scope = await resolveScope(loc, t);                 // canonical keys, the same rule SCADA uses (G9)
   await lockScope(t, scope);
   const effects = [];
   const ext = externalId ? ' (ext ' + externalId + ')' : '';
+  // never attributed silently: a survey fallback says so, and why, in the complaint's own timeline entry
+  const locNote = loc.source === SURVEY_UNVERIFIED
+    ? `. Location: survey match (unverified): ${loc.unverifiedReason}; survey transformer ${loc.dt_id || 'none'}, feeder ${loc.feeder || 'unknown'}`
+    : '';
 
   // OMS-01: a supply complaint inside an active planned outage's window (same
   // feeder, or same substation when a feeder is unknown) belongs to that
@@ -126,14 +132,14 @@ async function complaintTx(t, body, who, qid, ts, itemId = null) {
     // consumers know are unchanged; the plannedOutage field marks it.
     incidentId = planned.incident_id; action = 'merged';
     await repo.addIncidentEvent(incidentId, who, 'complaint',
-      `Customer complaint during planned outage: ${qid}${ext} - ${category}, ${body.customer || 'customer'}`, undefined, t);
+      `Customer complaint during planned outage: ${qid}${ext} - ${category}, ${body.customer || 'customer'}${locNote}`, undefined, t);
     plannedOutage = noticeFor(incidentId, planned.id, planned.window_end);
     effects.push(() => bus.publish(TOPICS.PLANNED_OUTAGE_UPDATED, { id: planned.id, incidentId, status: planned.status, complaint: qid }));
   } else if (match) {                                       // MERGE
     incidentId = match.id; action = 'merged';
     // Atomic in SQL: concurrent merges can never lose an increment.
     await t.none('UPDATE incidents SET customers = COALESCE(customers, 0) + 1 WHERE id = $1', [match.id]);
-    await repo.addIncidentEvent(match.id, who, 'complaint', `Merged complaint ${qid}${ext} - ${category}, ${body.customer || 'customer'}`, undefined, t);
+    await repo.addIncidentEvent(match.id, who, 'complaint', `Merged complaint ${qid}${ext} - ${category}, ${body.customer || 'customer'}${locNote}`, undefined, t);
     const after = await repo.incident(match.id, t);
     effects.push(() => bus.publish(TOPICS.INCIDENT_UPDATED, after));
   } else {                                                  // NEW
@@ -146,7 +152,7 @@ async function complaintTx(t, body, who, qid, ts, itemId = null) {
       source: 'Customer', substation: loc.substation,
     }, t);
     if (intakeTestHooks.afterIncidentInsert) await intakeTestHooks.afterIncidentInsert(t, { source: 'complaint', id: incidentId });
-    await repo.addIncidentEvent(incidentId, who, 'created', `Opened from complaint ${qid} - ${category} near ${loc.substation || 'unknown'}`, undefined, t);
+    await repo.addIncidentEvent(incidentId, who, 'created', `Opened from complaint ${qid} - ${category} near ${loc.substation || 'unknown'}${locNote}`, undefined, t);
     effects.push(() => bus.publish(TOPICS.INCIDENT_CREATED, inc));
   }
   if (plannedDecision.action === 'note') {
@@ -158,7 +164,7 @@ async function complaintTx(t, body, who, qid, ts, itemId = null) {
   const complaint = await repo.addComplaint({
     qid, external_id: externalId, customer: body.customer || null, phone: body.phone || null,
     address: body.address || null, category, lat, lon, dt_id: loc.dt_id, feeder: loc.feeder,
-    substation: loc.substation, incident_id: incidentId, action, ts, intake_item_id: itemId,
+    substation: loc.substation, incident_id: incidentId, action, ts, intake_item_id: itemId, location_source: loc.source,
   }, t);
   effects.push(() => cacheDel('indicators'));
   return { result: { complaint, action, incidentId, resolved: loc, plannedOutage, duplicate: false }, effects };

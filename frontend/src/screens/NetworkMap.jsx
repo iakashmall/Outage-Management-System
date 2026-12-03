@@ -4,7 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import '@maplibre/maplibre-gl-leaflet'; // adds L.maplibreGL (vector basemap inside the existing Leaflet map)
 import { api, socket } from '../lib/api.js';
-import { authHeader } from '../lib/auth.js';
+import { authHeader, currentUser } from '../lib/auth.js';
 
 import { TRAIL_WINDOWS, DEFAULT_WINDOW, MAX_POINTS, windowMs, normalizeTrack, dropGpsNoise, splitTrail, summarize, thinDots, fmtClock, fmtDur, fmtAgo } from '../lib/trail.js';
 import { Icon, SevBadge, StatusBadge, useLiveRefresh } from '../lib/ui.jsx';
@@ -35,7 +35,7 @@ const REGION_DEFAULT = 'dehradun';
 const PANEL = [
   ['net.ss', 'Substations & transformers', ['substations', 'power_transformers', 'distribution_transformers']],
   ['net.sw', 'Switches', ['fuses', 'load_break_switches', 'breakers', 'sectionalizers', 'other_switches']],
-  ['net.prot', 'Protection & measurement', ['surge_arresters', 'current_transformers', 'potential_transformers']],
+  ['net.prot', 'Protection & measurement', ['surge_arresters', 'current_transformers', 'potential_transformers', 'capacitor_banks']],
   ['net.bus', 'Busbars', ['busbars']],
   ['net.lines', 'Lines', ['overhead_lines', 'underground_lines', 'other_lines', 'lines_33kv', 'lines_11kv']],
   ['net.cust', 'Usage points & nodes', ['usage_points', 'nodes']],
@@ -43,17 +43,17 @@ const PANEL = [
 const NET_LABEL = {
   substations: 'Substations', power_transformers: 'Power transformers', distribution_transformers: 'Distribution transformers',
   fuses: 'Fuses', load_break_switches: 'Load break switches', breakers: 'Breakers', sectionalizers: 'Sectionalizers', other_switches: 'Switches (type unknown)',
-  surge_arresters: 'Surge arresters', current_transformers: 'Current transformers', potential_transformers: 'Potential transformers',
+  surge_arresters: 'Surge arresters', current_transformers: 'Current transformers', potential_transformers: 'Potential transformers', capacitor_banks: 'Capacitor banks',
   busbars: 'Busbars', overhead_lines: 'Overhead lines', underground_lines: 'Underground lines', other_lines: 'Lines (type unknown)',
   lines_33kv: '33 kV lines', lines_11kv: '11 kV lines', usage_points: 'Usage points', nodes: 'Connectivity nodes',
 };
 // shown only when the region has some (Haridwar's switches and lines carry no type)
-const ONLY_IF_ANY = new Set(['other_switches', 'other_lines']);
+const ONLY_IF_ANY = new Set(['other_switches', 'other_lines', 'capacitor_banks']);
 const NET_STYLE = {
   substations: { color: '#12294a', ss: true }, power_transformers: { color: '#2563eb', r: 7 }, distribution_transformers: { color: '#3b82f6', r: 3.5 },
   fuses: { color: '#ea8a12', r: 3 }, load_break_switches: { color: '#8b5cf6', r: 4 }, breakers: { color: '#7c3aed', r: 5.5 }, sectionalizers: { color: '#db2777', r: 4.5 },
   other_switches: { color: '#8b5cf6', r: 3 }, surge_arresters: { color: '#b45309', r: 3.5 }, current_transformers: { color: '#0d9488', r: 4 },
-  potential_transformers: { color: '#0891b2', r: 4 }, busbars: { color: '#111827', w: 5 }, overhead_lines: { color: '#3f5a86', w: 2 },
+  potential_transformers: { color: '#0891b2', r: 4 }, capacitor_banks: { color: '#c026d3', r: 4.5 }, busbars: { color: '#111827', w: 5 }, overhead_lines: { color: '#3f5a86', w: 2 },
   underground_lines: { color: '#8b5cf6', w: 2.5, dash: '6 4' }, other_lines: { color: '#64748b', w: 2 }, lines_33kv: { color: '#c2410c', w: 3 },
   lines_11kv: { color: '#0e7490', w: 2.5 }, usage_points: { color: '#16a34a', r: 3.5 }, nodes: { color: '#94a3b8', r: 2 },
 };
@@ -70,7 +70,28 @@ const lineShown = (p, on, off) => {
   const kvOn = p.kv == null ? (on.lines_33kv || on.lines_11kv) : p.kv >= 33 ? on.lines_33kv : on.lines_11kv;
   return !!typeOn && !!kvOn && !off.has(p.feeder || '—');
 };
-const GREY = '#9ca3af'; // not energised / not connected, while a source is on
+const GREY = '#9ca3af';
+// Side-panel accordion sections (map tab layout modelled on Google Maps: docked panel, chips over the map).
+const SECTIONS = [
+  ['source', 'Source & energisation'],
+  ['lines', 'Lines'],
+  ['equipment', 'Equipment', ['substations', 'power_transformers', 'distribution_transformers', 'busbars', 'usage_points', 'nodes']],
+  ['switches', 'Switches', ['fuses', 'load_break_switches', 'breakers', 'sectionalizers', 'other_switches']],
+  ['protection', 'Protection', ['surge_arresters', 'current_transformers', 'potential_transformers', 'capacitor_banks']],
+  ['ops', 'Operations'],
+  ['dq', 'Data quality'],
+];
+const SECTIONS_DEFAULT = { source: false, lines: true, equipment: true, switches: false, protection: false, ops: false, dq: false };
+// Quick-filter chips over the map; each drives the same state as the panel.
+const NET_PILLS = [
+  ['lines', 'Lines', ['overhead_lines', 'underground_lines', 'other_lines', 'lines_33kv', 'lines_11kv']],
+  ['substations', 'Substations', ['substations']],
+  ['transformers', 'Transformers', ['power_transformers', 'distribution_transformers']],
+  ['switches', 'Switches', ['fuses', 'load_break_switches', 'breakers', 'sectionalizers', 'other_switches']],
+];
+const ENERGY_PILLS = [['energised', 'Energised'], ['deEnergised', 'De-energised'], ['notConnected', 'Not connected']];
+const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k) || 'null'); return v ?? d; } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage blocked */ } }; // not energised / not connected, while a source is on
 const DEFAULT_OPS = { incidents: true, crews: true, trails: false, scans: true };
 const OPS = [['incidents', 'Incidents'], ['crews', 'Crews'], ['trails', 'Crew trails'], ['scans', 'Asset scans (crew QR, 7 days)']];
 const storeKey = (r) => `oms.map.toggles.v1.${r}`;
@@ -121,7 +142,7 @@ function buildGroup(group, fc, { idx, onPick }) {
     if (!g) continue;
     const isLine = g.type !== 'Point';
     let layer, base = null, latlng;
-    const tip = p.cls === 'Substation' ? (clean(p.name) || p.mrid) : `${p.cls} · ${realName(p.name) || p.mrid}`;
+    const tip = p.cls === 'Substation' ? (clean(p.name) || p.mrid) : `${p.cls} · ${realName(p.name) || p.mrid}${!p.feeder && p.substationName ? ` · ${clean(p.substationName)}` : ''}`;
     if (!isLine) {
       const [lo, la] = g.coordinates; latlng = [la, lo];
       if (st.ss) {
@@ -138,6 +159,7 @@ function buildGroup(group, fc, { idx, onPick }) {
         : { color: st.color, weight: st.w || 2.5, opacity: 0.9, dashArray: st.dash || null };
       layer = L.polyline(ll, base).bindTooltip(tip, { sticky: true });
     }
+    layer.omsP = p; // the feature behind the layer (browser checks count drawn features through box.__omsMap)
     layer.on('click', () => onPick(p, latlng, isLine));
     if (group === 'lines') items.push({ layer, p }); else layer.addTo(lg);
     (idx[p.mrid] ||= []).push({ layer, isLine, base, orig: base, latlng, p });
@@ -171,13 +193,22 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const [feedersOff, setFeedersOff] = useState(() => new Set(loadToggles(REGION_DEFAULT).feedersOff));
   const [layers, setLayers] = useState(() => loadToggles(REGION_DEFAULT).ops); // operations overlays
   const [srcOn, setSrcOn] = useState(() => loadToggles(REGION_DEFAULT).source.on);       // "Use nearest busbar as source"
-  const [srcMrid, setSrcMrid] = useState(() => loadToggles(REGION_DEFAULT).source.mrid);   // picked busbar (null = the nearest)
+  const [srcErr, setSrcErr] = useState(null);           // a failed confirm / pick (e.g. 403 for a viewer)
+  const [srcReason, setSrcReason] = useState({});       // substation mRID -> reason typed for a busbar change
+  const [whatIfOff, setWhatIfOff] = useState(() => new Set()); // substations switched off in THIS browser only (what-if, never saved)
+  const [srcBusy, setSrcBusy] = useState(null);         // substation mRID being saved
   const [sourceInfo, setSourceInfo] = useState(null);  // GET /network/source
   const [energy, setEnergy] = useState(null);          // GET /network/energised, as sets
   const [dq, setDq] = useState(null);                  // GET /network/data-quality
   const [dqOpen, setDqOpen] = useState(false);
   const [areas, setAreas] = useState([]);              // offline-map areas (api.mapRegions), for "Jump to area"
-  const srcMarker = useRef(null);
+  const srcMarker = useRef([]);
+  const [panelCollapsed, setPanelCollapsed] = useState(() => !!lsGet('oms.map.panelCollapsed', false));
+  const [secOpen, setSecOpen] = useState(() => ({ ...SECTIONS_DEFAULT, ...lsGet('oms.map.sections', {}) }));
+  const [legendOpen, setLegendOpen] = useState(false);
+  const [energyShow, setEnergyShow] = useState({ energised: true, deEnergised: true, notConnected: true });
+  const [floatOpen, setFloatOpen] = useState(false); // the small card over the map for a device clicked there
+  const shellRef = useRef(null), listRef = useRef(null);
   const [layerState, setLayerState] = useState({}); // `${region}|${group}` -> 'loading' | 'error'
   const [zoom, setZoom] = useState(null);           // map zoom, for transformer clustering
   const clusterRef = useRef(null);
@@ -216,21 +247,48 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   useEffect(() => { api.networkRegions().then((r) => setRegionList(r.regions || [])).catch(() => { setRegionList([]); setRegionsFailed(true); }); }, []);
   useEffect(() => { setFeederList([]); api.networkLayerCounts(regionId).then((r) => setFeederList(r.feeders || [])).catch(() => {}); }, [regionId]);
   // each region remembers its own toggles in this browser
-  useEffect(() => { saveToggles(regionRef.current, { net: netOn, ops: layers, feedersOff: [...feedersOff], source: { on: srcOn, mrid: srcMrid } }); }, [netOn, layers, feedersOff, srcOn, srcMrid]);
+  useEffect(() => { saveToggles(regionRef.current, { net: netOn, ops: layers, feedersOff: [...feedersOff], source: { on: srcOn, mrid: null } }); }, [netOn, layers, feedersOff, srcOn]);
   useEffect(() => { setSourceInfo(null); setEnergy(null); setDq(null); api.networkSource(regionId).then(setSourceInfo).catch(() => setSourceInfo({ supported: false, reason: 'could not load the source', candidates: [] })); }, [regionId]);
   useEffect(() => { if (dqOpen && !dq) api.networkDataQuality(regionId).then(setDq).catch(() => {}); }, [dqOpen, dq, regionId]);
   useEffect(() => { api.mapRegions().then((r) => setAreas(r.regions || [])).catch(() => {}); }, []);
-  // the busbar in use: the picked one if it is still a candidate, else the nearest
-  const candidates = sourceInfo?.candidates || [];
-  const chosen = sourceInfo?.supported ? (candidates.find((c) => c.mrid === srcMrid) || sourceInfo.default) : null;
-  const chosenMrid = chosen?.mrid;
-  const srcActive = srcOn && !!chosen;
+  // The source of each loaded substation: its persisted designation (GET /network/source -> designation; the importer
+  // writes the nearest busbar as 'auto-default', flagged until an operator confirms it or picks another), else the nearest
+  // busbar when the database has no designation table. Energisation runs from all of them at once.
+  // Each source is used only while it is in service for everyone (enabled, stored on the server) and not switched off
+  // in this browser's what-if.
+  const srcRows = (sourceInfo?.supported ? sourceInfo.substations || [] : []).map((sub) => {
+    const d = sub.designation || null;
+    const mrid = d ? d.busbar : sub.default?.mrid ?? null;
+    const bar = mrid ? (sub.candidates || []).find((c) => c.mrid === mrid) || null : null;
+    const enabled = d ? d.enabled !== false : true;
+    return { sub, d, mrid, bar, enabled, inUse: !!mrid && enabled && !whatIfOff.has(sub.mrid) };
+  });
+  const sourceMrids = [...new Set(srcRows.filter((r) => r.inUse).map((r) => r.mrid))].sort();
+  const myRoles = currentUser().roles || [];
+  const canDesignate = ['system_admin', 'dms_operator'].some((r) => myRoles.includes(r));
+  const canToggle = ['oms_operator', 'dms_operator', 'system_admin'].some((r) => myRoles.includes(r));
+  const srcKey = sourceMrids.join(',');
+  const srcActive = srcOn && sourceMrids.length > 0;
   useEffect(() => {
     if (!srcActive) { setEnergy(null); return undefined; }
     let dead = false;
-    api.networkEnergised(regionId, chosenMrid).then((r) => { if (!dead) setEnergy({ source: r.source, counts: r.counts, off: new Set([...r.deEnergised, ...r.notConnected]) }); }).catch(() => { if (!dead) setEnergy(null); });
+    api.networkEnergised(regionId, srcKey).then((r) => { if (!dead) setEnergy({ source: r.source, counts: r.counts, off: new Set([...r.deEnergised, ...r.notConnected]), de: new Set(r.deEnergised), nc: new Set(r.notConnected) }); }).catch(() => { if (!dead) setEnergy(null); });
     return () => { dead = true; };
-  }, [srcActive, chosenMrid, regionId]);
+  }, [srcActive, srcKey, regionId]);
+  // Confirm a substation's busbar, or designate another (a reason is required for a change); stored for everyone, with history.
+  const srcCall = async (substation, fn) => {
+    setSrcErr(null); setSrcBusy(substation);
+    try { await fn(); setSourceInfo(await api.networkSource(regionId)); return true; }
+    catch (e) { setSrcErr(e.status === 403 ? tOr('map.srcNoRight', 'Your role may not change this source.') : e.data?.message || e.message); return false; }
+    finally { setSrcBusy(null); }
+  };
+  const designate = (substation, busbar, change = false) => {
+    const reason = (srcReason[substation] || '').trim();
+    if (change && !reason) { setSrcErr(tOr('map.srcReasonNeeded', 'Enter a reason before changing the source busbar.')); return Promise.resolve(false); }
+    return srcCall(substation, () => api.networkDesignateSource({ region: regionId, substation, busbar, reason }))
+      .then((ok) => { if (ok && change) setSrcReason((v) => ({ ...v, [substation]: '' })); return ok; });
+  };
+  const setInService = (substation, enabled) => srcCall(substation, () => api.networkSourceEnabled({ region: regionId, substation, enabled, reason: (srcReason[substation] || '').trim() }));
   const loadLive = () => { api.incidents().then(setInc); api.crews().then(setCrews); };
   useEffect(() => { loadLive(); }, []);
   useLiveRefresh(['oms.incident.updated', 'oms.incident.created'], () => api.incidents().then(setInc));
@@ -327,7 +385,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     } catch (e) { basemapFailed(e); }
     map.attributionControl.setPrefix(false);
     map.on('zoomend', () => setZoom(map.getZoom()));
-    L.control.zoom({ position: 'topright', zoomInTitle: t('map.zoomIn'), zoomOutTitle: t('map.zoomOut') }).addTo(map);
+    L.control.zoom({ position: 'bottomright', zoomInTitle: t('map.zoomIn'), zoomOutTitle: t('map.zoomOut') }).addTo(map);
     ['incidents', 'crews', 'trails', 'scans'].forEach((k) => (groups.current[k] = L.layerGroup()));
     crewMarkers.current.clear();
     groups.current.built = true;
@@ -392,21 +450,30 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   // The source marker, and grey for what the chosen source does not energise (off: topology only, normal colours).
   useEffect(() => {
     const map = mapRef.current; if (!map) return undefined;
-    if (srcMarker.current) { map.removeLayer(srcMarker.current); srcMarker.current = null; }
-    if (!srcActive || !Number.isFinite(chosen?.lat)) return undefined;
-    srcMarker.current = L.marker([chosen.lat, chosen.lon], { icon: L.divIcon({ className: '', html: '<div class="mk-source" data-source="1">⚡</div>', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 2800 })
-      .bindTooltip(`Source: ${chosen.name || chosen.mrid} · ${chosen.mrid} · ${chosen.voltageKv ?? '?'} kV`).addTo(map);
-    return () => { if (srcMarker.current) { map.removeLayer(srcMarker.current); srcMarker.current = null; } };
-  }, [srcActive, chosenMrid, ready]); // eslint-disable-line
+    const clear = () => { srcMarker.current.forEach((m) => map.removeLayer(m)); srcMarker.current = []; };
+    clear();
+    if (!srcActive) return undefined;
+    for (const { sub, bar } of srcRows) {
+      if (!bar || !Number.isFinite(bar.lat)) continue;
+      srcMarker.current.push(L.marker([bar.lat, bar.lon], { icon: L.divIcon({ className: '', html: '<div class="mk-source" data-source="1">⚡</div>', iconSize: [28, 28], iconAnchor: [14, 14] }), zIndexOffset: 2800 })
+        .bindTooltip(`Source of ${clean(sub.name) || sub.mrid}: ${bar.name || bar.mrid} · ${bar.mrid} · ${bar.voltageKv ?? '?'} kV`).addTo(map));
+    }
+    return clear;
+  }, [srcActive, srcKey, ready]); // eslint-disable-line
   const energyOff = energy ? energy.off : null;
+  // grey for what the source does not energise; the Energised / De-energised / Not connected chips hide a whole class
   useEffect(() => {
+    const NON_EQ = new Set(['substation', 'usage_point', 'node']);
     Object.entries(topoIdx.current).forEach(([mrid, list]) => list.forEach((tl) => {
       if (!tl.orig || !tl.layer.setStyle) return;
-      const grey = !!energyOff && energyOff.has(mrid);
-      const next = grey ? (tl.isLine ? { ...tl.orig, color: GREY, opacity: 0.55 } : { ...tl.orig, fillColor: GREY, fillOpacity: 0.55, opacity: 0.6 }) : tl.orig;
+      const st = !energy || NON_EQ.has(tl.p?.assetClass) ? null : energy.nc.has(mrid) ? 'notConnected' : energy.de.has(mrid) ? 'deEnergised' : 'energised';
+      const hidden = !!st && !energyShow[st];
+      const next = hidden ? { ...tl.orig, opacity: 0, fillOpacity: 0 }
+        : st && st !== 'energised' ? (tl.isLine ? { ...tl.orig, color: GREY, opacity: 0.55 } : { ...tl.orig, fillColor: GREY, fillOpacity: 0.55, opacity: 0.6 }) : tl.orig;
+      tl.layer.options.interactive = !hidden;
       if (tl.base !== next) { tl.base = next; tl.layer.setStyle(next); }
     }));
-  }, [energyOff, version]);
+  }, [energyOff, version, energyShow]); // eslint-disable-line
 
   // operations overlays on / off
   useEffect(() => {
@@ -463,7 +530,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     const pts = [...v.hit, ...marked, v.origin].map(first).filter(Boolean).flatMap((tl) => (tl.isLine ? tl.layer.getLatLngs() : [tl.latlng]));
     // capped: a tiny section must not zoom in past street level
     if (pts.length) map.flyToBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: TRACE_MAX_ZOOM, duration: 0.6 });
-  }, [traceView, ready, version, energyOff]); // eslint-disable-line
+  }, [traceView, ready, version, energyOff, energyShow]); // eslint-disable-line
 
   // rebuild incident markers on live updates
   useEffect(() => {
@@ -632,19 +699,19 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   }
 
   function select(kind, obj, label) { setTrace(null); setSel({ kind, label, ...obj }); }
-  function selectNet(p, latlng) { setTrace(null); setSel({ kind: 'net', label: p.cls === 'Substation' ? (clean(p.name) || p.mrid) : (realName(p.name) || p.mrid), ...p, lat: latlng?.[0], lon: latlng?.[1] }); }
+  function selectNet(p, latlng, fromMap = false) { setFloatOpen(!!fromMap); if (latlng) highlight(latlng[0], latlng[1], 'sel'); setTrace(null); setSel({ kind: 'net', label: p.cls === 'Substation' ? (clean(p.name) || p.mrid) : (realName(p.name) || p.mrid), ...p, lat: latlng?.[0], lon: latlng?.[1] }); }
   // A click on a device that shares its spot with others: list every visible device there and let the
   // user pick, instead of guessing which one was meant.
   function pickNet(p, latlng, isLine) {
     const map = mapRef.current;
-    if (isLine || !map) return selectNet(p, latlng);
+    if (isLine || !map) return selectNet(p, latlng, true);
     const here = L.latLng(latlng);
     const seen = new Set();
     const stacked = Object.values(topoIdx.current).flat()
       .filter((x) => !x.isLine && map.hasLayer(x.layer) && here.distanceTo(x.latlng) <= STACK_M && !seen.has(x.p.mrid) && seen.add(x.p.mrid))
       .map((x) => x.p)
       .sort((a, b) => a.cls.localeCompare(b.cls) || a.mrid.localeCompare(b.mrid));
-    if (stacked.length < 2) return selectNet(p, latlng);
+    if (stacked.length < 2) return selectNet(p, latlng, true);
     setTrace(null);
     setSel({ kind: 'topoStack', label: tt('map.stackTitle', { n: stacked.length }), items: stacked, lat: latlng[0], lon: latlng[1] });
   }
@@ -656,28 +723,47 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   async function runTrace(mrid, kind = 'section') {
     setTraceBusy(kind);
     try {
-      const r = kind === 'upstream' ? (srcActive ? await api.networkTraceToSource(regionId, mrid, chosenMrid) : await api.networkUpstream(mrid))
-        : kind === 'whatif' ? await api.networkWhatIf({ assumedOpen: [mrid], ...(srcActive ? { sourceMrid: chosenMrid } : {}) })
+      const r = kind === 'upstream' ? (srcActive ? await api.networkTraceToSource(regionId, mrid, srcKey) : await api.networkUpstream(mrid))
+        : kind === 'whatif' ? await api.networkWhatIf({ assumedOpen: [mrid], ...(srcActive ? { sourceMrid: sourceMrids } : {}) })
         : await api.networkSection(mrid);
       setTrace({ ...r, kind, for: mrid });
     } catch (e) { setTrace({ found: false, kind, for: mrid, reason: e.data?.message || e.data?.reason || e.message || tt('map.traceFailed') }); }
     finally { setTraceBusy(false); }
   }
 
-  function highlight(lat, lon) {
+  function highlight(lat, lon, kind = 'find') {
     const map = mapRef.current; if (!map) return;
     if (hiRef.current) { map.removeLayer(hiRef.current); hiRef.current = null; }
     if (lat == null) return;
-    hiRef.current = L.marker([lat, lon], { icon: L.divIcon({ className: '', html: '<div class="mk-find"></div>', iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: 2000 }).addTo(map);
+    const cls = kind === 'sel' ? 'mk-selring' : 'mk-find';
+    hiRef.current = L.marker([lat, lon], { icon: L.divIcon({ className: '', html: `<div class="${cls}" data-testid="sel-ring"></div>`, iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: 2000, interactive: false }).addTo(map);
   }
+  const closeDetail = () => { setSel(null); setTrace(null); setFloatOpen(false); highlight(null); };
+  const toggleSection = (k) => setSecOpen((o) => { const n = { ...o, [k]: !o[k] }; lsSet('oms.map.sections', n); return n; });
+  const setGroups = (gs, on) => setNetOn((n) => ({ ...n, ...Object.fromEntries(gs.map((g) => [g, on])) }));
+  const openLayers = () => { setPanelCollapsed(false); lsSet('oms.map.panelCollapsed', false); closeDetail(); setSecOpen((o) => ({ ...o, lines: true, equipment: true })); setTimeout(() => listRef.current?.scrollTo({ top: 0, behavior: 'smooth' }), 50); };
+
+  // the map fills the viewport under the app header
+  useEffect(() => {
+    const fit = () => { const el = shellRef.current; if (!el) return; el.style.height = `${Math.max(420, window.innerHeight - (el.getBoundingClientRect().top + window.scrollY) - 52)}px`; /* 52: page footer + gap */ mapRef.current?.invalidateSize(); };
+    fit(); window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [regionList === null]); // eslint-disable-line
+  useEffect(() => {
+    lsSet('oms.map.panelCollapsed', panelCollapsed);
+    const m = mapRef.current; if (!m) return undefined;
+    m.invalidateSize(); const id = setTimeout(() => m.invalidateSize(), 260);
+    return () => clearTimeout(id);
+  }, [panelCollapsed]);
+  useEffect(() => { setDqOpen(!!secOpen.dq); }, [secOpen.dq]);
 
   function switchRegion(id) {
     if (id === regionId) return;
     const v = loadToggles(id);
     regionRef.current = id;
     setRegionId(id);
-    setNetOn(v.net); setLayers(v.ops); setFeedersOff(new Set(v.feedersOff)); setSrcOn(v.source.on); setSrcMrid(v.source.mrid);
-    setSel(null); setTrace(null); setQuery(''); highlight(null);
+    setNetOn(v.net); setLayers(v.ops); setFeedersOff(new Set(v.feedersOff)); setSrcOn(v.source.on); setSrcErr(null); setWhatIfOff(new Set());
+    setSel(null); setTrace(null); setQuery(''); setFloatOpen(false); highlight(null);
   }
   // offline-map areas (the same catalogue crew phones download from) that overlap the region on screen
   const areaOptions = region?.bbox ? areas.filter((r) => Array.isArray(r.bbox) && r.bbox[0] <= region.bbox[2] && r.bbox[2] >= region.bbox[0] && r.bbox[1] <= region.bbox[3] && r.bbox[3] >= region.bbox[1]) : [];
@@ -722,8 +808,16 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   if (regionsFailed) return <div className="screen-error"><h2>{t('map.unavail')}</h2><p>{t('map.unavailSub')}</p></div>;
   const plottedInc = inc.filter((i) => i.lat && i.lon);
   const opsCount = { incidents: plottedInc.length, crews: crews.length, trails: Object.values(trails).filter((p) => p && p.length).length, scans: scans.length };
-  const dataLine = !region ? '' : region.sourceKind === 'cim_xml'
-    ? (region.data.fileName ? tOr('map.dataCim', 'Data: {file}, imported {at}').replace('{file}', region.data.fileName).replace('{at}', fmtDay(region.data.importedAt)) : tOr('map.dataNone', 'No CIM file imported for this region yet'))
+  // A region built file by file (Haridwar): "N substations loaded from CIM", each listed with its file and import time. Only CIM
+  // data is ever shown; with nothing loaded the map shows an empty state, never older survey data.
+  const loadedSubs = region?.byFile ? (region.substations || []) : null;
+  const regionEmpty = !!region?.byFile && loadedSubs.length === 0;
+  const dataLine = !region ? '' : region.byFile
+    ? (loadedSubs.length
+        ? tOr(loadedSubs.length === 1 ? 'map.subsLoaded1' : 'map.subsLoaded', '{n} substations loaded from CIM: {names}').replace('{n}', loadedSubs.length).replace('{names}', loadedSubs.map((s) => s.name).join(', '))
+        : tOr('map.subsNone', 'No CIM substation file imported for {name} yet').replace('{name}', region.name))
+    : region.sourceKind === 'cim_xml'
+    ? (region.data.fileName ?tOr('map.dataCim', 'Data: {file}, imported {at}').replace('{file}', region.data.fileName).replace('{at}', fmtDay(region.data.importedAt)) : tOr('map.dataNone', 'No CIM file imported for this region yet'))
     : tOr('map.dataSurvey', '{name}: survey data, graph inferred from GIS, CIM export pending').replace('{name}', region.name);
   const netRow = (g) => {
     const key = `${regionId}|${fetchGroup(g)}`, st = layerState[key], n = counts[g] || 0, on = !!netOn[g];
@@ -741,136 +835,48 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
       </label>);
   };
 
+  const secCount = {
+    source: srcActive && energy ? energy.counts.energised : null,
+    lines: counts.lines || 0,
+    ops: (opsCount.incidents || 0) + (opsCount.crews || 0),
+    dq: dq ? dq.notInMainPiece.count : null,
+  };
+  for (const [k, , gs] of SECTIONS) if (gs) secCount[k] = gs.reduce((n, g) => n + (counts[g] || 0), 0);
+  const secAll = (k, on) => {
+    const def = SECTIONS.find(([x]) => x === k);
+    if (def[2]) setGroups(def[2], on);
+    else if (k === 'lines') { setGroups(LINE_TOGGLES, on); if (on) setFeedersOff(new Set()); }
+    else if (k === 'ops') setLayers((l) => ({ ...l, incidents: on, crews: on, trails: on ? l.trails : false, scans: on }));
+    else if (k === 'source') { if (sourceInfo?.supported) setSrcOn(on); setEnergyShow({ energised: true, deEnergised: true, notConnected: true }); }
+  };
+  const secCtx = { secOpen, secCount, toggleSection, secAll };
+  const netSel = sel && sel.kind === 'net' ? sel : null;
+  const pillOn = (gs) => gs.some((g) => netOn[g]);
+
   return (
-    <>
-      <div className="page-head">
-        <div><div className="eyebrow">{tOr('map.eyebrowRegion', 'Geospatial · {r}').replace('{r}', region?.name || '')}</div><h2>{t('map.title')}</h2>
-          <p className="map-dataline" data-testid="data-line">{dataLine}</p></div>
-        <div className="rg-switch" role="group" aria-label={tOr('map.regionSwitch', 'Region')}>
-          {regionList.map((r) => (
-            <button key={r.id} className={`rg-btn ${r.id === regionId ? 'on' : ''}`} aria-pressed={r.id === regionId} onClick={() => switchRegion(r.id)}>{r.name}</button>))}
-        </div>
-      </div>
-
-      <div className="map-wrap">
-        <div className="layer-panel">
-          <div className="lp-allrow">
-            <button className="lp-clear" onClick={() => allNet(true)}>{tOr('map.allOn', 'All on')}</button>
-            <button className="lp-clear" onClick={() => allNet(false)}>{tOr('map.allOff', 'All off')}</button>
-          </div>
-          <div className="lp-group lp-source" data-testid="source-panel">
-            <div className="lp-h">{tOr('map.grp.source', 'Source')}</div>
-            {!sourceInfo && <div className="lp-sub">{t('map.loadingSm')}</div>}
-            {sourceInfo && !sourceInfo.supported && (
-              <label className="lp-row lp-empty"><input type="checkbox" disabled checked={false} readOnly aria-label={tOr('map.useSource', 'Use nearest busbar as source')} data-testid="source-switch" />
-                <span className="lp-label">{tOr('map.useSource', 'Use nearest busbar as source')}<span className="lp-hidden">{sourceInfo.reason}</span></span></label>)}
-            {sourceInfo?.supported && (<>
-              <label className={`lp-row ${srcOn ? 'on' : ''}`}><input type="checkbox" checked={srcOn} onChange={() => setSrcOn((v) => !v)} aria-label={tOr('map.useSource', 'Use nearest busbar as source')} data-testid="source-switch" />
-                <span className="lp-label">{tOr('map.useSource', 'Use nearest busbar as source')}</span></label>
-              {chosen && (
-                <div className="lp-src-info" data-testid="source-info">
-                  <b>{chosen.name || chosen.mrid}</b> · <span className="mono">{chosen.mrid}</span> · {chosen.voltageKv ?? '?'} kV · {chosen.distanceM} m
-                  <div className="lp-src-why">{chosen.mrid === sourceInfo.default?.mrid ? `nearest: ${sourceInfo.default.reason}` : tOr('map.srcPicked', 'picked by you')}</div>
-                  <select className="lp-select" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={chosen.mrid} onChange={(e) => setSrcMrid(e.target.value === sourceInfo.default?.mrid ? null : e.target.value)}>
-                    {candidates.map((c) => <option key={c.mrid} value={c.mrid}>{c.mrid} · {c.voltageKv ?? '?'} kV · {c.distanceM} m{c.mrid === sourceInfo.default?.mrid ? ' · nearest' : ''}</option>)}
-                  </select>
-                </div>)}
-              {srcActive && energy && (
-                <div className="lp-src-counts" data-testid="energy-counts">
-                  {tOr('map.energised', 'Energised')} {energy.counts.energised.toLocaleString()} · {tOr('map.deEnergised', 'de-energised')} {energy.counts.deEnergised.toLocaleString()} · {tOr('map.notConnected', 'not connected')} {energy.counts.notConnected.toLocaleString()}
-                </div>)}
-              {sourceInfo.substations?.filter((x) => !x.hasCoordinates).map((x) => (
-                <div key={x.mrid} className="lp-sub">{clean(x.name) || x.mrid}: {tOr('map.noSrc', 'no source (no coordinates)')}</div>))}
-              {!srcOn && <div className="lp-sub">{tOr('map.srcOffNote', 'Off: topology only, no energised colouring.')}</div>}
-            </>)}
-          </div>
-          {PANEL.map(([key, title, gs]) => (
-            <div key={key} className="lp-group">
-              <div className="lp-h">{tOr(`map.grp.${key}`, title)}</div>
-              {gs.map(netRow)}
-              {key === 'net.lines' && <div className="lp-sub">{tOr('map.linesHint', 'A line is shown when its type, its voltage and its feeder are all ticked.')}</div>}
-            </div>
-          ))}
-          <div className="lp-group">
-            <div className="lp-h">{tOr('map.grp.net.feeders', 'Feeders')}</div>
-            <div className="lp-sub">{tOr('map.feedersHint', 'Untick a feeder to hide all its lines.')}</div>
-            <div className="lp-feeders">
-              {feederList.map((f) => (
-                <label key={f.mrid} className={`lp-row lp-feeder ${!feedersOff.has(f.mrid) ? 'on' : ''}`} data-feeder={f.mrid} title={`${f.mrid}${f.kv ? ` · ${f.kv} kV` : ''} · ${f.lines} lines`}>
-                  <input type="checkbox" checked={!feedersOff.has(f.mrid)} onChange={() => toggleFeeder(f.mrid)} aria-label={f.name || f.mrid} />
-                  <span className="lp-swatch" style={{ background: feederSwatch(f.mrid) }} />
-                  <span className="lp-label">{f.name || f.mrid}</span>
-                  <span className="lp-count">{f.equipment.toLocaleString()}</span>
-                </label>))}
-            </div>
-          </div>
-          <details className="lp-group lp-dq" data-testid="data-quality" onToggle={(e) => setDqOpen(e.currentTarget.open)}>
-            <summary className="lp-h" style={{ cursor: 'pointer' }}>{tOr('map.grp.dq', 'Data quality')}</summary>
-            {!dq && <div className="lp-sub">{t('map.loadingSm')}</div>}
-            {dq && <DataQuality dq={dq} survey={region?.sourceKind === 'survey_inferred'} />}
-          </details>
-          <div className="lp-group">
-            <div className="lp-h">{t('map.grp.Operations')}</div>
-            {OPS.map(([k, label]) => (
-              <label key={k} className={`lp-row ${layers[k] ? 'on' : ''}`}>
-                <input type="checkbox" checked={!!layers[k]} onChange={() => setLayers((l) => ({ ...l, [k]: !l[k] }))} />
-                <span className={`lp-swatch sw-${k}`} /><span className="lp-label">{tOr(`map.ly.${k}`, label)}</span>
-                <span className="lp-count">{(opsCount[k] || 0).toLocaleString()}</span>
-              </label>))}
-            {trailsOn && (
-              <TrailPanel crews={crews} trails={trails} trailCrew={trailCrew} trailWin={trailWin} setTrailWin={setTrailWin}
-                busy={trailBusy} failed={trailFailed} onFocus={focusTrail} onAll={() => setTrailCrew(null)} />)}
-          </div>
-
-          <div className="lp-group lp-key">
-            <div className="lp-h">{t('map.key')}</div>
-            <div className="lp-kt">{t('map.keySev')}</div>
-            <div className="lp-kgrid">
-              {['critical', 'high', 'medium', 'low'].map((k) => (
-                <span key={k} className="lp-krow"><span className="mk-inc lg-inc" style={{ '--c': SEVC[k] }} aria-hidden="true">{SEVL[k]}</span> {t(`map.sev.${k}`)}</span>
-              ))}
-            </div>
-            <div className="lp-kt">{t('map.keyCrew')}</div>
-            <div className="lp-kgrid">
-              {['available', 'in_transit', 'in_service', 'on_break'].map((k) => (
-                <span key={k} className="lp-krow"><span className="lg-crew" aria-hidden="true"><span className={crewCls(k)} style={{ '--c': CREWC[k] }} /></span> {t(`map.key.${k}`)}</span>
-              ))}
-            </div>
-            <div className="lp-knote">{t('map.keyNote')}</div>
-          </div>
-        </div>
-
-        <div className="card map-stage">
-          {trace?.kind === 'whatif' && trace.simulation && <div className="sim-banner" role="status">{t('map.simBanner')}</div>}
-          <div ref={boxRef} className="leaflet-host" />
-          {basemapDown && (
-            <div className="map-basemap-note" role="status">
-              {t('map.basemapDown')}{OSM_FALLBACK ? t('map.osmFallback') : ''}
-            </div>
-          )}
-
-          <div className="map-search">
-            <div className="ms-box">
-              <Icon name="pin" size={15} />
-              {/* Keyboard route to every map feature (markers on the canvas can't take focus):
-                  a combobox - arrows move through results, Enter opens the active one. */}
-              <input value={query} placeholder={t('map.searchPh')}
-                aria-label={t('map.searchAria')} role="combobox" aria-autocomplete="list"
-                aria-expanded={!!(openResults && query)} aria-controls="map-search-results"
-                aria-activedescendant={openResults && query && results[activeIdx] ? `map-result-${activeIdx}` : undefined}
-                onChange={(e) => { setQuery(e.target.value); setOpenResults(true); setActiveIdx(0); }}
-                onFocus={() => setOpenResults(true)}
-                onBlur={() => setTimeout(() => setOpenResults(false), 150)}
-                onKeyDown={(e) => {
-                  if (e.key === 'ArrowDown' && results.length) { e.preventDefault(); setOpenResults(true); setActiveIdx((i) => Math.min(i + 1, results.length - 1)); }
-                  else if (e.key === 'ArrowUp' && results.length) { e.preventDefault(); setActiveIdx((i) => Math.max(i - 1, 0)); }
-                  else if (e.key === 'Enter' && results[activeIdx]) goTo(results[activeIdx]);
-                  else if (e.key === 'Escape') { setQuery(''); setOpenResults(false); }
-                }} />
-              {query && <button className="ms-clear" aria-label={t('map.clearSearch')} onMouseDown={(e) => e.preventDefault()} onClick={() => setQuery('')}><Icon name="x" size={13} /></button>}
-            </div>
+    <div className={`nm-shell ${panelCollapsed ? 'collapsed' : ''}`} ref={shellRef}>
+      <aside className="nm-panel" aria-label={tOr('map.panel', 'Map layers and details')}>
+        <div className="nm-top">
+          <div className="nm-search">
+            <Icon name="search" size={16} />
+            {/* Keyboard route to every map feature (markers on the canvas can't take focus):
+                a combobox - arrows move through results, Enter opens the active one. */}
+            <input value={query} placeholder={t('map.searchPh')}
+              aria-label={t('map.searchAria')} role="combobox" aria-autocomplete="list"
+              aria-expanded={!!(openResults && query)} aria-controls="map-search-results"
+              aria-activedescendant={openResults && query && results[activeIdx] ? `map-result-${activeIdx}` : undefined}
+              onChange={(e) => { setQuery(e.target.value); setOpenResults(true); setActiveIdx(0); }}
+              onFocus={() => setOpenResults(true)}
+              onBlur={() => setTimeout(() => setOpenResults(false), 150)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown' && results.length) { e.preventDefault(); setOpenResults(true); setActiveIdx((i) => Math.min(i + 1, results.length - 1)); }
+                else if (e.key === 'ArrowUp' && results.length) { e.preventDefault(); setActiveIdx((i) => Math.max(i - 1, 0)); }
+                else if (e.key === 'Enter' && results[activeIdx]) goTo(results[activeIdx]);
+                else if (e.key === 'Escape') { setQuery(''); setOpenResults(false); }
+              }} />
+            {query && <button className="nm-iconbtn" aria-label={t('map.clearSearch')} onMouseDown={(e) => e.preventDefault()} onClick={() => setQuery('')}><Icon name="x" size={14} /></button>}
             {openResults && query && (
-              <div className="ms-results" id="map-search-results" role="listbox" aria-label={t('map.results')}>
+              <div className="ms-results nm-results" id="map-search-results" role="listbox" aria-label={t('map.results')}>
                 {results.length === 0 && <div className="ms-empty" role="status">{t('map.noMatch', { q: query })}</div>}
                 {results.map((r, i) => (
                   <button key={r.kind + r.label + i} id={`map-result-${i}`} role="option" aria-selected={i === activeIdx} tabIndex={-1}
@@ -883,38 +889,146 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
               </div>
             )}
           </div>
-
           {areaOptions.length > 0 && (
-            <div className="map-areas">
-              <select className="ms-box" aria-label={tOr('map.goArea', 'Jump to area')} data-testid="jump-area" value="" onChange={(e) => jumpArea(e.target.value)}>
-                <option value="">{tOr('map.goAreaOpt', 'Jump to area…')}</option>
-                {['division', 'zone', 'substation', 'corridor', 'network'].map((kind) => {
-                  const list = areaOptions.filter((r) => r.kind === kind);
-                  return list.length ? <optgroup key={kind} label={tOr(`map.rg.${kind}`, kind)}>{list.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</optgroup> : null;
-                })}
-              </select>
-            </div>)}
-          <div className="map-tools">
-            <button className="map-fit" data-testid="fit-region" onClick={fitAll} title={tOr('map.fitRegionTitle', 'Fit the map to this region')}><Icon name="map" size={15} /> {tOr('map.fitRegion', 'Fit to region')}</button>
+            <select className="nm-select" aria-label={tOr('map.goArea', 'Jump to area')} data-testid="jump-area" value="" onChange={(e) => jumpArea(e.target.value)}>
+              <option value="">{tOr('map.goAreaOpt', 'Jump to area…')}</option>
+              {['division', 'zone', 'substation', 'corridor', 'network'].map((kind) => {
+                const list = areaOptions.filter((r) => r.kind === kind);
+                return list.length ? <optgroup key={kind} label={tOr(`map.rg.${kind}`, kind)}>{list.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</optgroup> : null;
+              })}
+            </select>)}
+          <div className="nm-region">
+            <div className="rg-switch" role="group" aria-label={tOr('map.regionSwitch', 'Region')}>
+              {regionList.map((r) => (
+                <button key={r.id} className={`rg-btn ${r.id === regionId ? 'on' : ''}`} aria-pressed={r.id === regionId} onClick={() => switchRegion(r.id)}>{r.name}</button>))}
+            </div>
+            <p className="map-dataline" data-testid="data-line">{dataLine}</p>
+            {loadedSubs?.length > 0 && (
+              <ul className="map-subs" data-testid="loaded-substations">
+                {loadedSubs.map((s) => (
+                  <li key={s.mrid} data-mrid={s.mrid}><b>{s.name}</b> · <span className="mono">{s.fileName || '—'}</span> · {fmtDay(s.importedAt)}</li>))}
+              </ul>)}
+            {regionEmpty && <p className="map-dataline lp-sub" data-testid="region-empty">{tOr('map.subsNoneSub', 'Import a CIM substation file to see this region. Older survey data is not shown.')}</p>}
+          </div>
+        </div>
+
+        <div className="nm-body">
+          <div className="nm-list" ref={listRef} aria-hidden={!!sel} inert={sel ? '' : undefined}>
+            <NmSection ctx={secCtx} id="source" title={tOr('map.grp.source', 'Source & energisation')}>
+              <div data-testid="source-panel">
+                {!sourceInfo && <div className="lp-sub">{t('map.loadingSm')}</div>}
+                {sourceInfo && !sourceInfo.supported && (
+                  <label className="lp-row lp-empty"><input type="checkbox" disabled checked={false} readOnly aria-label={tOr('map.useSource', 'Use nearest busbar as source')} data-testid="source-switch" />
+                    <span className="lp-label">{tOr('map.useSource', 'Use nearest busbar as source')}<span className="lp-hidden">{sourceInfo.reason}</span></span></label>)}
+                {sourceInfo?.supported && (<>
+                  <label className={`lp-row ${srcOn ? 'on' : ''}`}><input type="checkbox" checked={srcOn} onChange={() => setSrcOn((v) => !v)} aria-label={tOr('map.useSource', 'Colour by energisation')} data-testid="source-switch" />
+                    <span className="lp-label">{tOr('map.useSource', 'Colour by energisation')} <span className="lp-hidden">{tOr('map.useSourceSub', 'view only, this browser')}</span></span></label>
+                  {srcRows.map(({ sub, d, mrid, bar, enabled }) => (
+                    <div key={sub.mrid} className="lp-src-info" data-testid="source-info" data-substation={sub.mrid} data-origin={d?.origin || (mrid ? 'nearest' : 'none')}
+                      data-needs-confirmation={d?.needsConfirmation ? '1' : '0'} data-enabled={enabled ? '1' : '0'} data-busbar={mrid || ''}>
+                      <div className="lp-src-sub">{clean(sub.name) || sub.mrid}</div>
+                      {bar
+                        ? <><b>{bar.name || bar.mrid}</b> · <span className="mono">{bar.mrid}</span> · {bar.voltageKv ?? '?'} kV{bar.distanceM != null ? ` · ${bar.distanceM} m` : ''}</>
+                        : <b data-testid="source-none">{tOr('map.srcNone', 'No source designated')}</b>}
+                      <div className={`lp-src-why ${d?.needsConfirmation ? 'lp-src-flag' : ''}`} data-testid="source-state">
+                        {!d ? (sub.default ? `nearest: ${sub.default.reason}` : sub.noSourceReason || '')
+                          : d.origin === 'operator' ? tOr('map.srcConfirmed', 'Confirmed by {who}, {at}').replace('{who}', d.confirmedBy || '?').replace('{at}', fmtDay(d.confirmedAt))
+                          : mrid ? `${tOr('map.srcAuto', 'Auto-default, needs operator confirmation')}: ${d.reason}` : (sub.noSourceReason || d.reason)}
+                      </div>
+                      {d && mrid && (
+                        <label className={`lp-row ${enabled ? 'on' : ''}`} title={canToggle ? undefined : tOr('map.srcToggleRole', 'Needs oms_operator, dms_operator or system_admin')}>
+                          <input type="checkbox" checked={enabled} disabled={!canToggle || srcBusy === sub.mrid} data-testid="source-enabled" onChange={() => setInService(sub.mrid, !enabled)} />
+                          <span className="lp-label">{tOr('map.srcInService', 'Source in service (saved, all users)')}</span></label>)}
+                      {mrid && (
+                        <label className={`lp-row ${whatIfOff.has(sub.mrid) ? 'on' : ''}`}>
+                          <input type="checkbox" checked={whatIfOff.has(sub.mrid)} data-testid="source-whatif"
+                            onChange={() => setWhatIfOff((v) => { const n = new Set(v); if (n.has(sub.mrid)) n.delete(sub.mrid); else n.add(sub.mrid); return n; })} />
+                          <span className="lp-label">{tOr('map.srcWhatIf', 'What-if: treat as off (not saved)')}</span></label>)}
+                      {d?.needsConfirmation && mrid && (
+                        <button type="button" className="lp-btn" data-testid="source-confirm" disabled={!canDesignate || srcBusy === sub.mrid}
+                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')} onClick={() => designate(sub.mrid, mrid)}>{tOr('map.srcConfirm', 'Confirm this source')}</button>)}
+                      {(sub.candidates || []).length > 0 && (<>
+                        <input className="lp-select" type="text" data-testid="source-reason" placeholder={tOr('map.srcReason', 'Reason (required to change the busbar)')}
+                          value={srcReason[sub.mrid] || ''} disabled={!canDesignate} onChange={(e) => setSrcReason((v) => ({ ...v, [sub.mrid]: e.target.value }))} />
+                        <select className="lp-select" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={mrid || ''} disabled={!canDesignate || srcBusy === sub.mrid}
+                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')}
+                          onChange={(e) => e.target.value && e.target.value !== mrid && designate(sub.mrid, e.target.value, true)}>
+                          {!mrid && <option value="">{tOr('map.srcPick', '— pick a busbar —')}</option>}
+                          {sub.candidates.map((c) => <option key={c.mrid} value={c.mrid}>{c.mrid} · {c.voltageKv ?? '?'} kV{c.distanceM != null ? ` · ${c.distanceM} m` : ''}{c.mrid === sub.default?.mrid ? ' · nearest' : ''}</option>)}
+                        </select></>)}
+                    </div>))}
+                  {srcErr && <div className="lp-sub lp-err" role="alert" data-testid="source-error">{srcErr}</div>}
+                  {srcActive && energy && (<>
+                    <div className="lp-src-counts" data-testid="energy-counts">
+                      {tOr('map.energised', 'Energised')} {energy.counts.energised.toLocaleString()} · {tOr('map.deEnergised', 'de-energised')} {energy.counts.deEnergised.toLocaleString()} · {tOr('map.notConnected', 'not connected')} {energy.counts.notConnected.toLocaleString()}
+                    </div>
+                    {ENERGY_PILLS.map(([k, label]) => (
+                      <label key={k} className={`lp-row ${energyShow[k] ? 'on' : ''}`} data-energy={k}>
+                        <input type="checkbox" checked={energyShow[k]} onChange={() => setEnergyShow((v) => ({ ...v, [k]: !v[k] }))} aria-label={`Show ${label.toLowerCase()} equipment`} />
+                        <span className="lp-swatch" style={{ background: k === 'energised' ? '#0fb39d' : GREY }} /><span className="lp-label">{label}</span>
+                        <span className="lp-count">{(energy.counts[k] || 0).toLocaleString()}</span>
+                      </label>))}
+                  </>)}
+                  {!srcOn && <div className="lp-sub">{tOr('map.srcOffNote', 'Off: topology only, no energised colouring.')}</div>}
+                </>)}
+              </div>
+            </NmSection>
+            <NmSection ctx={secCtx} id="lines" title={tOr('map.grp.lines', 'Lines')}>
+              {LINE_TOGGLES.map(netRow)}
+              <div className="lp-sub">{tOr('map.linesHint', 'A line is shown when its type, its voltage and its feeder are all ticked.')}</div>
+              <div className="nm-subh">{tOr('map.grp.net.feeders', 'Feeders')}</div>
+              <div className="lp-feeders">
+                {feederList.map((f) => (
+                  <label key={f.mrid} className={`lp-row lp-feeder ${!feedersOff.has(f.mrid) ? 'on' : ''}`} data-feeder={f.mrid} title={`${f.mrid}${f.kv ? ` · ${f.kv} kV` : ''} · ${f.lines} lines`}>
+                    <input type="checkbox" checked={!feedersOff.has(f.mrid)} onChange={() => toggleFeeder(f.mrid)} aria-label={f.name || f.mrid} />
+                    <span className="lp-swatch" style={{ background: feederSwatch(f.mrid) }} />
+                    <span className="lp-label">{f.name || f.mrid}</span>
+                    <span className="lp-count">{f.equipment.toLocaleString()}</span>
+                  </label>))}
+              </div>
+            </NmSection>
+            {SECTIONS.filter(([, , gs]) => gs).map(([id, title, gs]) => (
+              <NmSection ctx={secCtx} key={id} id={id} title={tOr(`map.grp.${id}`, title)}>{gs.map(netRow)}</NmSection>))}
+            <NmSection ctx={secCtx} id="ops" title={t('map.grp.Operations')}>
+              {OPS.map(([k, label]) => (
+                <label key={k} className={`lp-row ${layers[k] ? 'on' : ''}`} data-ops={k}>
+                  <input type="checkbox" checked={!!layers[k]} onChange={() => setLayers((l) => ({ ...l, [k]: !l[k] }))} aria-label={tOr(`map.ly.${k}`, label)} />
+                  <span className={`lp-swatch sw-${k}`} /><span className="lp-label">{tOr(`map.ly.${k}`, label)}</span>
+                  <span className="lp-count">{(opsCount[k] || 0).toLocaleString()}</span>
+                </label>))}
+              {trailsOn && (
+                <TrailPanel crews={crews} trails={trails} trailCrew={trailCrew} trailWin={trailWin} setTrailWin={setTrailWin}
+                  busy={trailBusy} failed={trailFailed} onFocus={focusTrail} onAll={() => setTrailCrew(null)} />)}
+            </NmSection>
+            <NmSection ctx={secCtx} id="dq" title={tOr('map.grp.dq', 'Data quality')}>
+              <div data-testid="data-quality">
+                {!dq && <div className="lp-sub">{t('map.loadingSm')}</div>}
+                {dq && <DataQuality dq={dq} survey={region?.sourceKind === 'survey_inferred'} />}
+              </div>
+            </NmSection>
           </div>
 
           {sel && (
-            <div className="map-detail card" ref={detailRef} tabIndex={-1} role="region" aria-label={t('map.selected', { x: sel.kind === 'incident' ? sel.id : sel.label || sel.kind })}>
-              <div className="card-h"><h3>{sel.kind === 'incident' ? sel.id : sel.label}</h3>
-                <button className="iconbtn" aria-label={t('map.close')} onClick={() => { setSel(null); setTrace(null); highlight(null); }}><Icon name="x" size={15} /></button></div>
-              <div className="card-b">
+            <div className="nm-detail" ref={detailRef} tabIndex={-1} role="region" data-testid="detail" aria-label={t('map.selected', { x: sel.kind === 'incident' ? sel.id : sel.label || sel.kind })}>
+              <div className="nm-detail-h">
+                <button className="nm-iconbtn" aria-label={tOr('map.back', 'Back to layers')} title={tOr('map.back', 'Back to layers')} data-testid="detail-back" onClick={closeDetail}><Icon name="arrowLeft" size={18} /></button>
+                <h3>{sel.kind === 'incident' ? sel.id : sel.label}</h3>
+              </div>
+              <div className="nm-detail-b">
                 {sel.kind === 'incident' && <><div style={{ display: 'flex', gap: 7, marginBottom: 12 }}><SevBadge sev={sel.severity} /><StatusBadge status={sel.status} /></div>
                   <KV k={t('map.k.substation')} v={sel.substation} /><KV k={t('map.k.zone')} v={sel.zone} /><KV k={t('map.k.feeder')} v={sel.feeder} mono /><KV k={t('map.k.customers')} v={(sel.customers || 0).toLocaleString()} mono /><KV k={t('map.k.cause')} v={sel.cause} /><KV k={t('map.k.crew')} v={sel.crew_id || t('map.unassigned')} /></>}
-                {sel.kind === 'net' && <>
-                  <span className="chip chip-soft">{sel.cls}{region?.sourceKind === 'cim_xml' ? ' · CIM' : ''}</span>
-                  <KV k="mRID" v={sel.mrid} mono /><KV k={t('map.k.name')} v={realName(sel.name)} />
-                  {sel.assetClass && <KV k={tOr('map.k.class', 'Class')} v={ASSET_LABEL[sel.assetClass] || String(sel.assetClass).replace(/_/g, ' ')} />}
-                  {sel.cls !== 'Feeder' && <KV k={t('map.k.feeder')} v={sel.feederName || sel.feeder} />}
-                  <KV k={t('map.k.ratedV')} v={sel.kv ? `${sel.kv} kV` : null} />
-                  {sel.lengthM != null && <KV k={tOr('map.k.length', 'Length')} v={`${Number(sel.lengthM).toFixed(1)} m`} mono />}
-                  {sel.normalOpen != null && <KV k={tOr('map.k.normal', 'Normal state')} v={sel.normalOpen ? tOr('map.normOpen', 'open') : tOr('map.normClosed', 'closed')} />}
-                  {isTraceable(sel) && <TraceCard trace={trace && trace.for === sel.mrid ? trace : null} busy={traceBusy}
-                    onRun={(kind) => runTrace(sel.mrid, kind)} onClear={() => setTrace(null)} />}
+                {netSel && <>
+                  <span className="chip chip-soft">{ASSET_LABEL[netSel.assetClass] || String(netSel.assetClass || netSel.cls).replace(/_/g, ' ')}{region?.sourceKind === 'cim_xml' ? ' · CIM' : ''}</span>
+                  <KV k={t('map.k.name')} v={realName(netSel.name)} />
+                  <KV k={tOr('map.k.type', 'Type')} v={netSel.cls} />
+                  {netSel.cls !== 'Feeder' && <KV k={t('map.k.feeder')} v={netSel.feederName || netSel.feeder} />}
+                  {netSel.substationName && <KV k={tOr('map.k.substation', 'Substation')} v={clean(netSel.substationName)} />}
+                  <KV k={t('map.k.ratedV')} v={netSel.kv ? `${netSel.kv} kV` : null} />
+                  <KV k="mRID" v={netSel.mrid} mono />
+                  {netSel.lengthM != null && <KV k={tOr('map.k.length', 'Length')} v={`${Number(netSel.lengthM).toFixed(1)} m`} mono />}
+                  {netSel.normalOpen != null && <KV k={tOr('map.k.normal', 'Normal state')} v={netSel.normalOpen ? tOr('map.normOpen', 'open') : tOr('map.normClosed', 'closed')} />}
+                  {isTraceable(netSel) && <TraceCard trace={trace && trace.for === netSel.mrid ? trace : null} busy={traceBusy}
+                    onRun={(kind) => runTrace(netSel.mrid, kind)} onClear={() => setTrace(null)} />}
                 </>}
                 {sel.kind === 'topoStack' && <>
                   <div className="trace-note" style={{ marginTop: 0 }}>{t('map.stackNote', { m: STACK_M })}</div>
@@ -932,9 +1046,94 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
             </div>
           )}
         </div>
+        <button className="nm-collapse" data-testid="panel-toggle" onClick={() => setPanelCollapsed((v) => !v)}
+          aria-label={panelCollapsed ? tOr('map.expandPanel', 'Expand side panel') : tOr('map.collapsePanel', 'Collapse side panel')}
+          title={panelCollapsed ? tOr('map.expandPanel', 'Expand side panel') : tOr('map.collapsePanel', 'Collapse side panel')}
+          aria-expanded={!panelCollapsed}>{panelCollapsed ? '›' : '‹'}</button>
+      </aside>
+
+      <div className="nm-map">
+        <div ref={boxRef} className="leaflet-host" />
+        {trace?.kind === 'whatif' && trace.simulation && <div className="sim-banner" role="status">{t('map.simBanner')}</div>}
+        {basemapDown && (
+          <div className="map-basemap-note" role="status">
+            {t('map.basemapDown')}{OSM_FALLBACK ? t('map.osmFallback') : ''}
+          </div>
+        )}
+
+        <div className="nm-pills" role="toolbar" aria-label={tOr('map.quick', 'Quick filters')}>
+          {NET_PILLS.map(([k, label, gs]) => {
+            const on = pillOn(gs);
+            return <button key={k} className={`nm-pill ${on ? 'on' : ''}`} aria-pressed={on} data-pill={k} onClick={() => setGroups(gs, !on)}>{label}</button>;
+          })}
+          {[['incidents', 'Incidents'], ['crews', 'Crews']].map(([k, label]) => (
+            <button key={k} className={`nm-pill ${layers[k] ? 'on' : ''}`} aria-pressed={!!layers[k]} data-pill={k} onClick={() => setLayers((l) => ({ ...l, [k]: !l[k] }))}>{label}</button>))}
+          <span className="nm-pill-sep" aria-hidden="true" />
+          {ENERGY_PILLS.map(([k, label]) => (
+            <button key={k} className={`nm-pill nm-pill-e ${srcActive && energyShow[k] ? 'on' : ''}`} aria-pressed={srcActive && energyShow[k]} data-pill={k} disabled={!srcActive}
+              title={srcActive ? undefined : tOr('map.needSource', 'Turn on a source (Source & energisation) first')}
+              onClick={() => setEnergyShow((v) => ({ ...v, [k]: !v[k] }))}>{label}</button>))}
+        </div>
+
+        {netSel && floatOpen && (
+          <div className="nm-float" role="dialog" aria-label={netSel.label} data-testid="float-card">
+            <div className="nm-float-h"><b>{netSel.label}</b>
+              <button className="nm-iconbtn" aria-label={t('map.close')} onClick={() => setFloatOpen(false)}><Icon name="x" size={14} /></button></div>
+            <div className="nm-float-sub">{ASSET_LABEL[netSel.assetClass] || String(netSel.assetClass || netSel.cls).replace(/_/g, ' ')}{netSel.feederName || netSel.feeder ? ` · ${netSel.feederName || netSel.feeder}` : ''}{netSel.kv ? ` · ${netSel.kv} kV` : ''}</div>
+            {isTraceable(netSel) && (
+              <div className="nm-float-b">
+                <button className="trace-btn" disabled={!!traceBusy} onClick={() => { setPanelCollapsed(false); runTrace(netSel.mrid, 'upstream'); }}>{t('map.traceUpBtn')}</button>
+                <button className="trace-btn ghost" disabled={!!traceBusy} onClick={() => { setPanelCollapsed(false); runTrace(netSel.mrid, 'section'); }}>{t('map.traceBtn')}</button>
+              </div>)}
+          </div>)}
+
+        <div className="nm-bl">
+          {legendOpen && (
+            <div className="nm-legend" id="nm-legend">
+              <div className="lp-kt">{t('map.keySev')}</div>
+              <div className="lp-kgrid">
+                {['critical', 'high', 'medium', 'low'].map((k) => (
+                  <span key={k} className="lp-krow"><span className="mk-inc lg-inc" style={{ '--c': SEVC[k] }} aria-hidden="true">{SEVL[k]}</span> {t(`map.sev.${k}`)}</span>
+                ))}
+              </div>
+              <div className="lp-kt">{t('map.keyCrew')}</div>
+              <div className="lp-kgrid">
+                {['available', 'in_transit', 'in_service', 'on_break'].map((k) => (
+                  <span key={k} className="lp-krow"><span className="lg-crew" aria-hidden="true"><span className={crewCls(k)} style={{ '--c': CREWC[k] }} /></span> {t(`map.key.${k}`)}</span>
+                ))}
+              </div>
+              <div className="lp-knote">{t('map.keyNote')}</div>
+            </div>)}
+          <button className="nm-ctrl" aria-expanded={legendOpen} aria-controls="nm-legend" onClick={() => setLegendOpen((v) => !v)}>{t('map.key')}</button>
+          <button className="nm-ctrl nm-layers" data-testid="layers-btn" onClick={openLayers} aria-label={tOr('map.layersBtn', 'Layers: open the layer sections')}><Icon name="map" size={15} /> {tOr('map.layers', 'Layers')}</button>
+        </div>
+        <div className="nm-br">
+          <button className="nm-ctrl" data-testid="fit-region" onClick={fitAll} title={tOr('map.fitRegionTitle', 'Fit the map to this region')}>{tOr('map.fitRegion', 'Fit to region')}</button>
+        </div>
       </div>
-    </>
+    </div>
   );
+}
+
+// One accordion section of the map side panel: header with count and All on / All off, body when open.
+function NmSection({ id, title, children, ctx }) {
+  const { secOpen, secCount, toggleSection, secAll } = ctx;
+    const open = !!secOpen[id], n = secCount[id];
+    return (
+      <section className={`nm-sec ${open ? 'open' : ''}`} data-section={id}>
+        <div className="nm-sec-h">
+          <button className="nm-sec-t" aria-expanded={open} aria-controls={`nm-sec-${id}`} onClick={() => toggleSection(id)}>
+            <span className="nm-chev" aria-hidden="true">{open ? '▾' : '▸'}</span>{title}
+            {n != null && <span className="lp-count">{Number(n).toLocaleString()}</span>}
+          </button>
+          {id !== 'dq' && (
+            <span className="nm-sec-all">
+              <button className="nm-mini" onClick={() => secAll(id, true)} aria-label={`${title}: all on`}>All on</button>
+              <button className="nm-mini" onClick={() => secAll(id, false)} aria-label={`${title}: all off`}>All off</button>
+            </span>)}
+        </div>
+        {open && <div className="nm-sec-b" id={`nm-sec-${id}`}>{children}</div>}
+      </section>);
 }
 
 // Side-panel list of crew trails: window picker, one row per crew, and an honest
