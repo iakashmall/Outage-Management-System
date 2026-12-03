@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { api } from '../lib/api.js';
+import { useLiveIncidents } from '../lib/liveIncidents.js';
 import { useT, t as tr, tOr } from '../lib/i18n.js';
 
 // Reuses the exact .ms-box / .ms-results / .ms-item CSS already proven by
@@ -17,7 +18,7 @@ const SEV_COLOR = { critical: '#c73a3a', high: '#9a5f15', medium: '#2f6fd6', low
 
 export default function IncidentSearch({ onOpen }) {
   useT();
-  const [all, setAll] = useState([]);
+  const all = useLiveIncidents(); // shared live list
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
@@ -26,7 +27,6 @@ export default function IncidentSearch({ onOpen }) {
   // No text: the live list (small). Text: search ALL incidents on the server, 250 ms after
   // typing stops -- this box used to download every incident ever on each app load.
   const [found, setFound] = useState(null);
-  useEffect(() => { api.incidents().then(setAll).catch(() => {}); }, []);
   useEffect(() => {
     const term = q.trim();
     if (!term) { setFound(null); return undefined; }
