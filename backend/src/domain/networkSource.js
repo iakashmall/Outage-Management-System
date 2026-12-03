@@ -99,14 +99,25 @@ export function components(g) {
 
 /** Energised / de-energised / not-connected for a source busbar (all in mRIDs, sorted). */
 export function classify(g, source) {
-  if (!g.eq.has(source)) return null;
-  const live = walkFrom(g, source);                          // through closed switches
-  const topo = walkFrom(g, source, { passOpen: true });      // as if every switch were closed
+  return classifyMany(g, [source]);
+}
+
+/** The same for several sources at once (one per substation): energised from ANY of them. */
+export function classifyMany(g, sources) {
+  const list = [...new Set(sources)];
+  if (!list.length || !list.every((s) => g.eq.has(s))) return null;
+  const live = new Set(), topo = new Set(), open = new Set();
+  for (const s of list) {
+    const l = walkFrom(g, s);                                 // through closed switches
+    for (const m of l.reached) live.add(m);
+    for (const m of l.openReached) open.add(m);
+    for (const m of walkFrom(g, s, { passOpen: true }).reached) topo.add(m); // as if every switch were closed
+  }
   const all = [...g.eq.keys()];
-  const energised = all.filter((m) => live.reached.has(m));
-  const deEnergised = all.filter((m) => !live.reached.has(m) && topo.reached.has(m));
-  const notConnected = all.filter((m) => !topo.reached.has(m));
-  return { energised, deEnergised, notConnected, openSwitchesReached: live.openReached.sort(cmpMrid) };
+  const energised = all.filter((m) => live.has(m));
+  const deEnergised = all.filter((m) => !live.has(m) && topo.has(m));
+  const notConnected = all.filter((m) => !topo.has(m));
+  return { energised, deEnergised, notConnected, openSwitchesReached: [...open].sort(cmpMrid) };
 }
 
 /** The path from `mrid` to `source` (closed switches only), in the shape /network/upstream returns. */
@@ -135,45 +146,182 @@ export function pathBetween(g, mrid, source) {
 async function loadGraph(region) {
   const eqRows = await db.any(`SELECT cim_mrid AS mrid, cim_class AS cls, asset_class AS "assetClass", name, normal_open AS "normalOpen",
       (geog IS NULL AND path_geog IS NULL) AS "noGeometry", rated_voltage_v, substation_id, raw_attrs->'derived'->'substation' AS derived
-    FROM network.conducting_equipment WHERE region = $1`, [region]);
+    FROM network.conducting_equipment WHERE region = $1 AND NOT is_superseded`, [region]);
   const tRows = await db.any(`SELECT e.cim_mrid AS eq, n.cim_mrid AS node FROM network.terminals t
     JOIN network.conducting_equipment e ON e.id = t.equipment_id
-    JOIN network.connectivity_nodes n ON n.id = t.connectivity_node_id WHERE t.region = $1`, [region]);
+    JOIN network.connectivity_nodes n ON n.id = t.connectivity_node_id WHERE t.region = $1 AND NOT t.is_superseded`, [region]);
   return { rows: eqRows, graph: buildGraph(eqRows, tRows) };
 }
 
 async function runKey(region) {
   const r = await db.oneOrNone(`SELECT id FROM network.import_runs WHERE region = $1 ORDER BY imported_at DESC, id DESC LIMIT 1`, [region]);
-  const c = await db.one(`SELECT (SELECT count(*) FROM network.conducting_equipment WHERE region = $1)::int e, (SELECT count(*) FROM network.terminals WHERE region = $1)::int t`, [region]);
+  const c = await db.one(`SELECT (SELECT count(*) FROM network.conducting_equipment WHERE region = $1 AND NOT is_superseded)::int e, (SELECT count(*) FROM network.terminals WHERE region = $1 AND NOT is_superseded)::int t`, [region]);
   return `${r ? r.id : 'none'}:${c.e}:${c.t}`;
 }
 
-/** Busbars with distance to each substation that has coordinates; the default per substation and overall. */
-export async function sourceCandidates(region) {
-  const subs = await db.any(`SELECT cim_mrid AS mrid, name, (geog IS NOT NULL) AS "hasCoordinates" FROM network.substations WHERE region = $1 ORDER BY cim_mrid`, [region]);
-  const bars = await db.any(`SELECT b.cim_mrid AS mrid, b.name, b.rated_voltage_v / 1000 AS "voltageKv", f.cim_mrid AS feeder, f.name AS "feederName",
+// A substation's candidate busbars are the busbars of its own data: in a region imported file by file (Haridwar) the
+// busbars of the same file (import_scope), elsewhere every busbar of the region. Distances are unrounded here.
+async function busbarsOf(cx, region, substationMrid) {
+  const rows = await cx.any(`SELECT b.cim_mrid AS mrid, b.name, b.rated_voltage_v / 1000 AS "voltageKv", f.cim_mrid AS feeder, f.name AS "feederName",
       ST_Y(ST_PointOnSurface(COALESCE(b.path_geog, b.geog)::geometry)) AS lat, ST_X(ST_PointOnSurface(COALESCE(b.path_geog, b.geog)::geometry)) AS lon,
-      COALESCE(b.path_geog, b.geog) AS g
-    FROM network.conducting_equipment b LEFT JOIN network.feeders f ON f.id = b.feeder_id
-    WHERE b.region = $1 AND b.asset_class = 'busbar' AND COALESCE(b.path_geog, b.geog) IS NOT NULL ORDER BY b.cim_mrid`, [region]);
-  if (!bars.length) {
-    return { region, supported: false, reason: 'This region has no busbars in its data, so there is no source to choose.', substations: subs.map((s) => ({ ...s, default: null, candidates: [], noSourceReason: 'no busbars' })), default: null, candidates: [] };
-  }
+      ST_Distance(s.geog, COALESCE(b.path_geog, b.geog)) AS d
+    FROM network.substations s
+    JOIN network.conducting_equipment b ON b.region = s.region AND NOT b.is_superseded AND b.asset_class = 'busbar'
+      AND COALESCE(b.path_geog, b.geog) IS NOT NULL AND b.import_scope IS NOT DISTINCT FROM s.import_scope
+    LEFT JOIN network.feeders f ON f.id = b.feeder_id
+    WHERE s.cim_mrid = $1 AND s.region = $2 AND NOT s.is_superseded ORDER BY b.cim_mrid`, [substationMrid, region]);
+  return rows.map((b) => ({ ...b, voltageKv: b.voltageKv == null ? null : Number(b.voltageKv), d: b.d == null ? null : Number(b.d) }));
+}
+
+const designationTable = async (cx = db) => (await cx.one("SELECT to_regclass('network.source_designations') IS NOT NULL AS ok")).ok;
+const designationOut = (r) => (r ? {
+  substation: r.substation_mrid, busbar: r.busbar_mrid, origin: r.origin, needsConfirmation: r.needs_confirmation, enabled: r.enabled !== false,
+  distanceM: r.distance_m == null ? null : round1(Number(r.distance_m)), reason: r.reason, designatedBy: r.designated_by, designatedAt: r.designated_at,
+  confirmedBy: r.confirmed_by, confirmedAt: r.confirmed_at, previousBusbar: r.previous_busbar_mrid,
+} : null);
+
+// One history row per change, in the caller's transaction. reason must be non-empty (the table checks it too).
+async function history(cx, { substation, region, change, before, after, reason, by }) {
+  await cx.none(`INSERT INTO network.source_designation_history (substation_mrid, region, change, old_busbar_mrid, new_busbar_mrid, old_origin, new_origin,
+      old_enabled, new_enabled, reason, changed_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+  [substation, region, change, before?.busbar_mrid ?? null, after?.busbar_mrid ?? null, before?.origin ?? null, after?.origin ?? null,
+    before ? before.enabled !== false : null, after ? after.enabled !== false : null, reason, by]);
+}
+
+/** The history of one substation's source designation, newest first. */
+export async function designationHistory(substation, limit = 50) {
+  if (!(await designationTable())) return [];
+  return db.any(`SELECT id, substation_mrid AS substation, region, change, old_busbar_mrid AS "oldBusbar", new_busbar_mrid AS "newBusbar", old_origin AS "oldOrigin",
+      new_origin AS "newOrigin", old_enabled AS "oldEnabled", new_enabled AS "newEnabled", reason, changed_by AS "changedBy", changed_at AS "changedAt"
+    FROM network.source_designation_history WHERE substation_mrid = $1 ORDER BY changed_at DESC, id DESC LIMIT $2`, [substation, limit]);
+}
+
+/** Busbars with distance to each substation that has coordinates; the default per substation and overall, and the persisted designations. */
+export async function sourceCandidates(region) {
+  const subs = await db.any(`SELECT cim_mrid AS mrid, name, (geog IS NOT NULL) AS "hasCoordinates" FROM network.substations WHERE region = $1 AND NOT is_superseded ORDER BY cim_mrid`, [region]);
+  const des = (await designationTable())
+    ? new Map((await db.any('SELECT * FROM network.source_designations WHERE region = $1', [region])).map((r) => [r.substation_mrid, designationOut(r)]))
+    : new Map();
   const out = [];
+  let anyBars = false;
   for (const s of subs) {
-    if (!s.hasCoordinates) { out.push({ ...s, default: null, candidates: [], noSourceReason: 'the substation has no coordinates, so no busbar can be nearest to it' }); continue; }
-    const d = await db.any(`SELECT b.cim_mrid AS mrid, ST_Distance(s.geog, COALESCE(b.path_geog, b.geog)) AS d
-      FROM network.substations s, network.conducting_equipment b WHERE s.cim_mrid = $1 AND s.region = $2 AND b.region = $2 AND b.asset_class = 'busbar' AND COALESCE(b.path_geog, b.geog) IS NOT NULL`, [s.mrid, region]);
-    const dist = new Map(d.map((x) => [x.mrid, Number(x.d)]));
-    const candidates = bars.map((b) => ({ mrid: b.mrid, name: b.name, voltageKv: b.voltageKv == null ? null : Number(b.voltageKv), feeder: b.feeder, feederName: b.feederName,
-      distanceM: round1(dist.get(b.mrid)), lat: b.lat, lon: b.lon })).sort((a, b) => a.distanceM - b.distanceM || cmpMrid(a.mrid, b.mrid));
-    // the rule uses the unrounded distance
-    const pick = pickSource(bars.map((b) => ({ mrid: b.mrid, voltageKv: b.voltageKv == null ? null : Number(b.voltageKv), distanceM: dist.get(b.mrid) })));
+    const bars = await busbarsOf(db, region, s.mrid);
+    if (bars.length) anyBars = true;
+    const designation = des.get(s.mrid) || null;
+    const candidates = bars.map((b) => ({ mrid: b.mrid, name: b.name, voltageKv: b.voltageKv, feeder: b.feeder, feederName: b.feederName,
+      distanceM: b.d == null ? null : round1(b.d), lat: b.lat, lon: b.lon }))
+      .sort((a, b) => (a.distanceM ?? Infinity) - (b.distanceM ?? Infinity) || cmpMrid(a.mrid, b.mrid));
+    if (!bars.length) { out.push({ ...s, default: null, candidates: [], designation, noSourceReason: 'no busbars in this substation\'s data' }); continue; }
+    // no coordinates: no nearest busbar, but an operator may still designate one of the substation's busbars
+    if (!s.hasCoordinates) { out.push({ ...s, default: null, candidates, designation, noSourceReason: 'the substation has no coordinates, so no busbar can be nearest to it' }); continue; }
+    const pick = pickSource(bars.map((b) => ({ mrid: b.mrid, voltageKv: b.voltageKv, distanceM: b.d }))); // the rule uses the unrounded distance
     const chosen = candidates.find((c) => c.mrid === pick.chosen.mrid);
-    out.push({ ...s, default: { ...chosen, reason: pick.reason, tiedWith: pick.tiedWith }, candidates, noSourceReason: null });
+    out.push({ ...s, default: { ...chosen, reason: pick.reason, tiedWith: pick.tiedWith }, candidates, designation, noSourceReason: null });
+  }
+  const designations = out.map((s) => s.designation).filter(Boolean);
+  // energisation uses the designations that have a busbar and are switched on (enabled) for everyone
+  const designatedSources = [...new Set(designations.filter((d) => d.enabled).map((d) => d.busbar).filter(Boolean))].sort(cmpMrid);
+  const extra = { designations, designatedSources, needsConfirmation: designations.filter((d) => d.needsConfirmation).length };
+  if (!anyBars) {
+    return { region, supported: false, reason: 'This region has no busbars in its data, so there is no source to choose.', substations: out, default: null, candidates: [], ...extra };
   }
   const first = out.find((s) => s.default);
-  return { region, supported: true, substations: out, default: first ? { ...first.default, substation: first.mrid, substationName: first.name } : null, candidates: first ? first.candidates : [] };
+  return { region, supported: true, substations: out, default: first ? { ...first.default, substation: first.mrid, substationName: first.name } : null, candidates: first ? first.candidates : [], ...extra };
+}
+
+/**
+ * Writes the auto-default source of every live substation of `region` (only `scope`'s, when given) into
+ * network.source_designations, inside the caller's transaction (the importer's). An operator's choice is kept while
+ * its busbar still exists; otherwise, and for a new substation, the nearest busbar is written as origin 'auto-default'
+ * with needs_confirmation = true. Designations of substations that are no longer loaded are deleted. Each change is
+ * written to network.source_designation_history by 'importer'.
+ */
+export async function designateDefaultSources(cx, region, { scope = null } = {}) {
+  if (!(await designationTable(cx))) return null;
+  const subs = await cx.any(`SELECT cim_mrid AS mrid, (geog IS NOT NULL) AS has FROM network.substations
+    WHERE region = $1 AND NOT is_superseded AND ($2::text IS NULL OR import_scope = $2) ORDER BY cim_mrid`, [region, scope]);
+  const out = [];
+  for (const s of subs) {
+    const bars = await busbarsOf(cx, region, s.mrid);
+    const pick = s.has && bars.length ? pickSource(bars.map((b) => ({ mrid: b.mrid, voltageKv: b.voltageKv, distanceM: b.d }))) : null;
+    const busbar = pick?.chosen.mrid ?? null;
+    const why = !bars.length ? 'no busbars in this substation\'s data' : !s.has ? 'the substation has no coordinates, so no busbar can be nearest to it; no source designated' : `nearest: ${pick.reason}`;
+    const cur = await cx.oneOrNone('SELECT * FROM network.source_designations WHERE substation_mrid = $1 FOR UPDATE', [s.mrid]);
+    let action;
+    if (cur && cur.region === region && cur.origin === 'operator' && bars.some((b) => b.mrid === cur.busbar_mrid)) action = 'kept-operator';
+    else if (cur && cur.region === region && cur.origin === 'auto-default' && cur.busbar_mrid === busbar) action = 'unchanged';
+    else {
+      const lostOperator = cur?.origin === 'operator';
+      const reason = lostOperator ? `the operator's busbar ${cur.busbar_mrid} is not in the imported data any more; ${why}` : why;
+      await cx.none(`INSERT INTO network.source_designations (substation_mrid, region, busbar_mrid, origin, needs_confirmation, distance_m, reason, designated_by, designated_at,
+          confirmed_by, confirmed_at, previous_busbar_mrid)
+        VALUES ($1, $2, $3, 'auto-default', true, $4, $5, 'importer', now(), NULL, NULL, $6)
+        ON CONFLICT (substation_mrid) DO UPDATE SET region = EXCLUDED.region, busbar_mrid = EXCLUDED.busbar_mrid, origin = 'auto-default', needs_confirmation = true,
+          distance_m = EXCLUDED.distance_m, reason = EXCLUDED.reason, designated_by = 'importer', designated_at = now(), confirmed_by = NULL, confirmed_at = NULL,
+          previous_busbar_mrid = EXCLUDED.previous_busbar_mrid`,
+      [s.mrid, region, busbar, pick ? pick.chosen.distanceM : null, reason, lostOperator ? cur.busbar_mrid : cur?.previous_busbar_mrid ?? null]);
+      const after = await cx.one('SELECT * FROM network.source_designations WHERE substation_mrid = $1', [s.mrid]);
+      await history(cx, { substation: s.mrid, region, change: cur ? 'auto-changed' : 'created', before: cur, after, reason, by: 'importer' });
+      action = cur ? 'changed' : 'created';
+    }
+    const now = designationOut(await cx.one('SELECT * FROM network.source_designations WHERE substation_mrid = $1', [s.mrid]));
+    out.push({ ...now, action });
+  }
+  // a substation that is no longer loaded (deleted by this import, or never live) keeps no designation
+  const gone = await cx.any(`DELETE FROM network.source_designations d WHERE d.region = $1
+    AND NOT EXISTS (SELECT 1 FROM network.substations s WHERE s.cim_mrid = d.substation_mrid AND s.region = $1 AND NOT s.is_superseded) RETURNING *`, [region]);
+  for (const g of gone) await history(cx, { substation: g.substation_mrid, region, change: 'removed', before: g, after: null, reason: 'the substation is no longer loaded', by: 'importer' });
+  return out;
+}
+
+export class DesignationError extends Error { constructor(status, code, message) { super(message); this.status = status; this.code = code; } }
+
+async function lockDesignation(t, region, substation) {
+  if (!(await designationTable(t))) throw new DesignationError(503, 'not_installed', 'network.source_designations does not exist: apply db/migrations/network_haridwar_cim.sql');
+  const sub = await t.oneOrNone('SELECT cim_mrid FROM network.substations WHERE cim_mrid = $1 AND region = $2 AND NOT is_superseded', [substation, region]);
+  if (!sub) throw new DesignationError(404, 'bad_substation', `${substation} is not a loaded substation of region ${region}`);
+  return t.oneOrNone('SELECT * FROM network.source_designations WHERE substation_mrid = $1 FOR UPDATE', [substation]);
+}
+
+/**
+ * An operator confirms the source busbar of a substation, or designates another busbar of that substation's data.
+ * Changing the busbar needs a non-empty reason; a confirmation without one is recorded as "confirmed by <who>".
+ */
+export async function setDesignation({ region, substation, busbar, by, reason = '' }) {
+  return db.tx('source-designation', async (t) => {
+    const cur = await lockDesignation(t, region, substation);
+    const bars = await busbarsOf(t, region, substation);
+    const bar = bars.find((b) => b.mrid === busbar);
+    if (!bar) throw new DesignationError(400, 'bad_busbar', `${busbar} is not a busbar of substation ${substation}'s data (choose one of: ${bars.map((b) => b.mrid).join(', ') || 'none'})`);
+    const confirming = !!cur && cur.busbar_mrid === busbar;
+    const why = String(reason || '').trim();
+    if (!confirming && !why) throw new DesignationError(400, 'reason_required', 'a reason is required to change the source busbar');
+    const text = why || `confirmed by ${by}`;
+    await t.none(`INSERT INTO network.source_designations (substation_mrid, region, busbar_mrid, origin, needs_confirmation, distance_m, reason, designated_by, designated_at,
+        confirmed_by, confirmed_at, previous_busbar_mrid)
+      VALUES ($1, $2, $3, 'operator', false, $4, $5, $6, now(), $6, now(), $7)
+      ON CONFLICT (substation_mrid) DO UPDATE SET region = EXCLUDED.region, busbar_mrid = EXCLUDED.busbar_mrid, origin = 'operator', needs_confirmation = false,
+        distance_m = EXCLUDED.distance_m, reason = EXCLUDED.reason, designated_by = EXCLUDED.designated_by, designated_at = now(),
+        confirmed_by = EXCLUDED.confirmed_by, confirmed_at = now(), previous_busbar_mrid = EXCLUDED.previous_busbar_mrid`,
+    [substation, region, busbar, bar.d, text, by, confirming ? cur.previous_busbar_mrid : cur?.busbar_mrid ?? null]);
+    const after = await t.one('SELECT * FROM network.source_designations WHERE substation_mrid = $1', [substation]);
+    await history(t, { substation, region, change: confirming ? 'confirmed' : 'chosen', before: cur, after, reason: text, by });
+    return { ...designationOut(after), action: confirming ? 'confirmed' : 'chosen' };
+  });
+}
+
+/** Switches a substation's source on or off for everyone (stored, audited). Off: its network is not energised. */
+export async function setSourceEnabled({ region, substation, enabled, by, reason = '' }) {
+  return db.tx('source-enabled', async (t) => {
+    const cur = await lockDesignation(t, region, substation);
+    if (!cur) throw new DesignationError(409, 'no_designation', `${substation} has no source designation yet`);
+    const on = enabled === true;
+    if ((cur.enabled !== false) === on) return { ...designationOut(cur), action: 'unchanged' };
+    await t.none('UPDATE network.source_designations SET enabled = $2 WHERE substation_mrid = $1', [substation, on]);
+    const after = await t.one('SELECT * FROM network.source_designations WHERE substation_mrid = $1', [substation]);
+    await history(t, { substation, region, change: on ? 'enabled' : 'disabled', before: cur, after, reason: String(reason || '').trim() || `switched ${on ? 'on' : 'off'} by ${by}`, by });
+    return { ...designationOut(after), action: on ? 'enabled' : 'disabled' };
+  });
 }
 
 const cache = new Map();
@@ -181,28 +329,37 @@ const CACHE_MAX = 40;
 function remember(key, value) { cache.set(key, value); if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value); return value; }
 export const _cacheSize = () => cache.size;
 
-/** Energisation from a source busbar; cached by import run (and row counts) and source. */
-export async function energisedSets(region, source) {
+const sourceList = (s) => [...new Set([].concat(s ?? []).flatMap((x) => String(x).split(',')).map((x) => x.trim()).filter(Boolean))].sort(cmpMrid);
+
+/** Energisation from one source busbar or several (energised from any); cached by import run (and row counts) and sources. */
+export async function energisedSets(region, sources) {
+  const list = sourceList(sources);
+  if (!list.length) return null;
   const rk = await runKey(region);
-  const key = `${region}|${rk}|${source}`;
+  const key = `${region}|${rk}|${list.join(',')}`;
   if (cache.has(key)) return { ...cache.get(key), cached: true };
   const { rows, graph } = await loadGraph(region);
-  const bar = rows.find((r) => r.mrid === source);
-  if (!bar || bar.assetClass !== 'busbar') return null;
-  const c = classify(graph, source);
+  const bars = list.map((m) => rows.find((r) => r.mrid === m));
+  if (bars.some((b) => !b || b.assetClass !== 'busbar')) return null;
+  const c = classifyMany(graph, list);
+  const brief = (b) => ({ mrid: b.mrid, name: b.name, voltageKv: b.rated_voltage_v == null ? null : Number(b.rated_voltage_v) / 1000 });
   const res = {
-    region, runKey: rk, source: { mrid: source, name: bar.name, voltageKv: bar.rated_voltage_v == null ? null : Number(bar.rated_voltage_v) / 1000 },
+    region, runKey: rk, source: brief(bars[0]), sources: bars.map(brief),
     counts: { total: graph.eq.size, energised: c.energised.length, deEnergised: c.deEnergised.length, notConnected: c.notConnected.length, openSwitchesReached: c.openSwitchesReached.length },
     energised: c.energised, deEnergised: c.deEnergised, notConnected: c.notConnected, openSwitchesReached: c.openSwitchesReached,
   };
   return { ...remember(key, res), cached: false };
 }
 
-export async function pathToSource(region, mrid, source) {
+/** The path from a device to the source that feeds it: with several sources, the first one that reaches it through closed
+ * switches, else the first one connected to it at all, else the first. */
+export async function pathToSource(region, mrid, sources) {
+  const list = sourceList(sources);
+  if (!list.length) return null;
   const { rows, graph } = await loadGraph(region);
-  const bar = rows.find((r) => r.mrid === source);
-  if (!bar || bar.assetClass !== 'busbar') return null;
-  return pathBetween(graph, mrid, source);
+  if (list.some((m) => { const b = rows.find((r) => r.mrid === m); return !b || b.assetClass !== 'busbar'; })) return null;
+  const pick = list.find((s) => walkFrom(graph, s).reached.has(mrid)) || list.find((s) => walkFrom(graph, s, { passOpen: true }).reached.has(mrid)) || list[0];
+  return { ...pathBetween(graph, mrid, pick), sourceChosen: pick, sourcesConsidered: list };
 }
 
 // The pieces other than the main one: by size, and whether they hold a substation bus node (the inferred Haridwar
@@ -228,7 +385,7 @@ export async function dataQuality(region) {
   const iso = rows.filter((r) => comp.get(r.mrid) !== main);
   const noGeo = rows.filter((r) => r.noGeometry);
   const cap = (list) => ({ count: list.length, items: list.slice(0, MAX_LIST), truncated: list.length > MAX_LIST });
-  const subsNoCoord = await db.any(`SELECT cim_mrid AS mrid, name FROM network.substations WHERE region = $1 AND geog IS NULL ORDER BY cim_mrid`, [region]);
+  const subsNoCoord = await db.any(`SELECT cim_mrid AS mrid, name FROM network.substations WHERE region = $1 AND NOT is_superseded AND geog IS NULL ORDER BY cim_mrid`, [region]);
   const derived = rows.filter((r) => r.derived).map((r) => ({ ...item(r), substation: r.derived.mrid, method: r.derived.method }));
   return {
     region, runKey: await runKey(region),
