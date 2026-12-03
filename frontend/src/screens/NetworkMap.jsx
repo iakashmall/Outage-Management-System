@@ -392,7 +392,25 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     mapRef.current = map;
     box.__omsMap = map; // test hook: lets a browser check read the map bounds
     setReady(true);
-    return () => { alive = false; map.remove(); mapRef.current = null; };
+    // Keep BOTH renderers the size of the box. The box's height is set after the map starts (fit() below,
+    // the docked panel, fonts), and L.maplibreGL does not resize its own canvas on Leaflet's invalidateSize:
+    // the basemap then stays at its first, shorter size and the bottom of the map is blank while the network
+    // lines (Leaflet's canvas) carry on below it.
+    let raf = 0;
+    const resizeAll = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (!alive) return;
+        map.invalidateSize({ pan: false });
+        try { gl?.getMaplibreMap()?.resize(); } catch { /* basemap removed */ }
+        try { gl?._update?.(); } catch { /* older plugin */ }
+      });
+    };
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(resizeAll) : null;
+    ro?.observe(box);
+    map.on('resize', resizeAll);
+    resizeAll();
+    return () => { alive = false; cancelAnimationFrame(raf); ro?.disconnect(); map.remove(); mapRef.current = null; };
   }, [regionList === null]); // eslint-disable-line -- the map box exists only once the regions have loaded
 
   // fit the region's box: on open (Dehradun, every time) and on every region switch
@@ -923,6 +941,13 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                 {sourceInfo?.supported && (<>
                   <label className={`lp-row ${srcOn ? 'on' : ''}`}><input type="checkbox" checked={srcOn} onChange={() => setSrcOn((v) => !v)} aria-label={tOr('map.useSource', 'Colour by energisation')} data-testid="source-switch" />
                     <span className="lp-label">{tOr('map.useSource', 'Colour by energisation')} <span className="lp-hidden">{tOr('map.useSourceSub', 'view only, this browser')}</span></span></label>
+                  {srcRows.length > 0 && (!canDesignate || !canToggle) && (
+                    <div className="lp-lock" role="note" data-testid="source-lock-note">
+                      <span aria-hidden="true">🔒</span>
+                      <span>{(!canToggle ? tOr('map.lockAll', 'View only: changing a source needs the DMS operator or system admin role; switching it in or out of service needs the OMS operator role or higher.')
+                        : tOr('map.lockDesignate', 'Confirming or changing a source busbar needs the DMS operator or system admin role. You can still switch a source in or out of service and use the what-if and display options.'))}
+                        {' '}{tOr('map.lockYou', 'Your roles: {roles}.').replace('{roles}', myRoles.filter((r) => !r.startsWith('default-roles')).join(', ') || '—')}</span>
+                    </div>)}
                   {srcRows.map(({ sub, d, mrid, bar, enabled }) => (
                     <div key={sub.mrid} className="lp-src-info" data-testid="source-info" data-substation={sub.mrid} data-origin={d?.origin || (mrid ? 'nearest' : 'none')}
                       data-needs-confirmation={d?.needsConfirmation ? '1' : '0'} data-enabled={enabled ? '1' : '0'} data-busbar={mrid || ''}>
@@ -938,7 +963,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                       {d && mrid && (
                         <label className={`lp-row ${enabled ? 'on' : ''}`} title={canToggle ? undefined : tOr('map.srcToggleRole', 'Needs oms_operator, dms_operator or system_admin')}>
                           <input type="checkbox" checked={enabled} disabled={!canToggle || srcBusy === sub.mrid} data-testid="source-enabled" onChange={() => setInService(sub.mrid, !enabled)} />
-                          <span className="lp-label">{tOr('map.srcInService', 'Source in service (saved, all users)')}</span></label>)}
+                          <span className="lp-label">{tOr('map.srcInService', 'Source in service (saved, all users)')}{!canToggle && <span className="lp-lock-tag"> 🔒 {tOr('map.lockTag', 'role needed')}</span>}</span></label>)}
                       {mrid && (
                         <label className={`lp-row ${whatIfOff.has(sub.mrid) ? 'on' : ''}`}>
                           <input type="checkbox" checked={whatIfOff.has(sub.mrid)} data-testid="source-whatif"
@@ -946,9 +971,10 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                           <span className="lp-label">{tOr('map.srcWhatIf', 'What-if: treat as off (not saved)')}</span></label>)}
                       {d?.needsConfirmation && mrid && (
                         <button type="button" className="lp-btn" data-testid="source-confirm" disabled={!canDesignate || srcBusy === sub.mrid}
-                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')} onClick={() => designate(sub.mrid, mrid)}>{tOr('map.srcConfirm', 'Confirm this source')}</button>)}
+                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')} onClick={() => designate(sub.mrid, mrid)}>{!canDesignate && '🔒 '}{tOr('map.srcConfirm', 'Confirm this source')}</button>)}
                       {(sub.candidates || []).length > 0 && (<>
-                        <input className="lp-select" type="text" data-testid="source-reason" placeholder={tOr('map.srcReason', 'Reason (required to change the busbar)')}
+                        <input className="lp-select" type="text" data-testid="source-reason" placeholder={canDesignate ? tOr('map.srcReason', 'Reason (required to change the busbar)') : `🔒 ${tOr('map.srcReasonLocked', 'Needs DMS operator or system admin')}`}
+                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')}
                           value={srcReason[sub.mrid] || ''} disabled={!canDesignate} onChange={(e) => setSrcReason((v) => ({ ...v, [sub.mrid]: e.target.value }))} />
                         <select className="lp-select" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={mrid || ''} disabled={!canDesignate || srcBusy === sub.mrid}
                           title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')}
