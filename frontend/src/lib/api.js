@@ -177,7 +177,9 @@ export const api = {
   networkWhatIf: (body) => req('POST', '/network/whatif', body),                               // OMS-05: { assumedOpen, sourceMrid? }
   
   network: () => req('GET', '/network'),
+  // The last 24 h plus every complaint on an open incident (the server's default view).
   complaints: () => req('GET', '/complaints'),
+  complaintsBefore: (before) => req('GET', `/complaints?${new URLSearchParams({ before, hours: 24 * 31 })}`),
   complaintTrace: (qid) => req('GET', `/complaints/${qid}/trace`),
   simulateComplaint: () => req('POST', '/complaints/simulate'),
   scadaLinks: () => req('GET', '/scada/links'),   // live DNP3 feed status (header badge)

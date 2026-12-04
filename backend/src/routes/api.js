@@ -791,8 +791,15 @@ const CALL_ROLES = ['call_centre_attendant', 'oms_operator', 'system_admin'];
 api.get('/calls/areas', (req, res) =>
   res.json(netSubstations.map((s) => ({ value: s.name, label: cleanSubstation(s.name) }))));
 
+// TCS list: the last LIST_RECENT_HOURS (24), every call still waiting for an incident however old, and every
+// call on an unfinished incident. It used to load every call, every incident and every notification ever, on
+// each TCS reload. Now only the incidents and callbacks of the listed calls are read.
 api.get('/calls', async (req, res) => {
-  const [calls, incidents, callbacks] = await Promise.all([repo.calls(), repo.incidents(), repo.callbacks()]);
+  const calls = await repo.callsLive({ hours: listHours() });
+  const [incidents, callbacks] = await Promise.all([
+    repo.incidentsByIds([...new Set(calls.map((c) => c.linked_id).filter(Boolean))]),
+    repo.callbacksFor(calls.map((c) => c.id)),
+  ]);
   const byId = new Map(incidents.map((i) => [i.id, i]));
   const sentAt = new Map(callbacks.filter((n) => ['logged', 'sent'].includes(n.status)).map((n) => [n.contact_ref, n.ts]));
   res.json(calls.map((c) => {
@@ -820,9 +827,9 @@ api.post('/calls', requireRole(...CALL_ROLES), intakeRateLimit, validate(validat
 });
 
 api.post('/calls/:id/reject', requireRole(...CALL_ROLES), async (req, res) => {
-  const call = (await repo.calls()).find((c) => c.id === req.params.id);
+  const call = await repo.call(req.params.id);
   if (!call) return res.status(404).json({ error: 'not found' });
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  const reason =typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   if (reason.length < 3 || reason.length > 500) return res.status(400).json({ error: 'reason is required (3-500 characters)' });
   if (call.linked_id) return res.status(409).json({ error: 'call is already linked to an incident' });
   if (call.status === 'rejected') return res.status(409).json({ error: 'call is already rejected' });
@@ -835,8 +842,7 @@ api.post('/calls/:id/reject', requireRole(...CALL_ROLES), async (req, res) => {
 });
 
 api.post('/calls/:id/to-incident', requireRole('oms_operator', 'system_admin'), async (req, res) => {
-  const calls = await repo.calls();
-  const call = calls.find(c => c.id === req.params.id);
+  const call = await repo.call(req.params.id);
   if (!call) return res.status(404).json({ error: 'not found' });
   const id = await repo.nextIncidentId();
   const opened = new Date().toISOString();
@@ -857,7 +863,16 @@ api.post('/calls/:id/to-incident', requireRole('oms_operator', 'system_admin'), 
 // The intake itself (burst-safe, idempotent, one transaction) is realtime/complaintIntake.js.
 export { pickIncident };
 
-api.get('/complaints', async (req, res) => res.json(await repo.complaints()));
+// Complaints screen: the last LIST_RECENT_HOURS (24) plus every complaint on an unfinished incident, newest
+// first, at most ?limit (default 1000, max 5000); ?before=<ISO time> pages further back. The table only grows.
+api.get('/complaints', async (req, res) => {
+  const limit = intParam(req.query.limit, 1000, 5000);
+  const before = req.query.before && !Number.isNaN(Date.parse(req.query.before)) ? new Date(req.query.before).toISOString() : null;
+  const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
+  const rows = await repo.complaintsLive({ hours, limit, before });
+  res.set({ 'X-List-Truncated': String(rows.length >= limit), 'Access-Control-Expose-Headers': 'X-List-Truncated' });
+  res.json(rows);
+});
 
 // REST intake used by the external complaint service. Call-centre, operator
 // or admin role (an external service needs a service account with one of them).
