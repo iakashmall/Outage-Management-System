@@ -54,6 +54,8 @@ async function download(path, fallbackName, body) {
   URL.revokeObjectURL(url);
 }
 const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== '' && v != null));
+// Daily reports in the client's formats (SAIFI/SAIDI, supply hours): JSON for the screen, .xlsx in the client's layout.
+const exportDailyReport = (kind, date) => download(`/reports/daily/${kind}?${new URLSearchParams({ date, format: 'xlsx' })}`, `${date}_${kind}.xlsx`);
 const exportStandardReport = (kind, params = {}) => download(`/reports/standard/${kind}?${new URLSearchParams({ ...clean(params), format: 'csv' })}`, `${kind}-report.csv`);
 const exportFeederKpi = (params = {}) => download(`/analytics/feeder-kpi/export?${new URLSearchParams(params)}`, 'feeder-kpi.csv');
 const exportFeederKpiPdf = (params = {}, feeders = []) => {
@@ -126,6 +128,9 @@ export const api = {
   indicators: () => req('GET', '/indicators'),
   monthly: () => req('GET', '/analytics/monthly'),
   exportReliabilityReport,
+  dailyReportsInfo: () => req('GET', '/reports/daily'),
+  dailyReport: (kind, date) => req('GET', `/reports/daily/${kind}?${new URLSearchParams({ date })}`),
+  exportDailyReport,
   standardReport: (kind, params = {}) => req('GET', `/reports/standard/${kind}?${new URLSearchParams(clean(params))}`),
   exportStandardReport,
   uptime: () => req('GET', '/uptime'),
