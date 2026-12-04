@@ -837,6 +837,13 @@ async function migrateIntake(cx) {
     CREATE INDEX IF NOT EXISTS idx_incidents_resolved_at ON incidents (resolved_at DESC) WHERE resolved_at IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_alarms_ts ON alarms (ts DESC);
     CREATE INDEX IF NOT EXISTS idx_alarms_unacked_ts ON alarms (ts DESC) WHERE ack = 0;
+    -- Complaints and TCS screens (repo.complaintsLive / callsLive / callbacksFor)
+    CREATE INDEX IF NOT EXISTS idx_complaints_ts ON complaints (ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_complaints_incident ON complaints (incident_id);
+    CREATE INDEX IF NOT EXISTS idx_trouble_calls_ts ON trouble_calls (ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_trouble_calls_linked ON trouble_calls (linked_id);
+    CREATE INDEX IF NOT EXISTS idx_trouble_calls_unassigned ON trouble_calls (ts DESC) WHERE status = 'unassigned';
+    CREATE INDEX IF NOT EXISTS idx_notifications_contact ON notifications (contact_ref, ts) WHERE contact_ref IS NOT NULL;
   `);
   // Canonical feeder / substation identity for the D2 merge rule (G9).
   const { migrateNetworkIdentity } = await import('./networkIdentity.js');

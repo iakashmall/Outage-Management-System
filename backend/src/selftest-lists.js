@@ -181,10 +181,52 @@ const server = app.listen(0, async () => {
     await Promise.all(Array.from({ length: 50 }, () => call('GET', '/incidents')));
     check('50 screens reloading after one event: one build', listCacheStats.builds - b1 <= 1, `builds=${listCacheStats.builds - b1}`);
 
+    console.log('-- complaints');
+    const addComplaint = (qid, tsAgo, incidentId) => db.none(
+      `INSERT INTO complaints (qid, customer, category, incident_id, action, ts) VALUES ($1, 'lists selftest', 'No Supply', $2, 'merged', $3)`,
+      [qid, incidentId, ago(tsAgo)]);
+    await addComplaint('LST-C-RECENT', 3600e3, 'LST-CLOSED-OLD');
+    await addComplaint('LST-C-OLD-OPEN', 10 * DAY, 'LST-OPEN-OLD');
+    await addComplaint('LST-C-OLD-DONE', 10 * DAY, 'LST-CLOSED-OLD');
+    r = await call('GET', '/complaints');
+    got = ids(r.body.map((x) => ({ id: x.qid })));
+    check('GET /complaints -> 200, an array', r.status === 200 && Array.isArray(r.body));
+    check('complaints: keeps one from the last hour', got.has('LST-C-RECENT'));
+    check('complaints: keeps a 10-day-old one on an incident that is still open', got.has('LST-C-OLD-OPEN'));
+    check('complaints: leaves out a 10-day-old one on a closed incident', !got.has('LST-C-OLD-DONE'));
+    check('complaints: newest first', r.body.every((x, i, a) => i === 0 || a[i - 1].ts >= x.ts));
+    r = await call('GET', `/complaints?before=${encodeURIComponent(ago(5 * DAY))}&hours=744`);
+    check('complaints: ?before with a wider window reaches the 10-day-old closed one', r.body.some((x) => x.qid === 'LST-C-OLD-DONE') && r.body.every((x) => Date.parse(x.ts) < Date.now() - 5 * DAY));
+    r = await call('GET', '/complaints?limit=1');
+    check('complaints: ?limit caps the list and says so', r.body.length === 1 && r.headers.get('x-list-truncated') === 'true');
+
+    console.log('-- trouble calls');
+    const addCall = (id, tsAgo, status, linked) => db.none(
+      `INSERT INTO trouble_calls (id, customer, address, category, status, linked_id, ts) VALUES ($1, 'lists selftest', 'somewhere', 'No Supply', $2, $3, $4)`,
+      [id, status, linked, ago(tsAgo)]);
+    await addCall('LST-CALL-RECENT', 3600e3, 'incident', 'LST-NEW');
+    await addCall('LST-CALL-WAITING', 20 * DAY, 'unassigned', null);
+    await addCall('LST-CALL-OLD-OPEN', 10 * DAY, 'incident', 'LST-OPEN-OLD');
+    await addCall('LST-CALL-OLD-DONE', 10 * DAY, 'incident', 'LST-CLOSED-OLD');
+    await db.none(`INSERT INTO notifications (id, incident_id, channel, status, ts, contact_ref) VALUES ('LST-N1', 'LST-NEW', 'sms', 'sent', $1, 'LST-CALL-RECENT')`, [ago(60e3)]);
+    r = await call('GET', '/calls');
+    const byCall = new Map(r.body.map((c) => [c.id, c]));
+    check('GET /calls -> 200, an array', r.status === 200 && Array.isArray(r.body));
+    check('calls: keeps one from the last hour, with its incident status and callback time',
+      byCall.get('LST-CALL-RECENT')?.incident_status === 'dispatched' && !!byCall.get('LST-CALL-RECENT')?.callback_at, JSON.stringify(byCall.get('LST-CALL-RECENT')));
+    check('calls: keeps a 20-day-old call still waiting for an incident (Unassigned)', byCall.get('LST-CALL-WAITING')?.state === 'Unassigned');
+    check('calls: keeps a 10-day-old call on an open incident', byCall.get('LST-CALL-OLD-OPEN')?.incident_status === 'open');
+    check('calls: leaves out a 10-day-old call on a closed incident', !byCall.has('LST-CALL-OLD-DONE'));
+    r = await call('POST', '/calls/LST-CALL-WAITING/reject', { reason: 'lists selftest' });
+    check('calls: reject finds an old call by id (single-row lookup)', r.status === 200 && r.body.status === 'rejected', String(r.status));
+    r = await call('POST', '/calls/NO-SUCH-CALL/reject', { reason: 'lists selftest' });
+    check('calls: an unknown call -> 404', r.status === 404, String(r.status));
+
     console.log('-- indexes');
-    const idx = (await db.any(`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema()
-      AND indexname IN ('idx_incidents_opened_at','idx_incidents_resolved_at','idx_alarms_ts','idx_alarms_unacked_ts')`)).map((x) => x.indexname);
-    check('the four list indexes exist', idx.length === 4, JSON.stringify(idx));
+    const want = ['idx_incidents_opened_at', 'idx_incidents_resolved_at', 'idx_alarms_ts', 'idx_alarms_unacked_ts',
+      'idx_complaints_ts', 'idx_complaints_incident', 'idx_trouble_calls_ts', 'idx_trouble_calls_linked', 'idx_trouble_calls_unassigned', 'idx_notifications_contact'];
+    const idx = (await db.any(`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND indexname = ANY($1)`, [want])).map((x) => x.indexname);
+    check(`the ${want.length} list indexes exist`, idx.length === want.length, JSON.stringify(want.filter((w) => !idx.includes(w))));
   } catch (err) {
     fails++;
     console.log('  [FAIL] threw:', err.stack || err.message);

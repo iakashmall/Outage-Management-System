@@ -412,6 +412,20 @@ export const repo = {
      FROM complaints ORDER BY ts DESC`,
     { key: process.env.ENCRYPTION_KEY }
   ),
+  // What the Complaints screen needs (the table only grows): the last `hours`, plus every complaint on an
+  // incident that is not finished, newest first, at most `limit`; `before` (ISO) pages further back.
+  complaintsLive: ({ hours = 24, limit = 1000, before = null } = {}) => db.any(
+    `SELECT qid, external_id, customer,
+       safe_decrypt_text(phone, $/key/) AS phone,
+       address, category, lat, lon, dt_id, feeder, substation, incident_id, action, ts
+     FROM complaints c
+     WHERE ($/before/::timestamptz IS NULL OR c.ts < $/before/::timestamptz)
+       AND (c.ts > now() - make_interval(hours => $/hours/)
+            OR c.incident_id IN (SELECT id FROM incidents WHERE status NOT IN ('resolved','closed','cancelled')))
+     ORDER BY c.ts DESC
+     LIMIT $/limit/`,
+    { key: process.env.ENCRYPTION_KEY, hours, limit, before }
+  ),
   complaint: (qid, cx = db) => cx.oneOrNone(
     `SELECT qid, external_id, customer,
        safe_decrypt_text(phone, $/key/) AS phone,
@@ -621,6 +635,17 @@ export const repo = {
 
   // ---- trouble calls
   calls: () => db.any('SELECT * FROM trouble_calls ORDER BY ts DESC'),
+  call: (id) => db.oneOrNone('SELECT * FROM trouble_calls WHERE id = $1', [id]),
+  // What the TCS screen needs (the table only grows): the last `hours`, every call still waiting for an
+  // incident however old (status 'unassigned'), and every call on an unfinished incident; newest first.
+  callsLive: ({ hours = 24, limit = 2000 } = {}) => db.any(
+    `SELECT * FROM trouble_calls t
+      WHERE t.ts > now() - make_interval(hours => $1)
+         OR t.status = 'unassigned'
+         OR t.linked_id IN (SELECT id FROM incidents WHERE status NOT IN ('resolved','closed','cancelled'))
+      ORDER BY t.ts DESC
+      LIMIT $2`, [hours, limit]),
+  incidentsByIds: (ids) => (ids.length ? db.any('SELECT * FROM incidents WHERE id = ANY($1)', [ids]) : Promise.resolve([])),
   createCall: async (c) => {
     await db.none(`INSERT INTO trouble_calls (id,customer,phone,address,category,status,linked_id,ts,area)
       VALUES ($/id/,$/customer/,$/phone/,$/address/,$/category/,$/status/,$/linked_id/,$/ts/,$/area/)`, { area: null, ...c });
@@ -1003,6 +1028,11 @@ export const repo = {
   callbacks: () => db.any(
     `SELECT DISTINCT ON (contact_ref) contact_ref, incident_id, status, ts
      FROM notifications WHERE contact_ref IS NOT NULL AND kind IS DISTINCT FROM 'escalation' ORDER BY contact_ref, ts ASC`),
+  // The same, for these contacts only (the TCS list): uses the per-contact index instead of every notification.
+  callbacksFor: (refs) => (refs.length ? db.any(
+    `SELECT DISTINCT ON (contact_ref) contact_ref, incident_id, status, ts
+     FROM notifications WHERE contact_ref = ANY($1) AND kind IS DISTINCT FROM 'escalation' ORDER BY contact_ref, ts ASC`, [refs])
+    : Promise.resolve([])),
   callbacksForIncident: (incidentId) => db.any(
     "SELECT * FROM notifications WHERE incident_id=$1 AND contact_ref IS NOT NULL AND kind IS DISTINCT FROM 'escalation' ORDER BY ts ASC", [incidentId]),
   saveMonthlySnapshot: async (monthKey, indices) => {
