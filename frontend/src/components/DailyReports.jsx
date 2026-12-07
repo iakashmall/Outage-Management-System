@@ -35,9 +35,12 @@ export default function DailyReports() {
   };
 
   const supply = kind === 'supply-hours';
-  const rows = (rep?.rows || []).filter((r) => !onlyOutages || r.total.saifi > 0 || r.total.saidi > 0);
-  const withOutages = (rep?.rows || []).filter((r) => r.total.saifi > 0 || r.total.saidi > 0).length;
-  const s = rep?.summary;
+  // Only data of the report on screen: right after a switch the previous report's data is still in state
+  // until the new one arrives, and SAIFI/SAIDI rows have no supply-hours fields.
+  const cur = rep && rep.kind === kind && rep.date === date ? rep : null;
+  const rows = (cur?.rows || []).filter((r) => !onlyOutages || r.total.saifi > 0 || r.total.saidi > 0);
+  const withOutages = (cur?.rows || []).filter((r) => r.total.saifi > 0 || r.total.saidi > 0).length;
+  const s = cur?.summary;
 
   return (
     <div className="card" data-testid="daily-reports">
@@ -51,7 +54,7 @@ export default function DailyReports() {
           <label className="muted" style={{ fontSize: 13 }}>{t('dr.date')}{' '}
             <input type="date" value={date} max={new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)} onChange={(e) => e.target.value && setDate(e.target.value)} />
           </label>
-          <button className="btn btn-primary" disabled={!rep || busy} onClick={download} data-testid="daily-download">
+          <button className="btn btn-primary" disabled={!cur || busy} onClick={download} data-testid="daily-download">
             {busy ? t('dr.preparing') : t('dr.download')}
           </button>
         </div>
@@ -62,8 +65,8 @@ export default function DailyReports() {
             {t('dr.registerLine', { n: info.register.feeders, c: int(Number(info.register.consumers)), f: info.register.source_file || '—' })}
           </p>)}
         {err && <div className="lp-lock" role="alert">{err}</div>}
-        {!rep && !err && <p className="muted">{t('dr.loading')}</p>}
-        {rep && (<>
+        {!cur && !err && <p className="muted">{t('dr.loading')}</p>}
+        {cur && (<>
           {/* Summary block, as at the bottom of the client's sheet */}
           {!supply && s && (
             <table className="tbl" style={{ maxWidth: 560, marginBottom: 12 }} data-testid="daily-summary">
@@ -76,18 +79,18 @@ export default function DailyReports() {
                 <tr><td><b>Hrs.</b></td><td>{s.hrs.planned.saifi}</td><td>{s.hrs.planned.saidi}</td><td>{s.hrs.unplanned.saifi}</td><td>{s.hrs.unplanned.saidi}</td><td>{s.hrs.total.saifi}</td><td>{s.hrs.total.saidi}</td></tr>
               </tbody>
             </table>)}
-          {supply && rep.supplyTotals && (
-            <p style={{ margin: '0 0 12px' }} data-testid="daily-avg-supply"><b>{t('dr.avgSupply')}:</b> {rep.supplyTotals.avgText}</p>)}
+          {supply && cur.supplyTotals && (
+            <p style={{ margin: '0 0 12px' }} data-testid="daily-avg-supply"><b>{t('dr.avgSupply')}:</b> {cur.supplyTotals.avgText}</p>)}
           <p className="muted" style={{ margin: '0 0 8px', fontSize: 12.5 }}>
-            {t('dr.counts', { n: rep.rows.length, o: withOutages, c: int(rep.totals.consumers) })}{' '}
+            {t('dr.counts', { n: cur.rows.length, o: withOutages, c: int(cur.totals.consumers) })}{' '}
             <label style={{ marginLeft: 10 }}><input type="checkbox" checked={onlyOutages} onChange={() => setOnlyOutages((v) => !v)} /> {t('dr.onlyOutages')}</label>
           </p>
-          {rep.unmatched?.length > 0 && (
+          {cur.unmatched?.length > 0 && (
             <div className="lp-lock" role="note" data-testid="daily-unmatched">
               <span aria-hidden="true">⚠</span>
-              <span>{t('dr.unmatched', { n: rep.unmatched.length })}{' '}
-                {rep.unmatched.slice(0, 8).map((u) => `${u.id} (${u.feeder || '—'}${u.substation ? ', ' + u.substation : ''})`).join('; ')}
-                {rep.unmatched.length > 8 ? ' …' : ''}</span>
+              <span>{t('dr.unmatched', { n: cur.unmatched.length })}{' '}
+                {cur.unmatched.slice(0, 8).map((u) => `${u.id} (${u.feeder || '—'}${u.substation ? ', ' + u.substation : ''})`).join('; ')}
+                {cur.unmatched.length > 8 ? ' …' : ''}</span>
             </div>)}
           <div style={{ overflow: 'auto', maxHeight: '60vh', border: '1px solid var(--line)', borderRadius: 10 }}>
             <table className="tbl" style={{ fontSize: 12, whiteSpace: 'nowrap' }} data-testid="daily-table">
@@ -120,7 +123,7 @@ export default function DailyReports() {
                     <td>{r.total.saifi}</td><td>{r.total.saidiText}</td>
                     <td>{int(r.weighted.plannedFreq)}</td><td>{n2(r.weighted.plannedDur)}</td><td>{int(r.weighted.unplannedFreq)}</td>
                     <td>{n2(r.weighted.unplannedDur)}</td><td>{int(r.weighted.totalFreq)}</td><td>{n2(r.weighted.totalDur)}</td>
-                    {supply && <td>{r.supply.text}</td>}
+                    {supply && <td>{r.supply?.text ?? ''}</td>}
                   </tr>))}
                 {!rows.length && <tr><td colSpan={supply ? 28 : 26} className="empty">{t('dr.noRows')}</td></tr>}
               </tbody>
