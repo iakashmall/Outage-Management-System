@@ -13,6 +13,7 @@ function redactUrl(raw) {
 }
 console.log('DATABASE_URL loaded as:', redactUrl(process.env.DATABASE_URL));
 import express from 'express';
+import compression from 'compression';
 import cors from 'cors';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -193,6 +194,14 @@ if (!RUNS_HTTP_API) {
     await startBackgroundJobs('listening');
   });
 } else {
+  // gzip every JSON answer over 1 KB for a client that accepts it (browsers, the crew app, Caddy):
+  // the storm-size incident list is 1.25 MB raw and ~90 KB gzipped. The map proxy streams tiles
+  // that are already compressed, so it is left alone; the shared screen lists arrive pre-gzipped
+  // (infra/listCache.js) and carry Content-Encoding, which this middleware skips.
+  app.use(compression({
+    threshold: 1024,
+    filter: (req, res) => !req.path.startsWith('/api/map') && compression.filter(req, res),
+  }));
   mountIntakeParsers(app); // 64 KB on complaints, SCADA and calls; must come before the app-wide parser
   app.use(express.json({ limit: '12mb' })); // photo uploads need the large limit
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -203,7 +212,8 @@ if (!RUNS_HTTP_API) {
     res.status(h.status === 'down' ? 503 : 200).json(h);
   });
   app.get('/api/health/ready', async (req, res) => {
-    try { await repo.incidents(); res.json({ status: 'ready' }); }
+    // A cheap read of the incidents table (was: load every incident).
+    try { await db.any('SELECT 1 FROM incidents LIMIT 1'); res.json({ status: 'ready' }); }
     catch (e) { res.status(503).json({ status: 'not ready', error: e.message }); }
   });
   // Public, no-login outage status lookup for customers.
@@ -213,7 +223,9 @@ if (!RUNS_HTTP_API) {
       // only active incidents, only safe public fields (domain/publicStatus.js);
       // planned outages (OMS-01) are labelled as planned, with their window
       const planned = new Map((await repo.plannedOutages()).map((p) => [p.incident_id, p]));
-      const safe = publicOutages(await repo.incidents(), planned, { ref, zone });
+      // The live view holds every unfinished incident (all publicOutages shows); it used to load every
+      // incident ever, on a page any customer can hit during a storm.
+      const safe = publicOutages(await repo.incidentsLive({ hours: 1 }), planned, { ref, zone });
       res.json({ count: safe.length, outages: safe });
     } catch (e) {
       res.status(500).json({ error: 'lookup failed' });

@@ -15,6 +15,7 @@ import { api } from '../lib/api.js';
 import { useLiveRefresh, toast, SrTable, RowButton, focusAfter } from '../lib/ui.jsx';
 import FeederKpiPanel from '../components/FeederKpiPanel.jsx';
 import StandardReports from '../components/StandardReports.jsx';
+import DailyReports from '../components/DailyReports.jsx';
 import ReportBuilder from '../components/ReportBuilder.jsx';
 import { useT, tOr, locale, t as tr } from '../lib/i18n.js';
 // ─────────────────────────────────────────────────────────────
@@ -263,14 +264,15 @@ export default function Analytics() {
   const load = () => {
     api.indicators().then(setInd);
     api.monthly().then((m) => setMonthly(m.saidi || []));
-    api.incidents().then(setInc);
+    api.incidentsAll().then(setInc); // history: drill-downs by zone and period
     api.mttr().then(setMttr);
     api.slaCompliance().then(setSla);
     api.crewProductivity().then(setCrewProd);
     api.outageFrequency().then(setOutageFreq);
   };
   useEffect(() => { load(); }, []);
-  useLiveRefresh(['oms.indices.updated', 'oms.incident.updated', 'oms.incident.created'], load);
+  // Reloads the full incident history (heavy): at most every 30 s, however many events arrive.
+  useLiveRefresh(['oms.indices.updated', 'oms.incident.updated', 'oms.incident.created'], load, { throttleMs: 30000 });
 
   const feeders = useMemo(() => {
     const map = {};
@@ -341,6 +343,7 @@ export default function Analytics() {
   const showFunctional = role === 'functional';
 
   const TABS = [
+    { key: 'daily',      label: t('an.tab.daily'), show: true },
     { key: 'reports',    label: t('an.tab.reports'), show: true },
     { key: 'builder',    label: t('an.tab.builder'), show: true },
     { key: 'kpi',        label: t('an.tab.kpi'), show: true },
@@ -1005,6 +1008,7 @@ export default function Analytics() {
           </div>
         </div>
       )}
+      {activeTab === 'daily' && <DailyReports />}
       {activeTab === 'reports' && <StandardReports />}
       {activeTab === 'builder' && <ReportBuilder />}
       {activeTab === 'pfc' && <FeederKpiPanel />} 

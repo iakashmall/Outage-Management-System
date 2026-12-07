@@ -3,12 +3,16 @@ import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { repo } from '../infra/repo.js';
+import { sendCachedList, clearListCache } from '../infra/listCache.js';
 import { requireRole } from './auth.js';
 import { bus, TOPICS } from '../domain/bus.js';     
 import { canTransition, nextStates, LABELS } from '../domain/lifecycle.js';
 import { computeIndices, computePlannedIndices, computeMTTR, computeSLACompliance, computeCrewProductivity, computeOutageFrequency } from '../domain/indices.js';
 import { buildCsv, buildPdf } from '../domain/reports.js';
 import { REPORTS, buildStandardReport, standardReportCsv } from '../domain/standardReports.js';
+import { DAILY_REPORTS, buildDailyReport, istDay } from '../domain/dailyReports.js';
+import { registerRepo } from '../infra/feederRegister.js';
+import { dailyReportXlsx, dailyReportFileName } from '../infra/dailyReportXlsx.js';
 import { fieldList, OPS, runReport, reportCsv, feederSummaries, validateSpec } from '../domain/reportBuilder.js';
 import { smsFeederManager } from '../realtime/feederManagers.js';
 import { deepHealth, intervalS as uptimeIntervalS } from '../realtime/uptime.js';
@@ -48,6 +52,19 @@ import { slaDueAt } from '../domain/sla.js';
 import * as wo from '../domain/workOrder.js';
 
 export const api = Router();
+
+// A change made by a person (ack an alarm, move an incident, assign a crew)
+// clears the shared screen lists at once, so the screen that made it reloads
+// the new state. High-volume machine traffic -- SCADA, complaint and call
+// intake, crew GPS -- does not: its bus events refresh the lists at most every
+// LIST_CACHE_MIN_MS instead (infra/listCache.js).
+const MACHINE_WRITES = /^\/(scada\/(fault|simulate)|complaints(\/simulate)?|calls|mobile\/crews\/[^/]+\/(location|locations|tracking))\/?$/;
+api.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !MACHINE_WRITES.test(req.path)) {
+    res.on('finish', () => { if (res.statusCode < 400) clearListCache(); });
+  }
+  next();
+});
 
 // Every route below is an async handler with no try/catch. If the returned
 // promise rejects, Express never learns about it and the request just hangs
@@ -262,7 +279,21 @@ api.post('/network/whatif', async (req, res) => {
 });
 
 // ---------- incidents ----------
-api.get('/incidents', async (req, res) => res.json(await repo.incidents()));
+// Screen list. Default: the live view (not finished, or opened/resolved in the
+// last LIST_RECENT_HOURS, default 24) -- the full table grows forever and every
+// screen used to download all of it. ?q=text searches all incidents (newest 20,
+// ?limit up to 100). ?scope=all is the full history (Analytics, until it moves
+// to server-side figures).
+const listHours = () => Math.min(24 * 31, Math.max(1, Number(process.env.LIST_RECENT_HOURS) || 24));
+const intParam = (v, def, max) => Math.min(max, Math.max(1, Number.parseInt(v, 10) || def));
+api.get('/incidents', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (q) return res.json(await repo.searchIncidents(q.slice(0, 100), intParam(req.query.limit, 20, 100)));
+  if (req.query.scope === 'all') return res.json(await repo.incidents());
+  const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
+  // The live view is the same for every screen: built once and shared (infra/listCache.js).
+  return sendCachedList(req, res, `incidents:live:${hours}`, async () => ({ data: await repo.incidentsLive({ hours }) }));
+});
 
 api.get('/incidents/:id', async (req, res) => {
   const inc = await repo.incident(req.params.id);
@@ -641,7 +672,36 @@ api.get('/incidents/:id/nearest-crews', async (req, res) => {
 });
 
 // ---------- alarms ----------
-api.get('/alarms', async (req, res) => res.json(await repo.alarms()));
+// Screen list: unacknowledged alarms first, then the last LIST_RECENT_HOURS
+// (default 24), newest first, at most ?limit (default 500, max 5000).
+// ?before=<ISO time> pages further back. Headers carry the true totals so the
+// screen can show counts even when the list is capped: X-Alarms-Unacked,
+// X-Alarms-Unacked-P1/P2/P3, and X-List-Truncated: true when the cap was hit.
+api.get('/alarms', async (req, res) => {
+  const limit = intParam(req.query.limit, 500, 5000);
+  const before = req.query.before && !Number.isNaN(Date.parse(req.query.before)) ? new Date(req.query.before).toISOString() : null;
+  const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
+  const produce = async () => {
+    const [rows, counts] = await Promise.all([repo.alarmsLive({ hours, limit, before }), repo.alarmCounts()]);
+    return {
+      data: rows,
+      headers: {
+        'X-Alarms-Unacked': String(counts.unacked), 'X-Alarms-Unacked-P1': String(counts.p1),
+        'X-Alarms-Unacked-P2': String(counts.p2), 'X-Alarms-Unacked-P3': String(counts.p3),
+        'X-List-Truncated': String(rows.length >= limit),
+        'Access-Control-Expose-Headers': 'X-Alarms-Unacked, X-Alarms-Unacked-P1, X-Alarms-Unacked-P2, X-Alarms-Unacked-P3, X-List-Truncated',
+      },
+    };
+  };
+  // The default page is the same for every screen: built once and shared (infra/listCache.js).
+  // Older pages (?before) are per user and rare: built per request.
+  if (before) {
+    const { data, headers } = await produce();
+    res.set(headers);
+    return res.json(data);
+  }
+  return sendCachedList(req, res, `alarms:${hours}:${limit}`, produce);
+});
 
 api.post('/alarms/:id/ack', async (req, res) => {
   const a = await repo.updateAlarm(req.params.id, { ack: 1 });
@@ -719,12 +779,11 @@ api.post('/scada/dnp3-test/:index/:action', requireRole('scada_operator', 'syste
 api.post('/alarms/ack-all', async (req, res) => {
   // NOTE: was `.forEach(async ...)` - that pattern doesn't await, so it's a
   // correctness bug once repo calls are async. Use a real loop instead.
-  const alarms = await repo.alarms();
-  for (const a of alarms.filter(a => !a.ack)) {
+  for (const a of await repo.unackedAlarms()) {
     await repo.updateAlarm(a.id, { ack: 1 });
     bus.publish(TOPICS.ALARM_ACKED, { ...a, ack: 1 });
   }
-  res.json(await repo.alarms());
+  res.json(await repo.alarmsLive({ hours: listHours() }));
 });
 
 // ---------- trouble calls ----------
@@ -735,8 +794,15 @@ const CALL_ROLES = ['call_centre_attendant', 'oms_operator', 'system_admin'];
 api.get('/calls/areas', (req, res) =>
   res.json(netSubstations.map((s) => ({ value: s.name, label: cleanSubstation(s.name) }))));
 
+// TCS list: the last LIST_RECENT_HOURS (24), every call still waiting for an incident however old, and every
+// call on an unfinished incident. It used to load every call, every incident and every notification ever, on
+// each TCS reload. Now only the incidents and callbacks of the listed calls are read.
 api.get('/calls', async (req, res) => {
-  const [calls, incidents, callbacks] = await Promise.all([repo.calls(), repo.incidents(), repo.callbacks()]);
+  const calls = await repo.callsLive({ hours: listHours() });
+  const [incidents, callbacks] = await Promise.all([
+    repo.incidentsByIds([...new Set(calls.map((c) => c.linked_id).filter(Boolean))]),
+    repo.callbacksFor(calls.map((c) => c.id)),
+  ]);
   const byId = new Map(incidents.map((i) => [i.id, i]));
   const sentAt = new Map(callbacks.filter((n) => ['logged', 'sent'].includes(n.status)).map((n) => [n.contact_ref, n.ts]));
   res.json(calls.map((c) => {
@@ -764,9 +830,9 @@ api.post('/calls', requireRole(...CALL_ROLES), intakeRateLimit, validate(validat
 });
 
 api.post('/calls/:id/reject', requireRole(...CALL_ROLES), async (req, res) => {
-  const call = (await repo.calls()).find((c) => c.id === req.params.id);
+  const call = await repo.call(req.params.id);
   if (!call) return res.status(404).json({ error: 'not found' });
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  const reason =typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   if (reason.length < 3 || reason.length > 500) return res.status(400).json({ error: 'reason is required (3-500 characters)' });
   if (call.linked_id) return res.status(409).json({ error: 'call is already linked to an incident' });
   if (call.status === 'rejected') return res.status(409).json({ error: 'call is already rejected' });
@@ -779,8 +845,7 @@ api.post('/calls/:id/reject', requireRole(...CALL_ROLES), async (req, res) => {
 });
 
 api.post('/calls/:id/to-incident', requireRole('oms_operator', 'system_admin'), async (req, res) => {
-  const calls = await repo.calls();
-  const call = calls.find(c => c.id === req.params.id);
+  const call = await repo.call(req.params.id);
   if (!call) return res.status(404).json({ error: 'not found' });
   const id = await repo.nextIncidentId();
   const opened = new Date().toISOString();
@@ -801,7 +866,16 @@ api.post('/calls/:id/to-incident', requireRole('oms_operator', 'system_admin'), 
 // The intake itself (burst-safe, idempotent, one transaction) is realtime/complaintIntake.js.
 export { pickIncident };
 
-api.get('/complaints', async (req, res) => res.json(await repo.complaints()));
+// Complaints screen: the last LIST_RECENT_HOURS (24) plus every complaint on an unfinished incident, newest
+// first, at most ?limit (default 1000, max 5000); ?before=<ISO time> pages further back. The table only grows.
+api.get('/complaints', async (req, res) => {
+  const limit = intParam(req.query.limit, 1000, 5000);
+  const before = req.query.before && !Number.isNaN(Date.parse(req.query.before)) ? new Date(req.query.before).toISOString() : null;
+  const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
+  const rows = await repo.complaintsLive({ hours, limit, before });
+  res.set({ 'X-List-Truncated': String(rows.length >= limit), 'Access-Control-Expose-Headers': 'X-List-Truncated' });
+  res.json(rows);
+});
 
 // REST intake used by the external complaint service. Call-centre, operator
 // or admin role (an external service needs a service account with one of them).
@@ -859,14 +933,29 @@ api.post('/complaints/simulate', requireSimulators, async (req, res) => {
 // short TTL cache takes the repeat load off Postgres without risking a
 // stale value for more than a few seconds. Cache is invalidated explicitly
 // wherever an incident is created/updated (see invalidateIndicators below).
-api.get('/indicators', async (req, res) => {
+// The indices read the WHOLE incident history. The Redis copy is deleted on
+// every new or changed incident, so in a storm every dashboard's refresh
+// recomputed them -- many at once -- on the same CPU that accepts SCADA trips
+// (storm test, 3 Dec 2026: 50 screens, 100 trips/s). Now one computation at a
+// time is shared by every request, and it runs at most every
+// INDICATORS_MIN_MS (default 5 s) however often the cache is deleted.
+const indicatorsMinMs = () => Math.max(0, Number(process.env.INDICATORS_MIN_MS ?? 5000));
+let indicatorsMemo = { at: 0, value: null, pending: null };
+async function currentIndicators() {
+  if (indicatorsMemo.value && Date.now() - indicatorsMemo.at < indicatorsMinMs()) return indicatorsMemo.value;
   const cached = await cacheGet('indicators');
-  if (cached) return res.json(cached);
-  // `planned` (OMS-01) is additive: planned outages, reported separately.
-  const fresh = { ...computeIndices(await repo.incidents()), planned: computePlannedIndices(await repo.plannedOutagesForIndices()) };
-  await cacheSet('indicators', fresh, 15);
-  res.json(fresh);
-});
+  if (cached) return cached;
+  if (indicatorsMemo.pending) return indicatorsMemo.pending;
+  indicatorsMemo.pending = (async () => {
+    // `planned` (OMS-01) is additive: planned outages, reported separately.
+    const fresh = { ...computeIndices(await repo.incidents()), planned: computePlannedIndices(await repo.plannedOutagesForIndices()) };
+    await cacheSet('indicators', fresh, 15);
+    indicatorsMemo = { at: Date.now(), value: fresh, pending: null };
+    return fresh;
+  })();
+  try { return await indicatorsMemo.pending; } finally { indicatorsMemo.pending = null; }
+}
+api.get('/indicators', async (req, res) => res.json(await currentIndicators()));
 api.get('/analytics/monthly', async (req, res) => {
   // Real, stored monthly snapshots -- see POST /analytics/snapshot below for
   // how these get captured. Falls back to the live current-month figure only
@@ -970,6 +1059,29 @@ api.get('/analytics/outage-frequency', async (req, res) => {
 // Outage History, Cause Analysis, Recurring Trouble, Worst-Performing Feeders/Devices,
 // Closed Cases. Query: from, to, zone (+ windowDays/minCount for recurring, limit for worst);
 // format=csv downloads the same report.
+// ---------- daily reports in the client's formats (SAIFI/SAIDI, supply hours) ----------
+// One row per feeder of the feeder register (imported from the client's sheet: npm run import:feeder-register),
+// for one IST day. ?format=xlsx downloads the client's layout (infra/dailyReportXlsx.js).
+api.get('/reports/daily', async (req, res) => {
+  const info = await registerRepo.info();
+  res.json({ kinds: Object.entries(DAILY_REPORTS).map(([kind, title]) => ({ kind, title })), register: info });
+});
+api.get('/reports/daily/:kind', async (req, res) => {
+  if (!DAILY_REPORTS[req.params.kind]) return res.status(404).json({ error: `unknown report "${req.params.kind}"` });
+  let day;
+  try { day = istDay(req.query.date); } catch { return res.status(400).json({ error: 'date must be YYYY-MM-DD' }); }
+  const register = await registerRepo.all();
+  if (!register.length) return res.status(409).json({ error: 'The feeder register is empty: import the client sheet first (npm run import:feeder-register).', code: 'NO_REGISTER' });
+  const report = buildDailyReport(req.params.kind, register, await repo.incidentsOverlapping(day.start, day.end), req.query.date);
+  if (req.query.format === 'xlsx') {
+    const buf = await dailyReportXlsx(report);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${dailyReportFileName(report)}"`);
+    return res.send(Buffer.from(buf));
+  }
+  res.json(report);
+});
+
 api.get('/reports/standard', (req, res) => res.json(Object.entries(REPORTS).map(([kind, title]) => ({ kind, title }))));
 api.get('/reports/standard/:kind', async (req, res) => {
   const { from, to, zone, windowDays, minCount, limit, format } = req.query;

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
+import { useLiveIncidents } from '../lib/liveIncidents.js';
 import { dispatchApi } from '../lib/dispatchApi.js';
 import { CrewDot, Icon, SevBadge, crewBusyText, timeAgo, useLiveRefresh, toast } from '../lib/ui.jsx';
 import { t, tOr, useT } from '../lib/i18n.js';
@@ -28,7 +29,7 @@ const TOPICS = ['oms.incident.updated', 'oms.incident.created', 'crew.updated', 
 
 export default function Dispatch() {
   useT();
-  const [inc, setInc] = useState([]);
+  const inc = useLiveIncidents(); // shared live list, updated in place from socket events
   const [crews, setCrews] = useState([]);
   const [wl, setWl] = useState(null);          // GET /dispatch/workload
   const [history, setHistory] = useState(null);
@@ -49,7 +50,7 @@ export default function Dispatch() {
     .catch((e) => { if (!quiet || wlErr.current !== e.message) toast(t('dsp.toastWorkload', { msg: e.message }), 'err'); wlErr.current = e.message; });
   const loadHistory = () => dispatchApi.history().then(setHistory).catch(() => {});
   const historySoon = () => { clearTimeout(historyTimer.current); historyTimer.current = setTimeout(loadHistory, 400); };
-  const loadLive = (quiet) => { api.incidents().then(setInc); api.crews().then(setCrews); loadWorkload(quiet); };
+  const loadLive = (quiet) => { api.crews().then(setCrews); loadWorkload(quiet); };
   const load = () => { loadLive(false); loadHistory(); };
   // crew.updated fires on every GPS tick, so coalesce bursts into one refresh.
   const refreshSoon = () => { clearTimeout(refreshTimer.current); refreshTimer.current = setTimeout(() => loadLive(true), 400); };

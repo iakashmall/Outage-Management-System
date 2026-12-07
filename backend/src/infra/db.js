@@ -830,6 +830,21 @@ async function migrateIntake(cx) {
     CREATE INDEX IF NOT EXISTS idx_incidents_open_opened_at ON incidents (opened_at DESC)
       WHERE status NOT IN ('resolved','closed','cancelled');
   `);
+  // Bounded screen lists (repo.incidentsLive / alarmsLive): recent incidents,
+  // recently resolved ones, and alarms by time with the unacknowledged ones apart.
+  await cx.none(`
+    CREATE INDEX IF NOT EXISTS idx_incidents_opened_at ON incidents (opened_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_incidents_resolved_at ON incidents (resolved_at DESC) WHERE resolved_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_alarms_ts ON alarms (ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_alarms_unacked_ts ON alarms (ts DESC) WHERE ack = 0;
+    -- Complaints and TCS screens (repo.complaintsLive / callsLive / callbacksFor)
+    CREATE INDEX IF NOT EXISTS idx_complaints_ts ON complaints (ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_complaints_incident ON complaints (incident_id);
+    CREATE INDEX IF NOT EXISTS idx_trouble_calls_ts ON trouble_calls (ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_trouble_calls_linked ON trouble_calls (linked_id);
+    CREATE INDEX IF NOT EXISTS idx_trouble_calls_unassigned ON trouble_calls (ts DESC) WHERE status = 'unassigned';
+    CREATE INDEX IF NOT EXISTS idx_notifications_contact ON notifications (contact_ref, ts) WHERE contact_ref IS NOT NULL;
+  `);
   // Canonical feeder / substation identity for the D2 merge rule (G9).
   const { migrateNetworkIdentity } = await import('./networkIdentity.js');
   await migrateNetworkIdentity(cx);
@@ -843,6 +858,9 @@ async function migrateIntake(cx) {
   // Cross-process bus relay for ROLE=api / ROLE=worker (WP4).
   const { migrateBusRelay } = await import('./busRelay.js');
   await migrateBusRelay(cx);
+  // Feeder register for the client's daily SAIFI/SAIDI and supply-hours reports.
+  const { migrateFeederRegister } = await import('./feederRegister.js');
+  await migrateFeederRegister(cx);
 }
 
 // ---- D1 (4 Nov 2026): a schema version, so a normal start runs no DDL ----
@@ -864,11 +882,11 @@ async function migrateIntake(cx) {
 // refreshNetworkIdentity() (data, not schema: it rebuilds feeder_identity
 // under its own lock) still runs on every start, as before.
 async function migrationSources() {
-  const mods = await Promise.all(['./feederKpiSchema.js', './networkIdentity.js', './complaintPhones.js', './intakeQueue.js', './busRelay.js']
+  const mods = await Promise.all(['./feederKpiSchema.js', './networkIdentity.js', './complaintPhones.js', './intakeQueue.js', './busRelay.js', './feederRegister.js']
     .map((m) => import(m)));
-  const [kpi, net, phones, queue, relay] = mods;
+  const [kpi, net, phones, queue, relay, register] = mods;
   return [runMigrations, migrateIntake, syncIdSequences, kpi.migrateFeederKpi, net.migrateNetworkIdentity,
-    phones.migrateComplaintPhones, queue.migrateIntakeQueue, relay.migrateBusRelay].map((f) => f.toString()).join('\n');
+    phones.migrateComplaintPhones, queue.migrateIntakeQueue, relay.migrateBusRelay, register.migrateFeederRegister].map((f) => f.toString()).join('\n');
 }
 
 export async function expectedSchemaVersion(cx = db) {
