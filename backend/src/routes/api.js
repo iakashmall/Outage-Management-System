@@ -10,6 +10,9 @@ import { canTransition, nextStates, LABELS } from '../domain/lifecycle.js';
 import { computeIndices, computePlannedIndices, computeMTTR, computeSLACompliance, computeCrewProductivity, computeOutageFrequency } from '../domain/indices.js';
 import { buildCsv, buildPdf } from '../domain/reports.js';
 import { REPORTS, buildStandardReport, standardReportCsv } from '../domain/standardReports.js';
+import { DAILY_REPORTS, buildDailyReport, istDay } from '../domain/dailyReports.js';
+import { registerRepo } from '../infra/feederRegister.js';
+import { dailyReportXlsx, dailyReportFileName } from '../infra/dailyReportXlsx.js';
 import { fieldList, OPS, runReport, reportCsv, feederSummaries, validateSpec } from '../domain/reportBuilder.js';
 import { smsFeederManager } from '../realtime/feederManagers.js';
 import { deepHealth, intervalS as uptimeIntervalS } from '../realtime/uptime.js';
@@ -1056,6 +1059,29 @@ api.get('/analytics/outage-frequency', async (req, res) => {
 // Outage History, Cause Analysis, Recurring Trouble, Worst-Performing Feeders/Devices,
 // Closed Cases. Query: from, to, zone (+ windowDays/minCount for recurring, limit for worst);
 // format=csv downloads the same report.
+// ---------- daily reports in the client's formats (SAIFI/SAIDI, supply hours) ----------
+// One row per feeder of the feeder register (imported from the client's sheet: npm run import:feeder-register),
+// for one IST day. ?format=xlsx downloads the client's layout (infra/dailyReportXlsx.js).
+api.get('/reports/daily', async (req, res) => {
+  const info = await registerRepo.info();
+  res.json({ kinds: Object.entries(DAILY_REPORTS).map(([kind, title]) => ({ kind, title })), register: info });
+});
+api.get('/reports/daily/:kind', async (req, res) => {
+  if (!DAILY_REPORTS[req.params.kind]) return res.status(404).json({ error: `unknown report "${req.params.kind}"` });
+  let day;
+  try { day = istDay(req.query.date); } catch { return res.status(400).json({ error: 'date must be YYYY-MM-DD' }); }
+  const register = await registerRepo.all();
+  if (!register.length) return res.status(409).json({ error: 'The feeder register is empty: import the client sheet first (npm run import:feeder-register).', code: 'NO_REGISTER' });
+  const report = buildDailyReport(req.params.kind, register, await repo.incidentsOverlapping(day.start, day.end), req.query.date);
+  if (req.query.format === 'xlsx') {
+    const buf = await dailyReportXlsx(report);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${dailyReportFileName(report)}"`);
+    return res.send(Buffer.from(buf));
+  }
+  res.json(report);
+});
+
 api.get('/reports/standard', (req, res) => res.json(Object.entries(REPORTS).map(([kind, title]) => ({ kind, title }))));
 api.get('/reports/standard/:kind', async (req, res) => {
   const { from, to, zone, windowDays, minCount, limit, format } = req.query;

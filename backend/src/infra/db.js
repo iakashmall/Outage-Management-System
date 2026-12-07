@@ -858,6 +858,9 @@ async function migrateIntake(cx) {
   // Cross-process bus relay for ROLE=api / ROLE=worker (WP4).
   const { migrateBusRelay } = await import('./busRelay.js');
   await migrateBusRelay(cx);
+  // Feeder register for the client's daily SAIFI/SAIDI and supply-hours reports.
+  const { migrateFeederRegister } = await import('./feederRegister.js');
+  await migrateFeederRegister(cx);
 }
 
 // ---- D1 (4 Nov 2026): a schema version, so a normal start runs no DDL ----
@@ -879,11 +882,11 @@ async function migrateIntake(cx) {
 // refreshNetworkIdentity() (data, not schema: it rebuilds feeder_identity
 // under its own lock) still runs on every start, as before.
 async function migrationSources() {
-  const mods = await Promise.all(['./feederKpiSchema.js', './networkIdentity.js', './complaintPhones.js', './intakeQueue.js', './busRelay.js']
+  const mods = await Promise.all(['./feederKpiSchema.js', './networkIdentity.js', './complaintPhones.js', './intakeQueue.js', './busRelay.js', './feederRegister.js']
     .map((m) => import(m)));
-  const [kpi, net, phones, queue, relay] = mods;
+  const [kpi, net, phones, queue, relay, register] = mods;
   return [runMigrations, migrateIntake, syncIdSequences, kpi.migrateFeederKpi, net.migrateNetworkIdentity,
-    phones.migrateComplaintPhones, queue.migrateIntakeQueue, relay.migrateBusRelay].map((f) => f.toString()).join('\n');
+    phones.migrateComplaintPhones, queue.migrateIntakeQueue, relay.migrateBusRelay, register.migrateFeederRegister].map((f) => f.toString()).join('\n');
 }
 
 export async function expectedSchemaVersion(cx = db) {
