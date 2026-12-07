@@ -60,7 +60,7 @@ const topo = deriveTopology(nets.dehradun);
 const state = makeSwitchState(topo.equip);
 console.log(`INFO  dehradun sources ${topo.sources.join(', ')}; stubs ${topo.stubs}, rewired ${topo.rewired.length}, ambiguous ${topo.ambiguous.length} [${topo.ambiguous.join(', ')}], ties [${topo.ties.join(', ')}], unreached ${topo.unreached.length}`);
 const hw = deriveTopology(nets.haridwar);
-console.log(`INFO  haridwar sources ${hw.sources.join(', ')}; stubs ${hw.stubs}, rewired ${hw.rewired.length}, ambiguous ${hw.ambiguous.length}, unreached ${hw.unreached.length} (not validated)`);
+console.log(`INFO  haridwar sources ${hw.sources.join(', ')}; stubs ${hw.stubs}, rewired ${hw.rewired.length}, ambiguous ${hw.ambiguous.length}, unreached ${hw.unreached.length} (checked in h)`);
 
 // (b) + (d) head breakers: opening each cuts exactly N transformers; downstream lists them.
 const HEADS = { 18101232: 29, 18101223: 15, 18101227: 13, 18101228: 28, 18101230: 45, 18101225: 46, 18101224: 28 };
@@ -98,6 +98,35 @@ ok('f  Ring Road/IIP ambiguous switches are exactly 1650175 and 185011382, not r
   JSON.stringify(rrdAmb) === JSON.stringify(['1650175', '185011382']) && !rrdAmb.some((m) => topo.rewired.includes(m)), `[${rrdAmb.join(', ')}]`);
 const otherAmb = topo.ambiguous.filter((m) => !rrdAmb.includes(m)).map((m) => `${m} (${topo.equip.get(m).import_scope}, ${topo.equip.get(m).feeder})`);
 console.log(`INFO  ambiguous in other Dehradun files: ${otherAmb.join('; ') || 'none'}`);
+
+// (h) Haridwar, same checks per feeder: opening the feeder's head breaker (its shallowest Breaker) de-energises exactly
+// the transformers tagged to that feeder. Scope totals: Jagjeetpur 8 feeders / 343, Gauri Shanker 11 / 108 transformers.
+const hwTopo = deriveTopology(nets.haridwar);
+const hwState = makeSwitchState(hwTopo.equip);
+const shallow = (m) => Math.min(...(hwTopo.eqNodes.get(m) || []).map((n) => hwTopo.depth.get(n) ?? Infinity));
+for (const [scope, wantFeeders, wantTx] of [['UPCL-JGP', 8, 343], ['UPCL-GAU', 11, 108]]) {
+  const es = [...hwTopo.equip.values()].filter((e) => e.import_scope === scope);
+  const feeders = [...new Set(es.map((e) => e.feeder).filter(Boolean))].sort();
+  const tx = es.filter((e) => e.cim_class === 'PowerTransformer');
+  const noFeeder = tx.filter((e) => !e.feeder).map((e) => e.cim_mrid);
+  ok(`h  ${scope}: ${wantFeeders} feeders, ${wantTx} transformers`, feeders.length === wantFeeders && tx.length === wantTx,
+    `live ${feeders.length} feeders, ${tx.length} transformers, of which ${tx.length - noFeeder.length} tagged to a feeder and ${noFeeder.length} with no feeder [${noFeeder.join(', ')}]`);
+  for (const f of feeders) {
+    const tagged = es.filter((e) => e.feeder === f && e.cim_class === 'PowerTransformer').map((e) => e.cim_mrid).sort();
+    const head = es.filter((e) => e.feeder === f && e.cim_class === 'Breaker').sort((a, b) => shallow(a.cim_mrid) - shallow(b.cim_mrid))[0];
+    if (!head) { ok(`h  ${f}: has a head breaker`, false); continue; }
+    const reached = Number.isFinite(shallow(head.cim_mrid));
+    const cut = traceDownstream(hwTopo, head.cim_mrid, hwState).transformers.list.slice().sort();
+    ok(`h  ${f}: open head ${head.cim_mrid} de-energises exactly its ${tagged.length} tagged transformers`,
+      reached && JSON.stringify(cut) === JSON.stringify(tagged),
+      reached ? `live ${cut.length}` : `head breaker not reached from any source; ${tagged.length} tagged, ${cut.length} cut`);
+  }
+}
+const unreachedHw = hwTopo.unreached.map((m) => `${m} ${hwTopo.equip.get(m).cim_class} (${hwTopo.equip.get(m).feeder})`);
+console.log(`INFO  haridwar unreached by the BFS: ${unreachedHw.join('; ') || 'none'}`);
+console.log(`INFO  haridwar ambiguous: ${hwTopo.ambiguous.map((m) => `${m} (${hwTopo.equip.get(m).feeder})`).join('; ')}; ties: ${hwTopo.ties.join(', ') || 'none'}`);
+ok('h  Haridwar: 2 ambiguous switches (181103917, 181103918), not rewired',
+  JSON.stringify(hwTopo.ambiguous.slice().sort()) === JSON.stringify(['181103917', '181103918']) && !hwTopo.ambiguous.some((m) => hwTopo.rewired.includes(m)));
 
 // Opening a switch cuts everything beyond it: what-if on the feeder trace.
 const fd = topo.equip.get('18101225').feeder;
