@@ -10,7 +10,7 @@
     "seed": "node src/infra/seed.js",
     "seed:oms03": "node src/infra/seed.js --force --scenario=oms03",
     "test": "node scripts/run-all-tests.js",
-    "test:unit": "node --test src/domain/rebalance.test.js src/domain/indices.test.js src/domain/geofence.test.js src/domain/photos.test.js src/domain/standardReports.test.js src/domain/reportBuilder.test.js src/domain/uptime.test.js src/domain/topology.test.js src/infra/importHaridwarInferred.test.js src/routes/errors.test.js src/routes/intake.test.js src/infra/redisTag.test.js src/infra/redisFailFast.test.js src/realtime/dnp3Link.test.js",
+    "test:unit": "node --test src/domain/rebalance.test.js src/domain/indices.test.js src/domain/geofence.test.js src/domain/photos.test.js src/domain/standardReports.test.js src/domain/reportBuilder.test.js src/domain/uptime.test.js src/domain/topology.test.js src/infra/importHaridwarInferred.test.js src/routes/errors.test.js src/routes/intake.test.js src/infra/redisTag.test.js src/infra/redisFailFast.test.js src/realtime/dnp3Link.test.js src/domain/dailyReports.test.js",
     "test:selftest": "node src/selftest.js",
     "test:jobs": "node src/selftest-jobs.js",
     "test:crewfeatures:only": "node src/selftest-crewfeatures.js",
@@ -55,12 +55,15 @@
     "photos:export": "node scripts/export-photos.mjs",
     "test-jobs": "node scripts/test-jobs.mjs",
     "test-jobs:remove": "node scripts/test-jobs.mjs --remove",
-    "test:lists": "node src/selftest-lists.js"
+    "test:lists": "node src/selftest-lists.js",
+    "import:feeder-register": "node src/infra/feederRegister.js",
+    "test:daily-reports": "node src/selftest-daily-reports.js"
   },
   "dependencies": {
     "compression": "^1.8.2",
     "cors": "^2.8.5",
     "dotenv": "^17.4.2",
+    "exceljs": "^4.4.0",
     "express": "^4.19.2",
     "express-async-errors": "3.1.1",
     "fast-xml-parser": "^5.11.2",

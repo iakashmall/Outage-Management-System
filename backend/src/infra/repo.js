@@ -645,6 +645,11 @@ export const repo = {
          OR t.linked_id IN (SELECT id FROM incidents WHERE status NOT IN ('resolved','closed','cancelled'))
       ORDER BY t.ts DESC
       LIMIT $2`, [hours, limit]),
+  // Incidents whose outage overlaps [start, end) (epoch ms): the daily reports (domain/dailyReports.js).
+  incidentsOverlapping: (start, end) => db.any(
+    `SELECT * FROM incidents
+      WHERE opened_at < $2 AND (resolved_at IS NULL OR resolved_at > $1) AND status <> 'cancelled'
+      ORDER BY opened_at`, [new Date(start).toISOString(), new Date(end).toISOString()]),
   incidentsByIds: (ids) => (ids.length ? db.any('SELECT * FROM incidents WHERE id = ANY($1)', [ids]) : Promise.resolve([])),
   createCall: async (c) => {
     await db.none(`INSERT INTO trouble_calls (id,customer,phone,address,category,status,linked_id,ts,area)
