@@ -60,8 +60,23 @@ const exportFeederKpiPdf = (params = {}, feeders = []) => {
   const { feeder, ...rest } = params; // the PDF names its own feeders
   return download(`/analytics/feeder-kpi/export.pdf?${new URLSearchParams({ ...rest, feeders: feeders.join(',') })}`, 'feeder-kpi.pdf');
 };
+// GET returning { data, headers }: for lists whose true totals come in headers.
+async function reqWithHeaders(path, retried = false) {
+  const r = await fetch(BASE + path, { headers: { ...(await freshAuthHeader()) } });
+  if (r.status === 401 && !retried) {
+    try { await refreshToken(true); return reqWithHeaders(path, true); } catch { /* sign-in redirect triggered */ }
+  }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { data, status: r.status });
+  return { data, headers: r.headers };
+}
 export const api = {
+  // Live view: unfinished incidents + those opened/resolved in the last 24 h (the server's default).
   incidents: () => req('GET', '/incidents'),
+  // Full history: Analytics only.
+  incidentsAll: () => req('GET', '/incidents?scope=all'),
+  // Search over all incidents, newest 20.
+  searchIncidents: (q) => req('GET', `/incidents?${new URLSearchParams({ q, limit: 20 })}`),
   smsLog: () => req('GET', '/sms'),
   sendSms: (b) => req('POST', '/sms', b),
   escalations: () => req('GET', '/escalations'),
@@ -90,6 +105,17 @@ export const api = {
   crewTrack: (id, from, to, limit = 5000) => req('GET', `/mobile/crews/${encodeURIComponent(id)}/track?${new URLSearchParams({ from, to, limit })}`),
   nearestCrews: (incidentId) => req('GET', `/incidents/${incidentId}/nearest-crews`),
   alarms: () => req('GET', '/alarms'),
+  // The capped list plus the true unacknowledged totals (the list holds at most 500).
+  alarmsPage: async ({ before } = {}) => {
+    const { data, headers } = await reqWithHeaders(`/alarms${before ? `?${new URLSearchParams({ before })}` : ''}`);
+    const n = (h) => (headers.get(h) == null ? null : Number(headers.get(h)));
+    return {
+      rows: Array.isArray(data) ? data : [],
+      unacked: n('X-Alarms-Unacked'),
+      byPriority: [n('X-Alarms-Unacked-P1'), n('X-Alarms-Unacked-P2'), n('X-Alarms-Unacked-P3')],
+      truncated: headers.get('X-List-Truncated') === 'true',
+    };
+  },
   ackAlarm: (id) => req('POST', `/alarms/${id}/ack`),
   ackAll: () => req('POST', '/alarms/ack-all'),
   calls: () => req('GET', '/calls'),

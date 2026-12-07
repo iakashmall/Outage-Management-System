@@ -61,8 +61,11 @@ export function setup() {
 }
 
 // One iteration = the three calls the dashboard makes when it loads.
+// Accept-Encoding as a browser sends it (k6 asks for no compression unless told; it decompresses
+// gzip itself). Set --env GZIP=0 to measure uncompressed answers.
+const GZIP = __ENV.GZIP !== '0';
 export default function () {
-  const headers = { Authorization: `Bearer ${TOKEN}` };
+  const headers = { Authorization: `Bearer ${TOKEN}`, ...(GZIP ? { 'Accept-Encoding': 'gzip, deflate' } : {}) };
   for (const path of ['/api/incidents', '/api/indicators', '/api/alarms']) {
     const res = http.get(`${BASE_URL}${path}`, { headers, tags: { endpoint: path } });
     latency.add(res.timings.duration, { endpoint: path });

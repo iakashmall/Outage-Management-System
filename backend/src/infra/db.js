@@ -830,6 +830,14 @@ async function migrateIntake(cx) {
     CREATE INDEX IF NOT EXISTS idx_incidents_open_opened_at ON incidents (opened_at DESC)
       WHERE status NOT IN ('resolved','closed','cancelled');
   `);
+  // Bounded screen lists (repo.incidentsLive / alarmsLive): recent incidents,
+  // recently resolved ones, and alarms by time with the unacknowledged ones apart.
+  await cx.none(`
+    CREATE INDEX IF NOT EXISTS idx_incidents_opened_at ON incidents (opened_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_incidents_resolved_at ON incidents (resolved_at DESC) WHERE resolved_at IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_alarms_ts ON alarms (ts DESC);
+    CREATE INDEX IF NOT EXISTS idx_alarms_unacked_ts ON alarms (ts DESC) WHERE ack = 0;
+  `);
   // Canonical feeder / substation identity for the D2 merge rule (G9).
   const { migrateNetworkIdentity } = await import('./networkIdentity.js');
   await migrateNetworkIdentity(cx);

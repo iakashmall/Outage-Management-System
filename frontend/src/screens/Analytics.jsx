@@ -263,14 +263,15 @@ export default function Analytics() {
   const load = () => {
     api.indicators().then(setInd);
     api.monthly().then((m) => setMonthly(m.saidi || []));
-    api.incidents().then(setInc);
+    api.incidentsAll().then(setInc); // history: drill-downs by zone and period
     api.mttr().then(setMttr);
     api.slaCompliance().then(setSla);
     api.crewProductivity().then(setCrewProd);
     api.outageFrequency().then(setOutageFreq);
   };
   useEffect(() => { load(); }, []);
-  useLiveRefresh(['oms.indices.updated', 'oms.incident.updated', 'oms.incident.created'], load);
+  // Reloads the full incident history (heavy): at most every 30 s, however many events arrive.
+  useLiveRefresh(['oms.indices.updated', 'oms.incident.updated', 'oms.incident.created'], load, { throttleMs: 30000 });
 
   const feeders = useMemo(() => {
     const map = {};

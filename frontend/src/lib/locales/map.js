@@ -1,6 +1,11 @@
 // Network Map screen strings.
 export const en = {
   'map.zoomIn': 'Zoom in',
+  'map.lockAll': 'View only: changing a source needs the DMS operator or system admin role; switching it in or out of service needs the OMS operator role or higher.',
+  'map.lockDesignate': 'Confirming or changing a source busbar needs the DMS operator or system admin role. You can still switch a source in or out of service and use the what-if and display options.',
+  'map.lockYou': 'Your roles: {roles}.',
+  'map.lockTag': 'role needed',
+  'map.srcReasonLocked': 'Needs DMS operator or system admin',
   'map.zoomOut': 'Zoom out',
   'map.grp.Network': 'Network',
   'map.grp.Operations': 'Operations',
@@ -193,6 +198,11 @@ export const en = {
 
 export const hi = {
   'map.zoomIn': 'ज़ूम इन',
+  'map.lockAll': 'केवल देखने के लिए: स्रोत बदलने के लिए DMS ऑपरेटर या सिस्टम एडमिन भूमिका चाहिए; उसे सेवा में या सेवा से बाहर करने के लिए OMS ऑपरेटर या उससे ऊपर की भूमिका चाहिए।',
+  'map.lockDesignate': 'स्रोत बसबार की पुष्टि करने या उसे बदलने के लिए DMS ऑपरेटर या सिस्टम एडमिन भूमिका चाहिए। आप फिर भी स्रोत को सेवा में या सेवा से बाहर कर सकते हैं और व्हाट-इफ़ व प्रदर्शन विकल्पों का उपयोग कर सकते हैं।',
+  'map.lockYou': 'आपकी भूमिकाएँ: {roles}।',
+  'map.lockTag': 'भूमिका आवश्यक',
+  'map.srcReasonLocked': 'DMS ऑपरेटर या सिस्टम एडमिन आवश्यक',
   'map.zoomOut': 'ज़ूम आउट',
   'map.grp.Network': 'नेटवर्क',
   'map.grp.Operations': 'संचालन',

@@ -203,6 +203,9 @@ export const en = {
   'al.noActive': 'No active alarms.',
   'al.none': 'No alarms.',
   'al.ackedToast': 'Alarm acknowledged',
+  'al.capped': 'latest 500 shown (unacknowledged first)',
+  'al.loadOlder': 'Load older',
+  'al.noOlder': 'No older alarms',
   'al.allAckedToast': 'All alarms acknowledged',
 
   // TCS
@@ -497,6 +500,9 @@ export const hi = {
   'al.noActive': 'कोई सक्रिय अलार्म नहीं।',
   'al.none': 'कोई अलार्म नहीं।',
   'al.ackedToast': 'अलार्म स्वीकार किया गया',
+  'al.capped': 'नवीनतम 500 दिखाए गए (अस्वीकृत पहले)',
+  'al.loadOlder': 'पुराने देखें',
+  'al.noOlder': 'कोई पुराना अलार्म नहीं',
   'al.allAckedToast': 'सभी अलार्म स्वीकार किए गए',
 
   'tcs.eyebrow': 'उपभोक्ता इंटरफ़ेस',

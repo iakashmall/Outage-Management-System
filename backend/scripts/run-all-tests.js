@@ -16,7 +16,7 @@ export const STAGES = [
   'test:unit', 'test:selftest', 'test:oms01', 'test:oms03:db', 'test:audit-actor', 'test:jobs', 'test:workorders',
   'test:crewfeatures:only', 'test:topology', 'test:haridwar-import', 'test:cim-import', 'test:network-layers', 'test:network-source', 'test:haridwar-cim', 'test:haridwar-real', 'test:haridwar-identity', 'test:complaint-cim',
   'test:pool', 'test:intake-hardening:only', 'test:intake', 'test:queue', 'test:roles', 'test:loadfixes:only', 'test:startup',
-  'test:verdicts', 'test:lease', 'test:restarts',
+  'test:verdicts', 'test:lease', 'test:restarts', 'test:lists',
 ];
 
 const args = process.argv.slice(2);
