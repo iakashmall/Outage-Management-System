@@ -116,11 +116,33 @@ for (const [scope, wantFeeders, wantTx] of [['UPCL-JGP', 8, 343], ['UPCL-GAU', 1
     const head = es.filter((e) => e.feeder === f && e.cim_class === 'Breaker').sort((a, b) => shallow(a.cim_mrid) - shallow(b.cim_mrid))[0];
     if (!head) { ok(`h  ${f}: has a head breaker`, false); continue; }
     const reached = Number.isFinite(shallow(head.cim_mrid));
-    const cut = traceDownstream(hwTopo, head.cim_mrid, hwState).transformers.list.slice().sort();
+    if (!reached) {
+      // Decision 2: a head breaker no source reaches must be part of a reported island (a data defect), not silently passed.
+      const isl = hwTopo.islands.islands.find((i) => i.switches.includes(head.cim_mrid));
+      ok(`h  ${f}: head ${head.cim_mrid} not reached, reported as an island`, Boolean(isl),
+        isl ? `island of ${isl.size}, feeders ${isl.feeders.join('|')}` : 'not in data_quality.islands');
+      continue;
+    }
+    const down = traceDownstream(hwTopo, head.cim_mrid, hwState);
+    const cut = down.transformers.list.slice().sort();
     ok(`h  ${f}: open head ${head.cim_mrid} de-energises exactly its ${tagged.length} tagged transformers`,
-      reached && JSON.stringify(cut) === JSON.stringify(tagged),
-      reached ? `live ${cut.length}` : `head breaker not reached from any source; ${tagged.length} tagged, ${cut.length} cut`);
+      JSON.stringify(cut) === JSON.stringify(tagged),
+      `live ${cut.length} distribution${down.substation_transformers.count ? `, plus substation transformer(s) ${down.substation_transformers.list.join(', ')}` : ''}`);
   }
+}
+// Decision 2: GAU-G is a 12-element island (breakers 16510843 + 179103997, LBS 180102083 + 180102084, 7 lines, 1 CT)
+// with no busbar. It must be reported, never repaired.
+const gauG = hwTopo.islands.islands.find((i) => i.switches.includes('16510843'));
+ok('i  GAU-G reported as an unreached island: 12 elements, 2 breakers, 2 LBS, 7 lines, 1 CT, no busbar, no transformer',
+  gauG && gauG.size === 12 && JSON.stringify(gauG.switches) === JSON.stringify(['16510843', '179103997', '180102083', '180102084'])
+  && gauG.classes.Breaker === 2 && gauG.classes.LoadBreakSwitch === 2 && gauG.classes.ACLineSegment === 7
+  && gauG.classes.CurrentTransformer === 1 && gauG.busbars === 0 && gauG.distribution_transformers === 0
+  && JSON.stringify(gauG.feeders) === JSON.stringify(['UPCL-GAU-G']),
+  gauG ? JSON.stringify({ size: gauG.size, classes: gauG.classes, feeders: gauG.feeders }) : 'missing');
+ok('i  every Haridwar switch the BFS never reached sits in a reported island',
+  hwTopo.unreached.every((m) => hwTopo.islands.islands.some((i) => i.switches.includes(m))), hwTopo.unreached.join(', '));
+for (const [region, tp] of [['dehradun', topo], ['haridwar', hwTopo]]) {
+  console.log(`INFO  ${region} islands: ${tp.islands.islands.map((i) => `${i.size} el [${i.feeders.join('|') || 'no feeder'}] switches ${i.switches.length}`).join('; ') || 'none'}; stray single elements ${tp.islands.stray_elements}`);
 }
 const unreachedHw = hwTopo.unreached.map((m) => `${m} ${hwTopo.equip.get(m).cim_class} (${hwTopo.equip.get(m).feeder})`);
 console.log(`INFO  haridwar unreached by the BFS: ${unreachedHw.join('; ') || 'none'}`);
@@ -153,8 +175,14 @@ const g = [
 ];
 for (const [q, want, why] of g) { const r = await call(q); ok(`g  ${why} -> ${want}`, r.status === want, `got ${r.status}`); }
 const good = await call({ region: 'dehradun', type: 'downstream', from: '18101225' });
-ok('g  good downstream call -> 200, derived marker, ambiguous listed', good.status === 200 && good.body.topology === 'derived'
-  && good.body.transformers.count === downs[18101225].transformers.count && Array.isArray(good.body.ambiguous_switches));
+ok('g  good downstream call -> 200, derived marker, ambiguous listed, data_quality present', good.status === 200 && good.body.topology === 'derived'
+  && good.body.transformers.count === downs[18101225].transformers.count && Array.isArray(good.body.ambiguous_switches)
+  && Array.isArray(good.body.data_quality?.islands) && Array.isArray(good.body.substation_transformers?.list));
+const hwCall = await call({ region: 'haridwar', type: 'downstream', from: '179103987' });
+ok('g  haridwar call: data_quality.islands lists GAU-G; incomer 179103987 cuts 0 distribution + 1 substation transformer',
+  hwCall.status === 200 && hwCall.body.data_quality.islands.some((i) => i.switches.includes('16510843'))
+  && hwCall.body.transformers.count === 0 && hwCall.body.substation_transformers.count === 1,
+  `${hwCall.body.transformers?.count} distribution, substation ${hwCall.body.substation_transformers?.list?.join(', ')}`);
 
 // Performance: one downstream trace, cold (load + derive) vs cached.
 clearTopologyCache();
