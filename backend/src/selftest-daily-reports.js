@@ -122,15 +122,31 @@ const server = app.listen(0, async () => {
     check('summary: A16 "Min", B16 = ROUND(Y12/O12,2); A17 "Hrs.", C17 = ROUND(C16/60,2)',
       ws.getCell('A16').value === 'Min' && ws.getCell('B16').value.formula === 'ROUND(Y12/O12,2)' && ws.getCell('A17').value === 'Hrs.' && ws.getCell('C17').value.formula === 'ROUND(C16/60,2)');
     check('summary results equal the JSON summary', val(ws.getCell('F16')) === s.total.saifi && val(ws.getCell('H16')) === s.total.saidi);
+    console.log('-- excel: the client look');
+    const argb = (ref) => ws.getCell(ref).fill?.fgColor?.argb;
+    check('the UPCL logo is placed top-left', ws.getImages().length === 1 && ws.getImages()[0].range.tl.nativeRow === 0 && ws.getImages()[0].range.tl.nativeCol === 0);
+    check('titles: Calibri 12 bold underlined; date format yyyy/mm/dd',
+      ws.getCell('A2').font.bold && ws.getCell('A2').font.underline && ws.getCell('A2').font.size === 12 && ws.getCell('A2').font.name === 'Calibri' && ws.getCell('A4').numFmt === 'yyyy/mm/dd');
+    check('fills: group headings grey DBDBDB, saifi/saidi headings green A9D08E, helper column yellow',
+      argb('P6') === 'FFDBDBDB' && argb('V6') === 'FFDBDBDB' && argb('P7') === 'FFA9D08E' && argb('R7') === 'FFA9D08E' && argb('J8') === 'FFFFFF00' && !ws.getCell('I6').fill?.fgColor);
+    check('hidden columns as the client: J M Q T W and Y..AD', ['J', 'M', 'Q', 'T', 'W', 'Y', 'AD'].every((x) => ws.getColumn(x).hidden) && !ws.getColumn('K').hidden && !ws.getColumn('R').hidden);
+    check('widths and heights as the client: E 34.71, G 29.86; row 7 = 45, data rows 15.75',
+      Math.abs(ws.getColumn('E').width - 34.7109375) < 1e-6 && Math.abs(ws.getColumn('G').width - 29.85546875) < 1e-6 && ws.getRow(7).height === 45 && ws.getRow(8).height === 15.75);
+    check('data cells: Calibri 11, centred, thin borders; feeder name left',
+      ws.getCell('I8').font.size === 11 && ws.getCell('I8').alignment.horizontal === 'center' && ws.getCell('I8').border.left.style === 'thin' && ws.getCell('G8').alignment.horizontal === 'left');
+    check('summary block Calibri 12, headings bold', ws.getCell('B14').font.size === 12 && ws.getCell('B14').font.bold && ws.getCell('B16').font.size === 12 && !ws.getCell('B16').font.bold);
 
     console.log('-- excel: supply hours');
     x = await get('/reports/daily/supply-hours?date=2026-01-09&format=xlsx');
     wb = new ExcelJS.Workbook(); await wb.xlsx.load(x.buf); ws = wb.worksheets[0];
     check('supply layout: H "Feeder Code", I "Feeder Type", P consumers, AH "Supply Hrs hh;mm"',
       ws.getCell('H7').value === 'Feeder Code' && ws.getCell('I7').value === 'Feeder Type (U/R/M)' && ws.getCell('AH7').value === 'Supply Hrs hh;mm' && val(ws.getCell('P8')) === 2558);
-    check('row 9 = BETA: code 900000000002, AG = AF9-X9, AH 23h:0m', ws.getCell('H9').value === '900000000002' && ws.getCell('AG9').value.formula === 'AF9-X9' && val(ws.getCell('AH9')) === '23h:0m');
+    check('row 9 = BETA: code 900000000002 (a number, format 0, as the client), AG = AF9-X9, AH 23h:0m', ws.getCell('H9').value === 900000000002 && ws.getCell('H9').numFmt === '0' && ws.getCell('AG9').value.formula === 'AF9-X9' && val(ws.getCell('AH9')) === '23h:0m');
     check('supply totals: AF11 = SUM(AF8:AF10) = 4320; AG12 = AG11/3; "Avg Supply Hrs"; P13 = 4247',
       val(ws.getCell('AF11')) === 4320 && ws.getCell('AG12').value.formula === 'AG11/3' && ws.getCell('Y13').value === 'Avg Supply Hrs' && val(ws.getCell('P13')) === 4247);
+    check('supply look: "Supply Hrs hh;mm" yellow bold; hidden K N R U X Z..AG; logo; row ${13} 31.5 high',
+      ws.getCell('AH7').fill?.fgColor?.argb === 'FFFFFF00' && ws.getCell('AH7').font.bold && ['K', 'N', 'R', 'U', 'X', 'Z', 'AG'].every((x) => ws.getColumn(x).hidden)
+      && !ws.getColumn('AH').hidden && ws.getImages().length === 1 && ws.getRow(13).height === 31.5);
     check('merges shifted by the code column: J6:L6, M6:O6, P6:P7, AD6:AE6',
       ['J6:L6', 'M6:O6', 'P6:P7', 'AD6:AE6'].every((m) => (ws.model.merges || []).includes(m)));
   } catch (err) {
