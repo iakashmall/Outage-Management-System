@@ -144,7 +144,7 @@ export function resolveCrs(elements, rawPoints, { epsgOverride = null, bounds = 
  * Pure: elements -> rows ready to write. No database. Throws CimImportError when
  * the coordinate system cannot be proven.
  */
-export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUNDS, qualifyFeeders = false } = {}) {
+export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUNDS, qualifyFeeders = false, keepBare = null } = {}) {
   const warnings = [];
   const warn = (m) => warnings.push(m);
 
@@ -193,7 +193,9 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
   // original stays in raw_attrs 'oms:originalMrid'. An id that already starts with its substation's mRID (UPCL-JGP-A) is
   // unique by construction and kept. The rule looks at this file only, so the result never depends on import order.
   const feederSub = new Map(feederEls.map((f) => { const sb = refOf(f, 'EquipmentContainer.BelongsToEquipmentContainer'); return [f.id, sb && subIds.has(sb) ? sb : null]; }));
-  const needsQualifier = (id) => qualifyFeeders && !!feederSub.get(id) && !String(id).startsWith(`${feederSub.get(id)}-`);
+  // keepBare: '<substation>|<id>' pairs already stored unqualified for that same substation (Dehradun, imported before files were
+  // added one by one): they keep their id, so SCADA tags, aliases and incidents that point at them stay valid.
+  const needsQualifier = (id) => qualifyFeeders && !!feederSub.get(id) && !String(id).startsWith(`${feederSub.get(id)}-`) && !(keepBare?.has(`${feederSub.get(id)}|${id}`) || keepBare?.has(`|${id}`));
   const fq = (id) => (id && needsQualifier(id) ? `${feederSub.get(id)}:${id}` : id);
   const feeders = feederEls.map((f) => {
     const sub = refOf(f, 'EquipmentContainer.BelongsToEquipmentContainer');
@@ -404,8 +406,8 @@ async function assertSchema(cx) {
 }
 
 // Regions that are imported file by file: each file owns only its own substation(s), so another file adds to the
-// region and a re-import replaces only that file's rows. Every other region (Dehradun) is final per file, region-wide.
-export const SCOPED_REGIONS = ['haridwar'];
+// region and a re-import replaces only that file's rows. A new file never deletes another file's data.
+export const SCOPED_REGIONS = ['haridwar', 'dehradun'];
 export const scopeOf = (model) => [...new Set(model.substations.map((s) => s.mrid))].sort().join('|') || null;
 
 const J = (rows) => JSON.stringify(rows);
@@ -415,9 +417,24 @@ const GEOG = (c) => `CASE WHEN r.${c} IS NULL THEN NULL ELSE ST_GeogFromText(r.$
 export async function writeModel(model, { fileName, sha256, region = REGION } = {}) {
   return db.tx(async (t) => {
     await assertSchema(t);
+    const scoped = SCOPED_REGIONS.includes(region);
+    const scope = scoped ? scopeOf(model) : null;
+    if (scoped && !scope) throw new ImportRefused('this file has no Substation, so it cannot be placed in the region; nothing was written');
+    if (scoped) { // rows written by the old whole-region import have no scope; they must be handed over first, or they could never be replaced
+      const legacy = await t.one(`SELECT (SELECT count(*) FROM network.conducting_equipment WHERE region = $1 AND import_scope IS NULL AND NOT is_superseded)::int AS n`, [region]);
+      if (legacy.n) throw new ImportRefused(`${region} has ${legacy.n} live rows without an import scope (written by the old whole-region import). Apply db/migrations/network_dehradun_scoped.sql first; nothing was written`);
+    }
+    // A connectivity node can be a point shared by two substations (a tie). The first file that wrote it keeps it; this file's
+    // terminals attach to it, but it is neither rewritten nor taken over.
+    const sharedNodes = new Set();
+    if (scoped && model.nodes.length) {
+      const rows = await t.any(`SELECT cim_mrid FROM network.connectivity_nodes WHERE cim_mrid = ANY($1) AND region = $2 AND import_scope IS DISTINCT FROM $3 AND NOT is_superseded`, [model.nodes.map((r) => r.mrid), region, scope]);
+      for (const r of rows) sharedNodes.add(r.cim_mrid);
+    }
+    const ownNodes = model.nodes.filter((r) => !sharedNodes.has(r.mrid));
     const ids = {
       substations: model.substations.map((r) => r.mrid), feeders: model.feeders.map((r) => r.mrid),
-      connectivity_nodes: model.nodes.map((r) => r.mrid), terminals: model.terminals.map((r) => r.mrid),
+      connectivity_nodes: ownNodes.map((r) => r.mrid), terminals: model.terminals.map((r) => r.mrid),
       conducting_equipment: model.equipment.map((r) => r.mrid), usage_points: model.usagePoints.map((r) => r.mrid),
     };
     // a file mRID that already belongs to another region is never taken over
@@ -425,9 +442,6 @@ export async function writeModel(model, { fileName, sha256, region = REGION } = 
       const clash = await t.any(`SELECT cim_mrid, region FROM network.${tb} WHERE cim_mrid = ANY($1) AND region <> $2 LIMIT 5`, [ids[tb], region]);
       if (clash.length) throw new ImportRefused(`network.${tb}: mRID(s) of this file already belong to another region (e.g. ${clash.map((c) => `${c.cim_mrid}=${c.region}`).join(', ')}); refusing to take them over`);
     }
-    const scoped = SCOPED_REGIONS.includes(region);
-    const scope = scoped ? scopeOf(model) : null;
-    if (scoped && !scope) throw new ImportRefused('this file has no Substation, so it cannot be placed in the region; nothing was written');
     if (scoped) { // rows of another file in this region are never taken over (the other substation keeps its rows)
       for (const tb of TABLES_OF_REGION) {
         const clash = await t.any(`SELECT cim_mrid FROM network.${tb} WHERE cim_mrid = ANY($1) AND region = $2 AND import_scope IS DISTINCT FROM $3 AND NOT is_superseded LIMIT 5`, [ids[tb], region, scope]);
@@ -456,7 +470,7 @@ export async function writeModel(model, { fileName, sha256, region = REGION } = 
       SELECT r.mrid, f.id, ${GEOG('wkt')}, '${region}'
       FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, feeder text, wkt text)
       LEFT JOIN network.feeders f ON f.cim_mrid = r.feeder
-      ON CONFLICT (cim_mrid) DO UPDATE SET feeder_id=EXCLUDED.feeder_id, geog=EXCLUDED.geog, region=EXCLUDED.region`, model.nodes);
+      ON CONFLICT (cim_mrid) DO UPDATE SET feeder_id=EXCLUDED.feeder_id, geog=EXCLUDED.geog, region=EXCLUDED.region`, ownNodes);
     await upsert('conducting_equipment', `
       INSERT INTO network.conducting_equipment (cim_mrid, cim_class, name, feeder_id, geog, path_geog, raw_attrs, region,
         asset_class, rated_voltage_v, rated_s, secondary_voltage_v, length_m, underground, normal_open, substation_id)
@@ -514,7 +528,7 @@ export async function writeModel(model, { fileName, sha256, region = REGION } = 
 
     // the source busbar of each substation this file loaded: auto-default (nearest), flagged for operator confirmation
     const sources = await designateDefaultSources(t, region, { scope });
-    const counts = { ...model.counts, inserted, deleted, sources };
+    const counts = { ...model.counts, inserted, deleted, sources, sharedNodes: [...sharedNodes] };
     const run = await t.one(
       `INSERT INTO network.import_runs (region, file_name, sha256, declared_crs, crs_overridden, bbox, counts, warnings, scope)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, imported_at`,
@@ -529,11 +543,19 @@ export function requireExplicitDatabase() {
   try { const p = new URL(u); return `${p.hostname}:${p.port || '5432'}${p.pathname}`; } catch { throw new CimImportError('DATABASE_URL is not a valid URL'); }
 }
 
+/** Feeders of the region stored with their original (unqualified) id, as '<substation mRID>|<id>'. */
+async function existingBareFeeders(region) {
+  const rows = await db.any(`SELECT f.cim_mrid, s.cim_mrid AS sub FROM network.feeders f LEFT JOIN network.substations s ON s.id = f.substation_id
+    WHERE f.region = $1 AND NOT f.is_superseded AND f.cim_mrid NOT LIKE '%:%'`, [region]).catch(() => []);
+  return new Set(rows.map((r) => `${r.sub ?? ''}|${r.cim_mrid}`));
+}
+
 export async function importCim(path, { epsgOverride = null, region = REGION } = {}) {
   const target = requireExplicitDatabase();
   const buf = readFileSync(path);
   const sha256 = createHash('sha256').update(buf).digest('hex');
-  const model = buildModel(parseCimText(buf.toString('utf8')), { epsgOverride, qualifyFeeders: SCOPED_REGIONS.includes(region) });
+  const keepBare = SCOPED_REGIONS.includes(region) ? await existingBareFeeders(region) : null;
+  const model = buildModel(parseCimText(buf.toString('utf8')), { epsgOverride, qualifyFeeders: SCOPED_REGIONS.includes(region), keepBare });
   const res = await writeModel(model, { fileName: basename(path), sha256, region });
   // feeder_identity / substation_identity are a cache of the network names (SCADA tags, complaints and incidents are
   // resolved through them). They were only rebuilt at the next app start, so after an import an alias such as the

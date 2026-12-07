@@ -11,7 +11,7 @@ import { db } from '../infra/db.js';
 
 export const REGION_IDS = ['dehradun', 'haridwar'];
 const REGIONS = {
-  dehradun: { name: 'Dehradun', sourceKind: 'cim_xml', byFile: false },
+  dehradun: { name: 'Dehradun', sourceKind: 'cim_xml', byFile: true },
   haridwar: { name: 'Haridwar', sourceKind: 'cim_xml', byFile: true },
 };
 
