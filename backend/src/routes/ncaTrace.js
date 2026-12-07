@@ -29,6 +29,12 @@ export function ncaTrace(db) {
         : type === 'downstream' ? traceDownstream(topo, from, state)
           : traceBetween(topo, from, to, state);
     }
-    res.json({ region, type, from, to: to ?? null, open, ...out, sources: topo.sources, ambiguous_switches: topo.ambiguous });
+    res.json({
+      region, type, from, to: to ?? null, open, ...out, sources: topo.sources, ambiguous_switches: topo.ambiguous,
+      data_quality: {
+        islands: topo.islands.islands, stray_elements: topo.islands.stray_elements,
+        ambiguous_switches: topo.ambiguous, ties: topo.ties, unreached_switches: topo.unreached,
+      },
+    });
   };
 }
