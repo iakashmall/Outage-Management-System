@@ -31,7 +31,7 @@ async function waitUntil(fn, timeoutMs, everyMs = 200) {
 }
 const freePort = () => new Promise((r) => { const s = createServer().listen(0, () => { const p = s.address().port; s.close(() => r(p)); }); });
 
-const ALL_JOBS = ['scada-bus-intake', 'restoration', 'feeder-kpi', 'stale-location', 'scheduled-reports',
+const ALL_JOBS = ['scada-bus-intake', 'restoration', 'feeder-kpi', 'stale-location', 'scheduled-reports', 'crew-notifications',
   'notifier', 'planned-notices', 'uptime', 'feeder-manager-alerts', 'escalations'];
 const procs = [];
 async function start(role, extraEnv = {}) {

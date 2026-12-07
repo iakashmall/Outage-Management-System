@@ -40,7 +40,9 @@ import { startScheduledReports } from './realtime/scheduledReports.js';
 import { ensureRatings, startFeederKpiJobs } from './realtime/feederKpi.js';
 import { startFeederTelemetrySim } from './realtime/feederTelemetrySim.js';
 import { startStaleLocationMonitor } from './realtime/staleLocation.js';
+import { startCrewNotifications } from './realtime/crewNotify.js';
 import { startEscalations } from './realtime/escalation.js';
+import { startDnp3Links } from './realtime/dnp3Link.js';
 import { startFeederManagerAlerts } from './realtime/feederManagers.js';
 import { deepHealth, startUptimeMonitor } from './realtime/uptime.js';
 import { runExclusive, runningJobs, waitingJobs } from './infra/jobs.js';
@@ -145,6 +147,7 @@ async function startBackgroundJobs(phase) {
     await runExclusive('feeder-kpi', async () => { await ensureRatings(); startFeederKpiJobs(); });
     await runExclusive('stale-location', startStaleLocationMonitor); // alert dispatch when a tracked crew's phone goes quiet
     await runExclusive('scheduled-reports', startScheduledReports);
+    await runExclusive('crew-notifications', startCrewNotifications); // tell the crew's phone what dispatch was told
     return;
   }
   if (simulatorOn) {
@@ -240,6 +243,10 @@ if (!RUNS_HTTP_API) {
     console.log(`  WS     → ws://localhost:${PORT}`);
     console.log(`  Health → http://localhost:${PORT}/api/health\n`);
     startupDone = true;
+    // Live SCADA over DNP3 (backend/config/dnp3.json); no config = no live feed. Runs in the process that
+    // serves the API (ROLE=all or api) so /scada/links and the test RTU route see it; events go into the
+    // durable intake queue, which the worker drains.
+    startDnp3Links().catch((e) => console.error('[dnp3] not started:', e.message));
     if (RUNS_JOBS) await startBackgroundJobs('listening');
     else console.log('  [role] api: no background jobs and no intake consumer in this process (run ROLE=worker)');
   });

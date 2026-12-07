@@ -267,8 +267,14 @@ async function syncCrewPointer(t, crewId) {
     // Only a job-derived status goes back to available; on_break/off_shift stay.
     if (crew.on_shift && ['in_transit', 'in_service'].includes(crew.status)) patch.status = 'available';
   } else {
-    if (!active.some((j) => j.incident_id === crew.job_id)) patch.job_id = active[0].incident_id;
-    if (crew.status === 'available') patch.status = ['On Site', 'Work Started'].includes(active[0].status) ? 'in_service' : 'in_transit';
+    const repointed = !active.some((j) => j.incident_id === crew.job_id);
+    if (repointed) patch.job_id = active[0].incident_id;
+    // A free crew, or one whose current job just ended (e.g. held on site until the
+    // control room verified it), takes the status of the job it now points at.
+    if (crew.status === 'available' || (repointed && ['in_transit', 'in_service'].includes(crew.status))) {
+      const next = ['On Site', 'Work Started'].includes(active[0].status) ? 'in_service' : 'in_transit';
+      if (next !== crew.status) patch.status = next;
+    }
   }
   if (Object.keys(patch).length) await t.none(`UPDATE crews SET ${setClause(patch)} WHERE id=$/id/`, { ...patch, id: crewId });
 }

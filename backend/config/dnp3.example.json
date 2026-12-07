@@ -1,0 +1,19 @@
+{
+  "_readme": "Live SCADA over DNP3. Copy to dnp3.json, fill in each RTU/gateway from UPCL's SCADA point list, restart oms-backend. Each point = one binary input index on the RTU. trippedWhen: 'on' if input 1 = breaker open/tripped (default), 'off' if wired the other way. cim_mrid links the trip to network equipment; lat/lon place it when there is none. See backend/src/realtime/dnp3Link.js.",
+  "outstations": [
+    {
+      "name": "Arya Nagar 33/11 kV RTU",
+      "host": "10.0.0.10",
+      "port": 20000,
+      "masterAddr": 1,
+      "outstationAddr": 1024,
+      "pollMs": 2000,
+      "substation": "33/11 kV ARYA NAGAR S/s",
+      "feeder": "UPCL-AN-A",
+      "points": {
+        "0": { "tag": "ARYANAGAR.ANA.CB1.STATUS", "description": "11 kV feeder A breaker", "trippedWhen": "on", "feeder": "UPCL-AN-A", "customers": 500 },
+        "1": { "tag": "ARYANAGAR.ANB.CB1.STATUS", "description": "11 kV feeder B breaker", "trippedWhen": "on", "feeder": "UPCL-AN-B" }
+      }
+    }
+  ]
+}

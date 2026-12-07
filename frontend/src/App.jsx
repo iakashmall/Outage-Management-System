@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef, Component } from 'react';
 import { useTableGates } from './lib/tableGate.js';
 import { motion, AnimatePresence } from 'motion/react';
-import { socket } from './lib/api.js';
+import { socket, api } from './lib/api.js';
 import { Icon, useConnection, useToasts, toast, hhmm } from './lib/ui.jsx';
 import Dashboard from './screens/Dashboard.jsx';
 import Incidents from './screens/Incidents.jsx';
@@ -137,6 +137,15 @@ export default function App() {
   const [focusIncidentId, setFocusIncidentId] = useState(null);
   const [showAbout, setShowAbout] = useState(false);
   const up = useConnection();
+  // Live SCADA feed (DNP3 links in backend/config/dnp3.json), checked every 30 s.
+  const [scada, setScada] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api.scadaLinks().then((s) => alive && setScada(s)).catch(() => {});
+    load();
+    const id = setInterval(load, 30000);
+    return () => { alive = false; clearInterval(id); };
+  }, []);
   const { items } = useToasts();
   // A crew on duty who can't be tracked is an operational risk: say so on
   // every screen, and keep it up long enough to be noticed.
@@ -208,6 +217,14 @@ export default function App() {
             <span className={`dot ${up ? 'up' : 'down'}`} />
             {up ? t('app.connLive') : t('app.reconnecting')}
           </div>
+          {scada && (
+            <div className="conn" style={{ marginLeft: 8 }}
+              title={scada.links.map((l) => `${l.name} (${l.host}:${l.port}): ${l.connected ? t('app.scadaUp') : (l.error || t('app.scadaDown'))}`).join('\n') || t('app.scadaNoneTitle')}>
+              <span className={`dot ${!scada.configured ? '' : scada.connected === scada.configured ? 'up' : 'down'}`} />
+              {!scada.configured ? t('app.scadaNone')
+                : t('app.scadaLinks', { n: scada.connected, of: scada.configured })}
+            </div>
+          )}
           <div className="clock mono">{clock}</div>
              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 12 }}>
                <div style={{ marginLeft: 12, width: 260, position: 'relative', display: 'flex', alignItems: 'center' }}>
@@ -225,7 +242,7 @@ export default function App() {
     <div className="shell">
       <a className="skip-link" href="#main-content" onClick={(e) => { e.preventDefault(); mainRef.current?.focus(); }}>{t('app.skip')}</a>
       <nav className="rail" aria-label={t('app.primaryNav')}>
-        <div className="brand" title="GridQ"><img src="/gridq-mark.png" alt="GridQ" className="brand-img" /></div>
+        <div className="brand" title="GridQ"><span role="img" aria-label="GridQ" className="brand-img gq-mark" /></div>
         {nav.map(([id, , icon]) => (
           <button key={id} className={`navbtn ${tab === id ? 'on' : ''}`}
             onClick={() => goTab(id)} aria-current={tab === id} aria-label={navLabel(id)}>

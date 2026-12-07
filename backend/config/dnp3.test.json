@@ -1,0 +1,17 @@
+{
+  "_readme": "Test setup: the OMS's own test RTU (DNP3_TEST_OUTSTATION_PORT=20000) on the same machine. Copy to dnp3.json to try the full DNP3 chain without hardware; trip a point with POST /api/scada/dnp3-test/<index>/trip. Point 0 is the Arya Nagar RMU switch in the network model; point 1 is placed at ATS Bouquet, Noida for the field test.",
+  "outstations": [
+    {
+      "name": "Test RTU",
+      "host": "127.0.0.1",
+      "port": 20000,
+      "masterAddr": 1,
+      "outstationAddr": 1024,
+      "pollMs": 2000,
+      "points": {
+        "0": { "tag": "ARYANAGAR.ANA.RMU001.STATUS", "description": "Arya Nagar feeder A RMU switch", "cim_mrid": "SW:07H1511RMUT001", "feeder": "UPCL-AN-A", "substation": "33/11 kV ARYA NAGAR S/s", "customers": 500 },
+        "1": { "tag": "NOIDA.F01.CB1.STATUS", "description": "Noida test breaker (ATS Bouquet)", "lat": 28.509835, "lon": 77.381923, "customers": 300 }
+      }
+    }
+  ]
+}
