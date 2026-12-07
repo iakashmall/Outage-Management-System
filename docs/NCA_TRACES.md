@@ -15,8 +15,11 @@ Network Connectivity Analysis (NCA) traces run on the live CIM rows, meaning tho
 
 Every trace returns:
 - `elements`: each with `mrid`, `class`, `name`, `feeder` and `sources`, the set of source busbars that reach it.
-- `transformers {count, list}`, `switches_on_path` and `notes`.
+- `transformers {count, list}`: **distribution** transformers only, meaning PowerTransformers tagged to a feeder.
+- `substation_transformers {count, list}`: substation main transformers, meaning PowerTransformers with no feeder, such as the 33/11 kV PTRs 17810754 to 17810757. They are never counted in `transformers`.
+- `switches_on_path`, `sources_reaching` (the union of the sources over the traced elements) and `notes`.
 - `topology: 'derived'`, `sources` and `ambiguous_switches`.
+- `data_quality`: `{ islands, stray_elements, ambiguous_switches, ties, unreached_switches }` for the region. See the data-quality section below.
 
 Error codes:
 - **400:** bad or missing `region`, `type` or `from`, or `between` without `to`.
@@ -74,27 +77,36 @@ For each feeder, the test opens the head breaker (the feeder's shallowest Breake
 | JGP-D | 181103902 | 90 | 90 | pass |
 | JGP-F | 181103904 | 0 | 0 | pass |
 | JGP-G | 181103903 | 0 | 0 | pass |
-| JGP 11-KV-I-C-1 (incomer) | 179103982 | 0 | 1 (PTR 17810754) | **differs** |
-| JGP 11-KV-I-C-2 (incomer) | 179103983 | 0 | 1 (PTR 17810755) | **differs** |
+| JGP 11-KV-I-C-1 (incomer) | 179103982 | 0 | 0 (+ substation transformer 17810754) | pass |
+| JGP 11-KV-I-C-2 (incomer) | 179103983 | 0 | 0 (+ substation transformer 17810755) | pass |
 | GAU-A | 181103915 | 1 | 1 | pass |
 | GAU-B | 181103914 | 77 | 77 | pass |
 | GAU-C | 181103912 | 14 | 14 | pass |
 | GAU-D | 181103916 | 3 | 3 | pass |
 | GAU-E | 181103913 | 5 | 5 | pass |
 | GAU-F | 181103911 | 6 | 6 | pass |
-| GAU-G | 16510843 | 0 | 0 (not reached) | **differs** |
-| GAU 11-KV-I-C-1 (incomer) | 179103987 | 0 | 1 (PTR 17810757) | **differs** |
-| GAU 11-KV-I-C-2 (incomer) | 179103988 | 0 | 1 (PTR 17810756) | **differs** |
+| GAU-G | 16510843 | 0 | not reached: reported as an island | pass (island asserted) |
+| GAU 11-KV-I-C-1 (incomer) | 179103987 | 0 | 0 (+ substation transformer 17810757) | pass |
+| GAU 11-KV-I-C-2 (incomer) | 179103988 | 0 | 0 (+ substation transformer 17810756) | pass |
 | GAU 11-KV-I-C-Bank-1 | 181103909 | 0 | 0 | pass |
 | GAU 11-KV-I-C-Bank-2 | 181103910 | 0 | 0 | pass |
 
-**Why the differences:**
-- **Incomers:** the designated source busbars (160104140 and 160104148) are the 11 kV buses. Each 33/11 kV PTR therefore hangs beyond its incomer breaker, and opening that breaker cuts the PTR, which has no feeder tag. This will change if the source is moved to the 33 kV side, or if the PTR is treated as upstream of the incomer.
-- **GAU-G:** the feeder is an island of 12 elements (7 lines, 2 breakers, 2 LBS and 1 CT) with no transformers and no terminal joined to any busbar. Its nearest other Gauri Shanker equipment is 7.6 km away, so it is either mis-placed in the file or its bay connection is missing.
+**Counting rule (decided 7 Dec):** a substation main transformer (a PowerTransformer with no feeder) is not a distribution transformer. Opening an incomer therefore cuts 0 distribution transformers and 1 substation transformer, its PTR. The sources stay on the 11 kV buses as designated.
 
 **The 4 switches the BFS never reached,** all on that GAU-G island: Breakers 16510843 and 179103997, and LBS 180102083 and 180102084.
 
 **A tie, left un-rewired:** LBS 16110271, Gauri Shanker's 11 kV bus coupler between busbars 160104148 (source) and 160104153. Both touch a source node, so both sit at depth 0.
+
+## Data quality: raise with UPCL / the vendor
+These are defects in the CIM data. They are reported, never repaired here, and the endpoint returns them under `data_quality`.
+
+| Item | Region | What | Action |
+|---|---|---|---|
+| **GAU-G island** | Haridwar | Feeder UPCL-GAU-G is a 12-element group: Breakers 16510843 and 179103997, LBS 180102083 and 180102084, 7 lines and 1 CT. It has no busbar, no transformer and no terminal joined to the rest of Gauri Shanker, and it sits 7.6 km from the nearest other Gauri Shanker equipment. No source reaches it, so all 4 of its switches are "unreached". | Raise with UPCL / vendor: wrong coordinates or a missing bay connection |
+| Self-loop line 16901217 | Dehradun | Both terminals are on CN_10401257, a zero-length line. It makes LBS 185011382 ambiguous. | Raise with UPCL / vendor |
+| Stray single elements | Dehradun 26, Haridwar 7 | Single live elements connected to nothing. They are counted in `data_quality.stray_elements` but not listed. | Review when convenient |
+
+`data_quality.islands` lists every connected group of 2 or more live elements that no enabled source busbar reaches. Each entry has its size, class counts, feeders, scopes, switches and distribution transformers, plus the elements themselves when there are 50 or fewer. Today the only island is GAU-G. Dehradun has none.
 
 ## Switches that need an operator's decision
 These switches are left un-rewired, so the traces treat them as stubs. An operator has to say which segment is upstream and which side each switch actually feeds.
