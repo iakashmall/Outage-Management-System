@@ -13,9 +13,22 @@ export default function Complaints() {
   const [trace, setTrace] = useState(null);
   const [busy, setBusy] = useState(false);
 
+  // The server sends the last 24 h plus every complaint on an open incident; older ones on request.
+  const [older, setOlder] = useState([]);
   const load = () => api.complaints().then(setRows);
   useEffect(() => { load(); }, []);
   useLiveRefresh(['oms.incident.created', 'oms.incident.updated'], load);
+  const loadOlder = async () => {
+    const all = [...rows, ...older];
+    const oldest = all.reduce((m, r) => (!m || (r.ts && r.ts < m) ? r.ts : m), null);
+    if (!oldest) return;
+    try {
+      const more = await api.complaintsBefore(oldest);
+      const seen = new Set(all.map((r) => r.qid));
+      setOlder((o) => [...o, ...more.filter((r) => !seen.has(r.qid))]);
+      if (!more.length) toast(tt('cmp.noOlder'));
+    } catch (e) { toast(e.message, 'err'); }
+  };
 
   const openTrace = async (qid) => {
     setSel(qid); setTrace(null);
@@ -36,7 +49,10 @@ export default function Complaints() {
   const merged = rows.filter((r) => r.action === 'merged').length;
   const created = rows.filter((r) => r.action === 'created').length;
   const incidents = new Set(rows.map((r) => r.incident_id).filter(Boolean)).size;
-  const sorted = useMemo(() => [...rows].sort((a, b) => (b.ts || '').localeCompare(a.ts || '')), [rows]);
+  const sorted = useMemo(() => {
+    const ids = new Set(rows.map((r) => r.qid));
+    return [...rows, ...older.filter((r) => !ids.has(r.qid))].sort((a, b) => (b.ts || '').localeCompare(a.ts || ''));
+  }, [rows, older]);
 
   return (
     <>
@@ -60,7 +76,11 @@ export default function Complaints() {
 
       <div className="complaints-layout">
         <div className="card">
-          <div className="card-h"><h3>{t('cmp.queue')}</h3><span className="eyebrow">{t('cmp.nComplaints', { n: sorted.length })}</span></div>
+          <div className="card-h">
+            <h3>{t('cmp.queue')}</h3>
+            <span className="eyebrow">{t('cmp.nComplaints', { n: sorted.length })} · {t('cmp.window')}</span>
+            <button className="btn btn-ghost" onClick={loadOlder}>{t('cmp.loadOlder')}</button>
+          </div>
           <div className="card-b" style={{ padding: 0 }}>
             <table className="tbl">
               <thead><tr><th>{t('cmp.colQid')}</th><th>{t('cmp.colExt')}</th><th>{t('cmp.colCustomer')}</th><th>{t('cmp.colCategory')}</th><th>{t('cmp.colSubstation')}</th><th>{t('cmp.colIncident')}</th><th>{t('cmp.colResult')}</th><th>{t('cmp.colReceived')}</th></tr></thead>

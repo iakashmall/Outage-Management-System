@@ -1111,6 +1111,9 @@ html[lang="hi"] *{letter-spacing:0!important;text-transform:none!important}
 .lp-allrow .lp-clear{flex:1;margin:0}
 .lp-row.lp-empty{opacity:.5;cursor:default}
 .lp-err{color:#b91c1c}
+.lp-lock{display:flex;gap:7px;align-items:flex-start;margin:4px 0 8px;padding:7px 9px;border:1px solid #e5d7b4;border-radius:9px;background:#fffaf0;color:#6b4e16;font-size:11.5px;line-height:1.4}
+.lp-lock-tag{color:#8a6a2a;font-size:11px}
+.lp-src-info select:disabled,.lp-src-info input[type="text"]:disabled,.lp-src-info .lp-btn:disabled{cursor:not-allowed;opacity:.6}
 .lp-feeders{max-height:240px;overflow:auto;margin-left:10px;border-left:2px solid var(--line);padding-left:4px}
 .lp-feeders.off{opacity:.5}
 .lp-feeder{padding:4px 6px;font-size:12px}

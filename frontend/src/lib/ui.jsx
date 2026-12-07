@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useT, t as tr, tOr } from './i18n.js';
 import { socket } from './api.js';
+import { makeThrottle } from './liveCore.js';
 
 // Text alternative for a chart (WCAG 1.1.1 / 1.3.1): the same numbers as a
 // table that only assistive technology sees. The SVG itself stays role="img".
@@ -137,13 +138,19 @@ export const timeAgo = (iso) => {
 };
 export const hhmm = (iso) => iso ? new Date(iso).toTimeString().slice(0, 5) : '—';
 
-// subscribe to one or more socket topics; re-runs cb on any of them
-export function useLiveRefresh(topics, cb) {
+// Subscribe to one or more socket topics; re-runs cb on any of them, at most
+// once per `throttleMs` (default 2 s). The first event runs cb at once; events
+// inside the window are folded into one run at its end, so the last change is
+// never missed. Without the limit a storm (hundreds of events a second) made
+// every open screen reload its lists hundreds of times a second.
+export function useLiveRefresh(topics, cb, { throttleMs = 2000 } = {}) {
+  const cbRef = useRef(cb);
+  cbRef.current = cb;
   useEffect(() => {
-    const h = () => cb();
+    const h = makeThrottle(() => cbRef.current(), throttleMs);
     topics.forEach((t) => socket.on(t, h));
-    return () => topics.forEach((t) => socket.off(t, h));
-  }, topics); // eslint-disable-line
+    return () => { h.cancel(); topics.forEach((t) => socket.off(t, h)); };
+  }, [...topics, throttleMs]); // eslint-disable-line
 }
 
 export function useConnection() {
