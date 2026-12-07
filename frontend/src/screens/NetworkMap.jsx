@@ -195,6 +195,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const [layers, setLayers] = useState(() => loadToggles(REGION_DEFAULT).ops); // operations overlays
   const [srcOn, setSrcOn] = useState(() => loadToggles(REGION_DEFAULT).source.on);       // "Use nearest busbar as source"
   const [srcErr, setSrcErr] = useState(null);           // a failed confirm / pick (e.g. 403 for a viewer)
+  const [subsOpen, setSubsOpen] = useState(false);     // the loaded-substations list at the top of the panel, collapsed by default
   const [srcPick, setSrcPick] = useState({});         // substation mRID -> busbar chosen in the list, applied with the button
   const [srcReason, setSrcReason] = useState({});       // substation mRID -> reason typed for a busbar change
   const [whatIfOff, setWhatIfOff] = useState(() => new Set()); // substations switched off in THIS browser only (what-if, never saved)
@@ -921,12 +922,18 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
               {regionList.map((r) => (
                 <button key={r.id} className={`rg-btn ${r.id === regionId ? 'on' : ''}`} aria-pressed={r.id === regionId} onClick={() => switchRegion(r.id)}>{r.name}</button>))}
             </div>
-            <p className="map-dataline" data-testid="data-line">{dataLine}</p>
-            {loadedSubs?.length > 0 && (
-              <ul className="map-subs" data-testid="loaded-substations">
-                {loadedSubs.map((s) => (
-                  <li key={s.mrid} data-mrid={s.mrid}><b>{s.name}</b> · <span className="mono">{s.fileName || '—'}</span> · {fmtDay(s.importedAt)}</li>))}
-              </ul>)}
+            {loadedSubs?.length > 0 ? (<>
+              <button type="button" className={`map-subs-toggle ${subsOpen ? 'open' : ''}`} aria-expanded={subsOpen} aria-controls="map-subs-list" data-testid="subs-toggle" onClick={() => setSubsOpen((v) => !v)}>
+                <span className="map-subs-chev" aria-hidden="true" />
+                <span className="map-subs-title" data-testid="data-line">{tOr(loadedSubs.length === 1 ? 'map.subsLoadedShort1' : 'map.subsLoadedShort', '{n} substations loaded from CIM').replace('{n}', loadedSubs.length)}</span>
+                <span className="map-subs-hint">{subsOpen ? tOr('map.hide', 'Hide') : tOr('map.show', 'Show')}</span>
+              </button>
+              {subsOpen && (
+                <ul className="map-subs" id="map-subs-list" data-testid="loaded-substations">
+                  {loadedSubs.map((s) => (
+                    <li key={s.mrid} data-mrid={s.mrid}><b>{clean(s.name) || s.mrid}</b><span className="map-subs-file mono">{s.fileName || '—'} · {fmtDay(s.importedAt)}</span></li>))}
+                </ul>)}
+            </>) : <p className="map-dataline" data-testid="data-line">{dataLine}</p>}
             {regionEmpty && <p className="map-dataline lp-sub" data-testid="region-empty">{tOr('map.subsNoneSub', 'Import a CIM substation file to see this region. Older survey data is not shown.')}</p>}
           </div>
         </div>
@@ -940,8 +947,8 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                   <label className="lp-row lp-empty"><input type="checkbox" disabled checked={false} readOnly aria-label={tOr('map.useSource', 'Use nearest busbar as source')} data-testid="source-switch" />
                     <span className="lp-label">{tOr('map.useSource', 'Use nearest busbar as source')}<span className="lp-hidden">{sourceInfo.reason}</span></span></label>)}
                 {sourceInfo?.supported && (<>
-                  <label className={`lp-row ${srcOn ? 'on' : ''}`}><input type="checkbox" checked={srcOn} onChange={() => setSrcOn((v) => !v)} aria-label={tOr('map.useSource', 'Colour by energisation')} data-testid="source-switch" />
-                    <span className="lp-label">{tOr('map.useSource', 'Colour by energisation')} <span className="lp-hidden">{tOr('map.useSourceSub', 'view only, this browser')}</span></span></label>
+                  <label className="src-sw src-master"><span className="src-sw-text"><b>{tOr('map.useSource', 'Colour by energisation')}</b><small>{tOr('map.useSourceSub', 'view only, this browser')}</small></span>
+                    <input type="checkbox" role="switch" className="sw" checked={srcOn} onChange={() => setSrcOn((v) => !v)} aria-label={tOr('map.useSource', 'Colour by energisation')} data-testid="source-switch" /><span className="sw-ui" aria-hidden="true" /></label>
                   {srcRows.length > 0 && (!canDesignate || !canToggle) && (
                     <div className="lp-lock" role="note" data-testid="source-lock-note">
                       <span aria-hidden="true">🔒</span>
@@ -949,43 +956,67 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                         : tOr('map.lockDesignate', 'Confirming or changing a source busbar needs the DMS operator or system admin role. You can still switch a source in or out of service and use the what-if and display options.'))}
                         {' '}{tOr('map.lockYou', 'Your roles: {roles}.').replace('{roles}', myRoles.filter((r) => !r.startsWith('default-roles')).join(', ') || '—')}</span>
                     </div>)}
-                  {srcRows.map(({ sub, d, mrid, bar, enabled }) => (
-                    <div key={sub.mrid} className="lp-src-info" data-testid="source-info" data-substation={sub.mrid} data-origin={d?.origin || (mrid ? 'nearest' : 'none')}
+                  {srcRows.map(({ sub, d, mrid, bar, enabled }) => {
+                    const state = !mrid ? 'none' : !d ? 'nearest' : d.needsConfirmation ? 'review' : 'ok';
+                    const badge = { none: tOr('map.badgeNone', 'No source'), nearest: tOr('map.badgeNearest', 'Nearest'), review: tOr('map.badgeReview', 'Needs confirmation'), ok: tOr('map.badgeOk', 'Confirmed') }[state];
+                    const locked = !canDesignate;
+                    return (
+                    <section key={sub.mrid} className={`src-card is-${state} ${mrid && enabled ? '' : 'is-off'}`} data-testid="source-info" data-substation={sub.mrid} data-origin={d?.origin || (mrid ? 'nearest' : 'none')}
                       data-needs-confirmation={d?.needsConfirmation ? '1' : '0'} data-enabled={enabled ? '1' : '0'} data-busbar={mrid || ''}>
-                      <div className="lp-src-sub">{clean(sub.name) || sub.mrid}</div>
-                      {bar
-                        ? <><b>{bar.name || bar.mrid}</b> · <span className="mono">{bar.mrid}</span> · {bar.voltageKv ?? '?'} kV{bar.distanceM != null ? ` · ${bar.distanceM} m` : ''}</>
-                        : <b data-testid="source-none">{tOr('map.srcNone', 'No source designated')}</b>}
-                      <div className={`lp-src-why ${d?.needsConfirmation ? 'lp-src-flag' : ''}`} data-testid="source-state">
+                      <header className="src-head">
+                        <span className="src-name">{clean(sub.name) || sub.mrid}</span>
+                        <span className={`src-badge b-${state}`}>{badge}</span>
+                      </header>
+                      {bar ? (
+                        <div className="src-bus">
+                          <span className="src-bus-name">{bar.name || bar.mrid}</span>
+                          <span className="src-chip mono">{bar.mrid}</span>
+                          <span className="src-chip">{bar.voltageKv ?? '?'} kV</span>
+                          {bar.distanceM != null && <span className="src-chip">{bar.distanceM} m away</span>}
+                        </div>)
+                        : <div className="src-bus"><span className="src-bus-name" data-testid="source-none">{tOr('map.srcNone', 'No source designated')}</span></div>}
+                      <p className="src-why" data-testid="source-state">
                         {!d ? (sub.default ? `nearest: ${sub.default.reason}` : sub.noSourceReason || '')
                           : d.origin === 'operator' ? tOr('map.srcConfirmed', 'Confirmed by {who}, {at}').replace('{who}', d.confirmedBy || '?').replace('{at}', fmtDay(d.confirmedAt))
                           : mrid ? `${tOr('map.srcAuto', 'Auto-default, needs operator confirmation')}: ${d.reason}` : (sub.noSourceReason || d.reason)}
-                      </div>
-                      {d && mrid && (
-                        <label className={`lp-row ${enabled ? 'on' : ''}`} title={canToggle ? undefined : tOr('map.srcToggleRole', 'Needs oms_operator, dms_operator or system_admin')}>
-                          <input type="checkbox" checked={enabled} disabled={!canToggle || srcBusy === sub.mrid} data-testid="source-enabled" onChange={() => setInService(sub.mrid, !enabled)} />
-                          <span className="lp-label">{tOr('map.srcInService', 'Source in service (saved, all users)')}{!canToggle && <span className="lp-lock-tag"> 🔒 {tOr('map.lockTag', 'role needed')}</span>}</span></label>)}
+                      </p>
                       {mrid && (
-                        <label className={`lp-row ${whatIfOff.has(sub.mrid) ? 'on' : ''}`}>
-                          <input type="checkbox" checked={whatIfOff.has(sub.mrid)} data-testid="source-whatif"
-                            onChange={() => setWhatIfOff((v) => { const n = new Set(v); if (n.has(sub.mrid)) n.delete(sub.mrid); else n.add(sub.mrid); return n; })} />
-                          <span className="lp-label">{tOr('map.srcWhatIf', 'What-if: treat as off (not saved)')}</span></label>)}
+                        <div className="src-switches">
+                          {d && (
+                            <label className="src-sw" title={canToggle ? undefined : tOr('map.srcToggleRole', 'Needs oms_operator, dms_operator or system_admin')}>
+                              <span className="src-sw-text"><b>{tOr('map.srcInServiceShort', 'In service')}</b><small>{canToggle ? tOr('map.srcInServiceSub', 'Saved for all users') : `🔒 ${tOr('map.lockTag', 'role needed')}`}</small></span>
+                              <input type="checkbox" role="switch" className="sw" checked={enabled} disabled={!canToggle || srcBusy === sub.mrid} data-testid="source-enabled" onChange={() => setInService(sub.mrid, !enabled)} />
+                              <span className="sw-ui" aria-hidden="true" />
+                            </label>)}
+                          <label className="src-sw">
+                            <span className="src-sw-text"><b>{tOr('map.srcWhatIfShort', 'What-if: off')}</b><small>{tOr('map.srcWhatIfSub', 'Preview only, not saved')}</small></span>
+                            <input type="checkbox" role="switch" className="sw sw-amber" checked={whatIfOff.has(sub.mrid)} data-testid="source-whatif"
+                              onChange={() => setWhatIfOff((v) => { const n = new Set(v); if (n.has(sub.mrid)) n.delete(sub.mrid); else n.add(sub.mrid); return n; })} />
+                            <span className="sw-ui" aria-hidden="true" />
+                          </label>
+                        </div>)}
                       {d?.needsConfirmation && mrid && (
-                        <button type="button" className="lp-btn" data-testid="source-confirm" disabled={!canDesignate || srcBusy === sub.mrid}
-                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')} onClick={() => designate(sub.mrid, mrid)}>{!canDesignate && '🔒 '}{tOr('map.srcConfirm', 'Confirm this source')}</button>)}
-                      {(sub.candidates || []).length > 0 && (<>
-                        <input className="lp-select" type="text" data-testid="source-reason" placeholder={canDesignate ? tOr('map.srcReason', 'Reason (required to change the busbar)') : `🔒 ${tOr('map.srcReasonLocked', 'Needs DMS operator or system admin')}`}
-                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')}
-                          value={srcReason[sub.mrid] || ''} disabled={!canDesignate} onChange={(e) => setSrcReason((v) => ({ ...v, [sub.mrid]: e.target.value }))} />
-                        <select className="lp-select" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={srcPick[sub.mrid] || mrid || ''} disabled={!canDesignate || srcBusy === sub.mrid}
-                          title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')}
-                          onChange={(e) => { setSrcErr(null); setSrcPick((v) => ({ ...v, [sub.mrid]: e.target.value })); }}>
-                          {!mrid && <option value="">{tOr('map.srcPick', '— pick a busbar —')}</option>}
-                          {sub.candidates.map((c) => <option key={c.mrid} value={c.mrid}>{c.mrid} · {c.voltageKv ?? '?'} kV{c.distanceM != null ? ` · ${c.distanceM} m` : ''}{c.mrid === sub.default?.mrid ? ' · nearest' : ''}</option>)}
-                        </select>
-                        <button type="button" className="lp-btn" data-testid="source-change" disabled={!canDesignate || srcBusy === sub.mrid || !srcPick[sub.mrid] || srcPick[sub.mrid] === mrid}
-                          onClick={() => designate(sub.mrid, srcPick[sub.mrid], true)}>{tOr('map.srcChange', 'Change source busbar')}</button></>)}
-                    </div>))}
+                        <button type="button" className="src-btn primary" data-testid="source-confirm" disabled={locked || srcBusy === sub.mrid}
+                          title={locked ? tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator') : undefined} onClick={() => designate(sub.mrid, mrid)}>{locked && '🔒 '}{tOr('map.srcConfirm', 'Confirm this source')}</button>)}
+                      {(sub.candidates || []).length > 0 && (
+                        <details className="src-change">
+                          <summary>{tOr('map.srcChangeTitle', 'Change source busbar')}</summary>
+                          <div className="src-change-body">
+                            <select className="src-field" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={srcPick[sub.mrid] || mrid || ''} disabled={locked || srcBusy === sub.mrid}
+                              title={locked ? tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator') : undefined}
+                              onChange={(e) => { setSrcErr(null); setSrcPick((v) => ({ ...v, [sub.mrid]: e.target.value })); }}>
+                              {!mrid && <option value="">{tOr('map.srcPick', '— pick a busbar —')}</option>}
+                              {sub.candidates.map((c) => <option key={c.mrid} value={c.mrid}>{c.mrid} · {c.voltageKv ?? '?'} kV{c.distanceM != null ? ` · ${c.distanceM} m` : ''}{c.mrid === sub.default?.mrid ? ' · nearest' : ''}</option>)}
+                            </select>
+                            <input className="src-field" type="text" data-testid="source-reason" placeholder={locked ? `🔒 ${tOr('map.srcReasonLocked', 'Needs DMS operator or system admin')}` : tOr('map.srcReason', 'Reason (required to change the busbar)')}
+                              title={locked ? tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator') : undefined}
+                              value={srcReason[sub.mrid] || ''} disabled={locked} onChange={(e) => setSrcReason((v) => ({ ...v, [sub.mrid]: e.target.value }))} />
+                            <button type="button" className="src-btn" data-testid="source-change" disabled={locked || srcBusy === sub.mrid || !srcPick[sub.mrid] || srcPick[sub.mrid] === mrid}
+                              onClick={() => designate(sub.mrid, srcPick[sub.mrid], true)}>{tOr('map.srcChange', 'Change source busbar')}</button>
+                          </div>
+                        </details>)}
+                    </section>);
+                  })}
                   {srcErr && <div className="lp-sub lp-err" role="alert" data-testid="source-error">{srcErr}</div>}
                   {srcActive && energy && (<>
                     <div className="lp-src-counts" data-testid="energy-counts">
