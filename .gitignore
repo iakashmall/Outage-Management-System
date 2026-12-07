@@ -43,6 +43,9 @@ deploy/map-tunnel/keys/
 backend/.env.deploy
 infra/keycloak-realm.deploy.json
 
+# Live DNP3 config: real RTU addresses, kept on the server only (see backend/config/dnp3.example.json)
+backend/config/dnp3.json
+
 # CIM exports (large, imported into the database)
 backend/data/cim/dehradun/
 backend/data/cim/haridwar/

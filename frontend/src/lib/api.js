@@ -154,6 +154,7 @@ export const api = {
   complaints: () => req('GET', '/complaints'),
   complaintTrace: (qid) => req('GET', `/complaints/${qid}/trace`),
   simulateComplaint: () => req('POST', '/complaints/simulate'),
+  scadaLinks: () => req('GET', '/scada/links'),   // live DNP3 feed status (header badge)
   
 };
 

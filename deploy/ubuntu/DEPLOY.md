@@ -247,6 +247,47 @@ PR #49 and must not write over a capped graph:
 - `Connected components`: `total: 611`, `substationAnchored: { components: 10 ... }`, `orphanedFragments: { components: 601 ... }`;
 - the last line says `--write would proceed`, not `--write WOULD BE REFUSED`.
 
+## Load the network topology
+**Required after the first deploy, and again after any change to `backend/src/infra/importHaridwarInferred.js`.**
+`replace-old-oms.sh` does not do it. Without it the `network.*` tables are missing or empty: trace to source,
+sectionalising, simulate opening and switching plans have no graph, and the map has no topology layer. The backend
+says so at startup (`docker compose -f docker-compose.deploy.yml logs oms-backend | grep topology`):
+`[topology] network.* schema MISSING`, `... is EMPTY`, or `network.conducting_equipment: <n> rows`.
+
+From the project folder, first without `--write`:
+```bash
+bash deploy/ubuntu/load-topology.sh            # backup, schema, importer --dry-run (no topology rows written)
+bash deploy/ubuntu/load-topology.sh --write    # the same, then the import (one transaction)
+docker compose -f docker-compose.deploy.yml restart oms-backend
+```
+What it runs (no passwords needed; containers are found by their compose labels, like `backup-db.sh`):
+1. `deploy/ubuntu/backup-db.sh`.
+2. `db/migrations/network_topology_schema.sql` with `psql` in the postgres container (idempotent: `IF NOT EXISTS` only).
+   Stops first if PostGIS is not enabled.
+3. `node src/infra/importHaridwarInferred.js --dry-run` in the backend container (WORKDIR `/app/backend`). The importer
+   reads `/app/backend/src/infra/network.json`, the copy baked into the image, so a new `network.json` needs an image
+   rebuild (`docker compose -f docker-compose.deploy.yml up -d --build`) before re-running this.
+4. With `--write`: `node src/infra/importHaridwarInferred.js --write`, then the row counts.
+
+**Expected counts** (Haridwar, importer from PR #49, current `network.json`):
+
+| Table | Rows |
+|---|---|
+| `network.substations` | 15 |
+| `network.feeders` | 257 |
+| `network.conducting_equipment` | 10,168 (ACLineSegment 5,997 · PowerTransformer 1,549 · Disconnector 1,220 · Fuse 1,080 · Switch 322) |
+| `network.connectivity_nodes` | 4,623 |
+| `network.terminals` | 16,168 |
+
+These are the importer's own rows. If the Dehradun CIM model has also been imported (`importCimNetwork.js`), the
+tables hold those rows on top.
+
+**PR #49 check, before `--write`:** the dry-run output must show the capped importer, otherwise the image is older than
+PR #49 and must not write over a capped graph:
+- `line joins:` includes `refusedByNodeSpanCap` and `refusedCrossFeederBare`;
+- `Connected components`: `total: 611`, `substationAnchored: { components: 10 ... }`, `orphanedFragments: { components: 601 ... }`;
+- the last line says `--write would proceed`, not `--write WOULD BE REFUSED`.
+
 ## Crew app (phones)
 The crew app talks to the server over **plain HTTP** on two ports:
 - **4000**: the OMS backend API.
@@ -269,6 +310,32 @@ Traffic on these ports is not encrypted. Published Docker ports bypass `ufw`, so
   It only changes the sign-in flow for `field_crew` users; operators and passwords are not touched.
 - Photos and QR scans go straight into the `oms` database (table `job_photos`, about 100-200 KB per photo, and
   `asset_scans`). Taken offline, they wait on the phone and upload when it is back online.
+
+## Road directions for the crew app
+The crew app routes along roads with a road graph (`backend/tiles/roads.json` plus `manifest.json`), mounted into the
+backend read-only. Without it the app draws a straight line to the site. Build it on a PC (not in git; 18 MB):
+```bash
+cd backend && mkdir -p tile-server tiles && echo '{}' > tiles/manifest.json
+curl -L -o tile-server/uttarakhand.osm.pbf https://download.openstreetmap.fr/extracts/asia/india/uttarakhand-latest.osm.pbf
+curl -L -o tile-server/ncr.osm.pbf https://download.bbbike.org/osm/bbbike/NewDelhi/NewDelhi.osm.pbf   # only for the NCR test region
+PACK_TEST_REGIONS=delhi-ncr npm run roads:build     # leave out PACK_TEST_REGIONS for Uttarakhand only
+```
+Copy `backend/tiles/` to the same place on the server, then `docker compose -f docker-compose.deploy.yml up -d --no-deps
+oms-backend` and restart `oms-web`. Phones pick it up the next time they download the offline map.
+
+## Live SCADA over DNP3
+The backend connects to each RTU / SCADA gateway in `backend/config/dnp3.json` as a DNP3 master over TCP, polls it,
+and turns each breaker trip or reclose into a SCADA event (same processing as `POST /api/scada/fault`). No file means
+no live feed. The web header shows `SCADA DNP3 n/m live`; `GET /api/scada/links` has the details.
+- Real RTUs: copy `backend/config/dnp3.example.json` to `dnp3.json`, fill in host, port, DNP3 addresses and the point
+  list from UPCL's SCADA team, open the firewall from this server to the RTU port, then
+  `docker compose -p oms -f docker-compose.deploy.yml up -d --no-deps oms-backend`. `dnp3.json` is not in git.
+- Test without hardware: copy `dnp3.test.json` to `dnp3.json` and start the backend with the built-in test RTU:
+  `OMS_DNP3_TEST_PORT=20000 docker compose -p oms -f docker-compose.deploy.yml up -d --no-deps oms-backend`.
+  Trip point 0 or 1 with `POST /api/scada/dnp3-test/<index>/trip` (scada_operator or system_admin), close it with `.../reclose`.
+  Never leave the test RTU on in production.
+- Limits: polled Binary Input Events (Group 2 Var 1) only; no unsolicited responses, integrity polls or DNP3 secure
+  authentication yet. Check the RTU settings against this before going live.
 
 ## Backups
 Everything the OMS keeps, including every crew photo and QR asset scan, is in the `pgdata` volume. Keep it:

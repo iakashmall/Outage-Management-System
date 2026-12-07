@@ -26,15 +26,16 @@ import { topologyGeoJSON } from '../domain/topology.js';
 import { sourceCandidates, energisedSets, dataQuality, pathToSource, setDesignation, setSourceEnabled, designationHistory, DesignationError } from '../domain/networkSource.js';
 import { regions as networkRegions, layerCounts, layerGeoJSON, search as networkSearch, isRegion, isGroup, GROUPS } from '../domain/networkLayers.js';
 import { decodePhotoDataUrl, compressPhoto, PHOTO_STAGES } from '../domain/photos.js';
-import { siteCheck } from '../domain/geofence.js';
+import { siteCheck, SITE_STATUSES } from '../domain/geofence.js';
+import { notifyCrew } from '../realtime/crewNotify.js';
+import { raiseScadaEvent, ScadaEventError } from '../realtime/scadaIngest.js';
+import { dnp3Status, dnp3TestTrigger } from '../realtime/dnp3Link.js';
 import { CALL_CATEGORIES, CALL_SEVERITY, cleanSubstation, deriveCallState } from '../domain/callState.js';
 import { nanoid } from 'nanoid';
 import { db } from '../infra/db.js';
-import { substationForFeeder } from '../domain/prediction.js';
 import { plannedOutageRoutes } from './plannedOutages.js';
 import { pickIncident } from '../realtime/complaintIntake.js';
 import { submitComplaint, enqueueScadaEvent } from '../realtime/intakeWorker.js';
-import { buildScadaEvent, submitScadaEvent } from '../infra/scadaIntake.js';
 import { feederKpiRoutes } from './feederKpi.js';
 import { dispatchRoutes } from './dispatch.js';
 import { PRIORITY_CLASSES, isActive, isMovable, priorityInfo } from '../domain/rebalance.js';
@@ -475,10 +476,40 @@ api.patch('/incidents/:id/status', requireRole('oms_operator', 'system_admin'), 
       bus.publish(TOPICS.JOB_UPDATED, await repo.job(j.id));
     }
   }
+  // Deny (Pending Verification back to In Progress): the same as Return for
+  // correction for the crew -- its finished job goes back to it to redo.
+  if (inc.status === 'pending' && to === 'in_progress') {
+    const now = new Date().toISOString();
+    const why = req.body?.note ? String(req.body.note) : 'not accepted at verification';
+    for (const j of (await repo.jobsForIncident(inc.id)).filter((x) => x.status === 'Work Complete' && x.crew_id)) {
+      if (!(await repo.updateJobIf(j.id, j.crew_id, 'Work Complete', { status: 'Requires Revisit', completed_at: null, updated_at: now }))) continue;
+      await repo.addJobUpdate(j.id, 'Requires Revisit', null, null, `Returned by ${actor(req)}: ${why}`, now, 'dispatch');
+      if ((await repo.crew(j.crew_id))?.on_shift !== false) await repo.updateCrew(j.crew_id, { status: 'in_service' });
+      await repo.syncCrew(j.crew_id);
+      bus.publish(TOPICS.JOB_UPDATED, await repo.job(j.id));
+      bus.publish(TOPICS.CREW_UPDATED, await repo.crew(j.crew_id));
+      await notifyCrew(inc.id, `Job ${j.id} was RETURNED by the control room: ${why}. Go back to the job and redo it.`);
+    }
+  }
+  if (to === 'resolved' || to === 'closed') await releaseVerifiedCrews(inc.id, to === 'resolved' ? 'verified the work and resolved' : 'closed');
+  if (to === 'cancelled') await notifyCrew(inc.id, `The control room cancelled incident ${inc.id}${req.body?.note ? `: ${req.body.note}` : ''}. Stop work on this job.`);
   bus.publish(TOPICS.INCIDENT_UPDATED, updated);
   await pushIndices();
   res.json(updated);
 });
+
+// The control room verified (resolved) or closed an incident: each crew whose
+// job on it is Work Complete was held on site for this (see the status
+// route); free it, point it at its next job, and tell the phone.
+async function releaseVerifiedCrews(incidentId, what) {
+  const done = (await repo.jobsForIncident(incidentId)).filter((j) => j.status === 'Work Complete' && j.crew_id);
+  for (const j of done) {
+    await repo.syncCrew(j.crew_id);
+    bus.publish(TOPICS.CREW_UPDATED, await repo.crew(j.crew_id));
+    bus.publish(TOPICS.JOB_UPDATED, await repo.job(j.id));
+  }
+  if (done.length) await notifyCrew(incidentId, `The control room ${what} incident ${incidentId}. Job ${done.map((j) => j.id).join(', ')} is closed; you may leave the site.`);
+}
 
 // Set/update the estimated restoration time; notifies customers if it moves by >30 min
 api.patch('/incidents/:id/ert', requireRole('oms_operator', 'system_admin'), async (req, res) => {
@@ -646,27 +677,17 @@ api.post('/dms/restore', async (req, res) => {
 // Shared by /scada/fault (ingestion) and /scada/simulate (FAT/test hook).
 // event 'trip' (default) or 'reclose' (the same tag's device closed again).
 async function ingestScadaEvent(req, res, auditAction) {
-  const { tag, event = 'trip', customers, lat, lon, cim_mrid } = req.body || {};
-  let { feeder, substation } = req.body || {};
-  if (!tag) return res.status(400).json({ error: 'tag is required' });
-  if (!['trip', 'reclose'].includes(event)) return res.status(400).json({ error: "event must be 'trip' or 'reclose'" });
-  const reclose = event === 'reclose';
-  const condition = req.body?.condition || (reclose ? 'NORMAL' : 'CRITICAL');
-  const limit_val = req.body?.limit_val || (reclose ? 'CLOSED' : 'TRIP');
-  // A network.json feeder code without a substation: fill in the substation's
-  // full name (the incidents.substation format) so dedup and grouping line up.
-  if (feeder && !substation && typeof lat !== 'number') substation = substationForFeeder(feeder) || undefined;
-  // F1/F2/F5 (infra/scadaIntake.js): UUID alarm id, idempotent on the
-  // sender's event id, alarm + queue item + audit row committed in one
-  // micro-batch transaction before the 202.
-  const evt = buildScadaEvent({ ...req.body, tag, event, condition, limit_val, feeder, substation });
-  const r = await submitScadaEvent(evt, { actor: actor(req), auditAction });
-  if (r.duplicate) return res.status(200).json({ accepted: true, duplicate: true, alarmId: r.alarmId });
-  const { event_key: _k, ...published } = r.event;
-  // The bus event still goes out for live screens; queued: true tells the
-  // SCADA subscriber not to queue it a second time.
-  bus.publish(TOPICS.ALARM_RAISED, { ...published, queued: true });
-  res.status(202).json({ accepted: true, event: published });
+  const b = req.body || {};
+  const condition = b.condition || (b.event === 'reclose' ? 'NORMAL' : 'CRITICAL');
+  const message = b.event === 'reclose' ? undefined : `${condition} injected on ${b.tag}`;
+  try {
+    const r = await raiseScadaEvent({ ...b, ...(message ? { message } : {}) }, actor(req), auditAction);
+    if (r.duplicate) return res.status(200).json({ accepted: true, duplicate: true, alarmId: r.alarmId });
+    res.status(202).json({ accepted: true, event: r.event });
+  } catch (e) {
+    if (e instanceof ScadaEventError) return res.status(400).json({ error: e.message });
+    console.error("[scada] ingest failed", e); res.status(500).json({ error: "internal server error" });
+  }
 }
 
 // Ingestion route (stand-in for a live SCADA feed). Behaviour change: was open
@@ -678,6 +699,22 @@ api.post('/scada/fault', requireRole('scada_operator', 'system_admin'), scadaRat
 // otherwise 404, as if the route did not exist.
 api.post('/scada/simulate', requireSimulators, requireRole('system_admin'), scadaRateLimit, validate(validateScadaEvent),
   (req, res) => ingestScadaEvent(req, res, 'scada.simulate'));
+
+// Live DNP3 feed: one row per configured RTU/gateway (connected, last poll and
+// response, last event, error). Any signed-in user: the header badge uses it.
+api.get('/scada/links', (req, res) => res.json(dnp3Status()));
+
+// Built-in test RTU (DNP3_TEST_OUTSTATION_PORT set): change one of its binary
+// inputs so the live DNP3 link sees a real trip/reclose over TCP. SCADA operators and admins.
+api.post('/scada/dnp3-test/:index/:action', requireRole('scada_operator', 'system_admin'), async (req, res) => {
+  const index = Number(req.params.index);
+  const action = req.params.action;
+  if (!Number.isInteger(index) || index < 0 || index > 255) return res.status(400).json({ error: 'index must be 0-255' });
+  if (!['trip', 'reclose'].includes(action)) return res.status(400).json({ error: "action must be 'trip' or 'reclose'" });
+  if (!dnp3TestTrigger(index, action)) return res.status(403).json({ error: 'The test RTU is off. Set DNP3_TEST_OUTSTATION_PORT on the backend (test environments only).' });
+  await repo.audit(actor(req), 'scada.dnp3.test', `${index}:${action}`);
+  res.status(202).json({ accepted: true, index, action, note: 'The DNP3 link picks this up on its next poll.' });
+});
 
 api.post('/alarms/ack-all', async (req, res) => {
   // NOTE: was `.forEach(async ...)` - that pattern doesn't await, so it's a
@@ -1442,12 +1479,19 @@ api.patch('/mobile/jobs/:id/status', async (req, res) => {
   const info = await lockInfo(job);
   if (info.locked) return notApplied(res, job, { kind: 'status', status, clientTs: ts, rawTs: req.body?.ts, reason: lockReason(info) });
   // On Site / Work Started only from the site (the position the phone sent,
-  // taken when the crew pressed the button). The control room is not checked.
+  // taken when the crew pressed the button). A Work Complete that skips On
+  // Site (the job never got there on the server) is checked as On Site, so
+  // the crew can't close a job it was never at. The control room is not checked.
   if (!operator) {
+    const skipsSite = status === 'Work Complete' && !SITE_STATUSES.includes(job.status);
+    const checkAs = skipsSite ? 'On Site' : status;
     const inc = job.incident_id ? await repo.incident(job.incident_id) : null;
-    const away = siteCheck({ status, site: inc, lat, lon });
+    const away = siteCheck({ status: checkAs, site: inc, lat, lon });
     if (away) {
-      if (job.incident_id) await repo.addIncidentEvent(job.incident_id, req.user, 'field', `${status} refused for job ${job.id}: ${away.message}`, ts);
+      if (job.incident_id) {
+        await repo.addIncidentEvent(job.incident_id, req.user, 'field', `${status} refused for job ${job.id}: ${away.message}`, ts);
+        await notifyCrew(job.incident_id, `${status} was not accepted for job ${job.id}: ${away.message}. Go to the site first.`);
+      }
       return res.status(409).json(away);
     }
   }
@@ -1479,11 +1523,16 @@ api.patch('/mobile/jobs/:id/status', async (req, res) => {
   if (job.incident_id) await repo.addIncidentEvent(job.incident_id, req.user, 'field', 'Status: ' + status + skipped, ts);
   // reflect crew status + incident progress back to control room (an
   // off-shift crew stays off_shift: availability is the dispatcher's call)
-  const map = { 'En Route': 'in_transit', 'On Site': 'in_service', 'Work Started': 'in_service', 'Work Complete': 'available' };
+  // A fault job's Work Complete keeps the crew in_service at the site: the job
+  // is done only once the control room verifies it (incident resolved), and
+  // that frees the crew (releaseVerifiedCrews). A job with no incident to
+  // verify frees the crew at once.
+  const awaitsVerification = status === 'Work Complete' && !!job.incident_id;
+  const map = { 'En Route': 'in_transit', 'On Site': 'in_service', 'Work Started': 'in_service', 'Work Complete': awaitsVerification ? 'in_service' : 'available' };
   if (map[status] && (await repo.crew(written.crew_id))?.on_shift !== false) await repo.updateCrew(written.crew_id, { status: map[status] });
   // A finished job: point the crew at its next active job (a rebalance can
   // leave several), back to in_transit if one remains.
-  if (!isActive({ status })) await repo.syncCrew(written.crew_id);
+  if (!isActive({ status }) && !awaitsVerification) await repo.syncCrew(written.crew_id);
   // A skipped On Site still means the crew got there.
   if ((status === 'On Site' || status === 'Work Started') && job.incident_id) {
     const inc = await repo.incident(job.incident_id);
@@ -1492,6 +1541,7 @@ api.patch('/mobile/jobs/:id/status', async (req, res) => {
   if (status === 'Work Complete' && job.incident_id) {
     await repo.updateIncident(job.incident_id, { status: 'pending' });
     await repo.addIncidentEvent(job.incident_id, req.user, 'field', 'Work complete - awaiting verification', ts);
+    await notifyCrew(job.incident_id, `Job ${job.id}: work complete received. Stay at the site until the control room verifies it; you will get a message here.`);
   }
   if (job.incident_id) await cacheDel('indicators');
   const updated = await repo.job(job.id);
@@ -1632,6 +1682,7 @@ api.post('/incidents/:id/return-for-correction', requireRole('oms_operator', 'sy
   await repo.syncCrew(job.crew_id);
   await repo.updateIncident(inc.id, { status: 'in_progress' });
   await repo.addIncidentEvent(inc.id, req.user, 'status', `Returned for correction (job ${job.id}): ${reason}`, now);
+  await notifyCrew(inc.id, `Job ${job.id} was RETURNED by the control room: ${reason}. Go back to the job and redo it.`);
   await repo.audit(by, 'incident.return_for_correction', inc.id);
   await cacheDel('indicators');
   const updated = await repo.incident(inc.id);

@@ -808,6 +808,9 @@ body{
 }
 
 .brand-img { width: 30px !important; height: 30px !important; }
+/* GridQ emblem in its authorised colours, on a white disc so it reads on the dark rail/splash */
+.gq-mark { display: inline-block; flex: none; background: url(/gridq-mark.png) center / contain no-repeat; }
+.rail .brand .gq-mark { color: var(--teal-1); width: 38px !important; height: 38px !important; }
 .rail .brand { width: 44px !important; height: 44px !important; }
 /* ---- Network map: CIM topology layers + section trace ---- */
 .sw-topo{background:#0e7490;box-shadow:0 0 0 2px #fff inset}
