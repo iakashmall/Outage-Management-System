@@ -49,8 +49,9 @@ export function deadEndNode(net, mrid) {
 
 // Derived series topology. BFS depth (by node) from the enabled source busbars. At each dead-end series switch's
 // real-side node the lowest-depth segment stays upstream and the others are downstream, to be moved onto the
-// switch's dead-end terminal. Exactly one => rewired; 2+ (or a tie) => 'ambiguous', left un-rewired and listed. Other dead-end switch stubs at
-// the same node are not segments. Raw tables are untouched: this copies the maps.
+// switch's dead-end terminal. Exactly one => rewired; 2+ => 'ambiguous', a tie for the lowest depth => 'ties'; both are
+// left un-rewired and listed, with their segments and depths in `decisions`. Other dead-end switch stubs at the same
+// node are not segments. Raw tables are untouched: this copies the maps.
 export function deriveTopology(net) {
   const depth = new Map(); const queue = [];
   for (const s of net.sources) for (const n of net.eqNodes.get(s) || []) if (!depth.has(n)) { depth.set(n, 0); queue.push(n); }
@@ -65,7 +66,7 @@ export function deriveTopology(net) {
 
   const eqNodes = new Map([...net.eqNodes].map(([k, v]) => [k, [...v]]));
   const nodeEqs = new Map([...net.nodeEqs].map(([k, v]) => [k, new Set(v)]));
-  const ambiguous = []; const rewired = []; const unreached = []; const ties = [];
+  const ambiguous = []; const rewired = []; const unreached = []; const ties = []; const decisions = new Map();
   // A segment's depth is where the BFS first reaches it: its shallowest node.
   const segDepth = (x) => Math.min(Infinity, ...(net.eqNodes.get(x) || []).map((n) => depth.get(n)).filter((d) => d !== undefined));
   for (const [mrid, dead] of stubs) {
@@ -76,25 +77,38 @@ export function deriveTopology(net) {
     const segs = [...net.nodeEqs.get(real)].filter((x) => x !== mrid && !stubs.has(x))
       .map((x) => [x, segDepth(x)]).sort((p, q) => p[1] - q[1]);
     if (segs.length < 2) continue; // the switch ends the line: nothing beyond it
-    if (segs[1][1] === segs[0][1]) { ties.push(mrid); continue; }
+    const detail = { node: real, depth: depth.get(real), upstream: segs[0], downstream: segs.slice(1) };
+    if (segs[1][1] === segs[0][1]) { ties.push(mrid); decisions.set(mrid, detail); continue; }
     const downstream = segs.slice(1);
-    if (downstream.length > 1) { ambiguous.push(mrid); continue; }
+    if (downstream.length > 1) { ambiguous.push(mrid); decisions.set(mrid, detail); continue; }
     const [seg] = downstream[0];
     eqNodes.set(seg, eqNodes.get(seg).map((n) => (n === real ? dead : n)));
     nodeEqs.get(real).delete(seg); nodeEqs.get(dead).add(seg);
     rewired.push(mrid);
   }
-  return { ...net, eqNodes, nodeEqs, stubs: stubs.size, ambiguous, ties, rewired, unreached, topology: 'derived' };
+  return { ...net, eqNodes, nodeEqs, stubs: stubs.size, ambiguous, ties, decisions, rewired, unreached, depth, topology: 'derived' };
 }
 
-// Cache: one derived topology per region, rebuilt when the region's latest import_runs id changes.
+// Cache: one derived topology per region. The key is the region's latest import_runs id plus a fingerprint of the
+// region's source designations (row count + md5 of substation, busbar, enabled and needs_confirmation), so a new
+// import, or a source added, removed, moved to another busbar, confirmed or toggled on/off, rebuilds it.
+export const TOPOLOGY_VERSION_SQL = `SELECT
+    (SELECT max(id) FROM network.import_runs WHERE region = $1) AS import_run_id,
+    (SELECT count(*)::int FROM network.source_designations WHERE region = $1) AS sources,
+    (SELECT md5(coalesce(string_agg(substation_mrid || '>' || coalesce(busbar_mrid, '-') || ':' || enabled::text
+       || ':' || needs_confirmation::text, ',' ORDER BY substation_mrid), ''))
+       FROM network.source_designations WHERE region = $1) AS source_hash`;
 const cache = new Map();
+export async function topologyVersion(db, region) {
+  const [v = {}] = rowsOf(await db.query(TOPOLOGY_VERSION_SQL, [region]));
+  return `${v.import_run_id ?? 'none'}/${v.sources ?? 0}/${v.source_hash ?? ''}`;
+}
 export async function getTopology(db, region) {
-  const [{ id } = {}] = rowsOf(await db.query('SELECT max(id) AS id FROM network.import_runs WHERE region = $1', [region]));
+  const version = await topologyVersion(db, region);
   const hit = cache.get(region);
-  if (hit && hit.importRunId === id) return hit.topo;
+  if (hit && hit.version === version) return hit.topo;
   const topo = deriveTopology(await loadNetwork(db, region));
-  cache.set(region, { importRunId: id, topo });
+  cache.set(region, { version, topo });
   return topo;
 }
 export const clearTopologyCache = () => cache.clear();
