@@ -37,6 +37,7 @@ import { dnp3Status, dnp3TestTrigger } from '../realtime/dnp3Link.js';
 import { CALL_CATEGORIES, CALL_SEVERITY, cleanSubstation, deriveCallState } from '../domain/callState.js';
 import { nanoid } from 'nanoid';
 import { db } from '../infra/db.js';
+import { ncaTrace } from './ncaTrace.js';
 import { plannedOutageRoutes } from './plannedOutages.js';
 import { pickIncident } from '../realtime/complaintIntake.js';
 import { submitComplaint, enqueueScadaEvent } from '../realtime/intakeWorker.js';
@@ -194,6 +195,8 @@ const designationFail = (res, e) => {
   if (e instanceof DesignationError) return res.status(e.status).json({ error: e.code, message: e.message });
   throw e;
 };
+// NCA traces on the derived (in-memory, cached per import) series topology. Read-only; ?open= is a what-if.
+api.get('/network/nca/trace', ncaTrace(db));
 // Confirm a substation's source busbar or designate another one of that substation's busbars (a reason is required to
 // change it). Persisted in network.source_designations (origin 'operator'), each change in source_designation_history;
 // the importer keeps it on re-import while the busbar exists.
