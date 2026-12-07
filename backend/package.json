@@ -57,7 +57,8 @@
     "test-jobs:remove": "node scripts/test-jobs.mjs --remove",
     "test:lists": "node src/selftest-lists.js",
     "import:feeder-register": "node src/infra/feederRegister.js",
-    "test:daily-reports": "node src/selftest-daily-reports.js"
+    "test:daily-reports": "node src/selftest-daily-reports.js",
+    "test:nca": "node src/infra/selftest-nca.js"
   },
   "dependencies": {
     "compression": "^1.8.2",
