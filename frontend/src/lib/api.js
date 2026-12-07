@@ -38,8 +38,10 @@ async function exportReliabilityReport(format, filters = {}) {
   URL.revokeObjectURL(url);
 }
 // Downloads a file from the API (with the login token) under the name the server gives it.
-async function download(path, fallbackName) {
-  const r = await fetch(`${BASE}${path}`, { headers: { ...(await freshAuthHeader()) } });
+async function download(path, fallbackName, body) {
+  const r = await fetch(`${BASE}${path}`, body
+    ? { method: 'POST', headers: { 'content-type': 'application/json', ...(await freshAuthHeader()) }, body: JSON.stringify(body) }
+    : { headers: { ...(await freshAuthHeader()) } });
   if (!r.ok) {
     const data = await r.json().catch(() => ({}));
     throw Object.assign(new Error(data.error || r.statusText), { data, status: r.status });
@@ -51,13 +53,32 @@ async function download(path, fallbackName) {
   document.body.appendChild(a); a.click(); a.remove();
   URL.revokeObjectURL(url);
 }
+const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== '' && v != null));
+// Daily reports in the client's formats (SAIFI/SAIDI, supply hours): JSON for the screen, .xlsx in the client's layout.
+const exportDailyReport = (kind, date) => download(`/reports/daily/${kind}?${new URLSearchParams({ date, format: 'xlsx' })}`, `${date}_${kind}.xlsx`);
+const exportStandardReport = (kind, params = {}) => download(`/reports/standard/${kind}?${new URLSearchParams({ ...clean(params), format: 'csv' })}`, `${kind}-report.csv`);
 const exportFeederKpi = (params = {}) => download(`/analytics/feeder-kpi/export?${new URLSearchParams(params)}`, 'feeder-kpi.csv');
 const exportFeederKpiPdf = (params = {}, feeders = []) => {
   const { feeder, ...rest } = params; // the PDF names its own feeders
   return download(`/analytics/feeder-kpi/export.pdf?${new URLSearchParams({ ...rest, feeders: feeders.join(',') })}`, 'feeder-kpi.pdf');
 };
+// GET returning { data, headers }: for lists whose true totals come in headers.
+async function reqWithHeaders(path, retried = false) {
+  const r = await fetch(BASE + path, { headers: { ...(await freshAuthHeader()) } });
+  if (r.status === 401 && !retried) {
+    try { await refreshToken(true); return reqWithHeaders(path, true); } catch { /* sign-in redirect triggered */ }
+  }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { data, status: r.status });
+  return { data, headers: r.headers };
+}
 export const api = {
+  // Live view: unfinished incidents + those opened/resolved in the last 24 h (the server's default).
   incidents: () => req('GET', '/incidents'),
+  // Full history: Analytics only.
+  incidentsAll: () => req('GET', '/incidents?scope=all'),
+  // Search over all incidents, newest 20.
+  searchIncidents: (q) => req('GET', `/incidents?${new URLSearchParams({ q, limit: 20 })}`),
   smsLog: () => req('GET', '/sms'),
   sendSms: (b) => req('POST', '/sms', b),
   escalations: () => req('GET', '/escalations'),
@@ -88,6 +109,17 @@ export const api = {
   crewTrack: (id, from, to, limit = 5000) => req('GET', `/mobile/crews/${encodeURIComponent(id)}/track?${new URLSearchParams({ from, to, limit })}`),
   nearestCrews: (incidentId) => req('GET', `/incidents/${incidentId}/nearest-crews`),
   alarms: () => req('GET', '/alarms'),
+  // The capped list plus the true unacknowledged totals (the list holds at most 500).
+  alarmsPage: async ({ before } = {}) => {
+    const { data, headers } = await reqWithHeaders(`/alarms${before ? `?${new URLSearchParams({ before })}` : ''}`);
+    const n = (h) => (headers.get(h) == null ? null : Number(headers.get(h)));
+    return {
+      rows: Array.isArray(data) ? data : [],
+      unacked: n('X-Alarms-Unacked'),
+      byPriority: [n('X-Alarms-Unacked-P1'), n('X-Alarms-Unacked-P2'), n('X-Alarms-Unacked-P3')],
+      truncated: headers.get('X-List-Truncated') === 'true',
+    };
+  },
   ackAlarm: (id) => req('POST', `/alarms/${id}/ack`),
   ackAll: () => req('POST', '/alarms/ack-all'),
   calls: () => req('GET', '/calls'),
@@ -98,6 +130,23 @@ export const api = {
   indicators: () => req('GET', '/indicators'),
   monthly: () => req('GET', '/analytics/monthly'),
   exportReliabilityReport,
+  dailyReportsInfo: () => req('GET', '/reports/daily'),
+  dailyReport: (kind, date) => req('GET', `/reports/daily/${kind}?${new URLSearchParams({ date })}`),
+  exportDailyReport,
+  standardReport: (kind, params = {}) => req('GET', `/reports/standard/${kind}?${new URLSearchParams(clean(params))}`),
+  exportStandardReport,
+  uptime: () => req('GET', '/uptime'),
+  feederManagers: () => req('GET', '/feeder-managers'),
+  setFeederManager: (feeder, b) => req('PUT', `/feeder-managers/${encodeURIComponent(feeder)}`, b),
+  removeFeederManager: (feeder) => req('DELETE', `/feeder-managers/${encodeURIComponent(feeder)}`),
+  smsFeederManager: (incidentId, message) => req('POST', `/incidents/${incidentId}/sms-feeder-manager`, { message }),
+  reportFields: () => req('GET', '/report-builder/fields'),
+  runReport: (spec) => req('POST', '/report-builder/run', spec),
+  exportBuiltReport: (spec, name) => download('/report-builder/run?format=csv', 'report.csv', { ...spec, name }),
+  savedReports: () => req('GET', '/report-builder/saved'),
+  saveReport: (name, spec) => req('POST', '/report-builder/saved', { name, spec }),
+  deleteReport: (id) => req('DELETE', `/report-builder/saved/${id}`),
+  smsReport: (name, spec) => req('POST', '/report-builder/sms', { name, spec }),
   mttr: () => req('GET', '/analytics/mttr'),
   slaCompliance: () => req('GET', '/analytics/sla'),
   crewProductivity: () => req('GET', '/analytics/crew-productivity'),
@@ -114,13 +163,33 @@ export const api = {
   audit: () => req('GET', '/audit'),
   network: () => req('GET', '/network'),
   networkTopology: () => req('GET', '/network/topology'),
+  // Maps tab (network.* tables): regions with their data label, per-group counts + feeders, one group's GeoJSON, search
+  networkRegions: () => req('GET', '/network/regions'),
+  networkLayerCounts: (region) => req('GET', `/network/layers?region=${encodeURIComponent(region)}`),
+  networkLayer: (region, group) => req('GET', `/network/layers?region=${encodeURIComponent(region)}&group=${encodeURIComponent(group)}`),
+  // Phase 3: the virtual source (nearest busbar), the energisation walk from it, data quality, path to the chosen source
+  networkSource: (region) => req('GET', `/network/source?region=${encodeURIComponent(region)}`),
+  // an operator confirms a substation's source busbar or picks another one (persisted): { region, substation, busbar }
+  networkDesignateSource: (body) => req('PUT', '/network/source/designation', body),
+  // switch a substation's source on/off for every user (stored, audited): { region, substation, enabled, reason? }
+  networkSourceEnabled: (body) => req('PUT', '/network/source/enabled', body),
+  // source: one busbar mRID or several, comma separated (energised from any of them)
+  networkEnergised:(region, source) => req('GET', `/network/energised?region=${encodeURIComponent(region)}&source=${encodeURIComponent(source)}`),
+  networkDataQuality: (region) => req('GET', `/network/data-quality?region=${encodeURIComponent(region)}`),
+  networkTraceToSource: (region, mrid, source) => req('GET', `/network/trace-to-source?region=${encodeURIComponent(region)}&mrid=${encodeURIComponent(mrid)}&source=${encodeURIComponent(source)}`),
+  networkSearch: (region, q) => req('GET', `/network/search?region=${encodeURIComponent(region)}&q=${encodeURIComponent(q)}`),
   mapRegions: () => req('GET', '/map/regions'),   // regions the OMS can cut out of the in-house map
   networkSection: (mrid) => req('GET', `/network/section/${encodeURIComponent(mrid)}`),
+  networkUpstream: (mrid) => req('GET', `/network/upstream/${encodeURIComponent(mrid)}`), // OMS-05: path to the nearest substation
+  networkWhatIf: (body) => req('POST', '/network/whatif', body),                               // OMS-05: { assumedOpen, sourceMrid? }
   
   network: () => req('GET', '/network'),
+  // The last 24 h plus every complaint on an open incident (the server's default view).
   complaints: () => req('GET', '/complaints'),
+  complaintsBefore: (before) => req('GET', `/complaints?${new URLSearchParams({ before, hours: 24 * 31 })}`),
   complaintTrace: (qid) => req('GET', `/complaints/${qid}/trace`),
   simulateComplaint: () => req('POST', '/complaints/simulate'),
+  scadaLinks: () => req('GET', '/scada/links'),   // live DNP3 feed status (header badge)
   
 };
 

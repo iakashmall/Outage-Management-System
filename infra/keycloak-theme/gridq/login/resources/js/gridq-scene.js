@@ -68,11 +68,37 @@
     // separate fixed element, so it sits naturally with the realm title.
     var headerWrap = document.getElementById('kc-header-wrapper');
     if (headerWrap && !document.getElementById('gridq-logo')) {
-      var logo = document.createElement('img');
+      // The emblem in its authorised colours (white disc baked in), with the name and tagline under it.
+      var brand = document.createElement('div');
+      brand.id = 'gridq-brand';
+      var logo = document.createElement('span');
       logo.id = 'gridq-logo';
-      logo.src = logoUrl;
-      logo.alt = 'GridQ';
-      headerWrap.insertBefore(logo, headerWrap.firstChild);
+      logo.setAttribute('role', 'img');
+      logo.setAttribute('aria-label', 'GridQ');
+      logo.style.background = 'url("' + logoUrl + '") center / contain no-repeat';
+      var name = document.createElement('div');
+      name.id = 'gridq-name';
+      name.textContent = 'GridQ';
+      var tagline = document.createElement('div');
+      tagline.id = 'gridq-tagline';
+      tagline.textContent = 'Predict. Prevent. Power.';
+      brand.appendChild(logo);
+      brand.appendChild(name);
+      brand.appendChild(tagline);
+      // Keycloak's own realm-name text ("oms-upcl") would sit under the tagline as an extra flex row; drop it.
+      Array.prototype.slice.call(headerWrap.childNodes).forEach(function (n) {
+        if (n.nodeType === 3) headerWrap.removeChild(n);
+      });
+      headerWrap.insertBefore(brand, headerWrap.firstChild);
+    }
+
+    // Copyright line under the sign-in card.
+    var card = document.querySelector('.card-pf');
+    if (card && !document.getElementById('gridq-copyright')) {
+      var copy = document.createElement('div');
+      copy.id = 'gridq-copyright';
+      copy.textContent = '© ' + new Date().getFullYear() + ' Sharika Spintech. All rights reserved.';
+      card.parentNode.insertBefore(copy, card.nextSibling);
     }
   }
 

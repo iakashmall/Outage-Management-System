@@ -41,67 +41,188 @@ async function loadOutage(t, plannedOutageId, { lock = false } = {}) {
 
 const outageView = ({ po, plan, incident, steps, permits, jobs, reports, complaints }) => ({ ...po, incident, plan, steps, permits, jobs, reports, complaints });
 const hhmmIST = (d) => new Date(d).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' });
-async function addEvent(t, incidentId, actor, kind, note) {
-  await t.none(`INSERT INTO incident_events (id,incident_id,ts,actor,kind,note) VALUES ($1,$2,$3,$4,$5,$6)`,
-    ['EV' + nanoid(8), incidentId, new Date().toISOString(), actor, kind, note]);
+// incident_events.actor is the login that did it (or a fixed service name:
+// SCADA, DMS, SYSTEM); actor_role keeps the role apart from the name, so the
+// timeline can still mark crew rows. A person is passed as the verified
+// token user { username, roles }, never a name from a client header.
+function eventActor(actor) {
+  if (actor && typeof actor === 'object') return { actor: actor.username || 'unknown', actor_role: rules.primaryRole(actor) };
+  return { actor, actor_role: null };
+}
+async function addEvent(t, incidentId, actor, kind, note, ts = new Date().toISOString()) {
+  const who = eventActor(actor);
+  await t.none(`INSERT INTO incident_events (id,incident_id,ts,actor,actor_role,kind,note) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    ['EV' + nanoid(8), incidentId, ts, who.actor, who.actor_role, kind, note]);
 }
 
 function requireActor(actor) {
   if (!actor?.username || !Array.isArray(actor.roles)) throw new Error('planned-outage changes need a verified actor { username, roles, crewId }');
 }
 
-async function logSafety(t, plannedOutageId, actor, { entity, entityId, action, from = null, to = null, details = {}, occurredAt = null }) {
+// owner: a planned-outage id (string), or { incidentId } for a fault
+// incident's own plan (OMS-05) -- exactly one is stored (safety_log_one_owner_check).
+async function logSafety(t, owner, actor, { entity, entityId, action, from = null, to = null, details = {}, occurredAt = null }) {
+  const { plannedOutageId = null, incidentId = null } = typeof owner === 'string' ? { plannedOutageId: owner } : owner;
   await t.none(
-    `INSERT INTO safety_log (id, occurred_at, actor, actor_role, actor_crew_id, planned_outage_id, entity, entity_id, action, from_state, to_state, details)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)`,
+    `INSERT INTO safety_log (id, occurred_at, actor, actor_role, actor_crew_id, planned_outage_id, incident_id, entity, entity_id, action, from_state, to_state, details)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb)`,
     ['SL' + nanoid(10), occurredAt, actor.username, rules.primaryRole(actor), actor.crewId || null,
-      plannedOutageId, entity, entityId, action, from, to, JSON.stringify(details)]
+      plannedOutageId, incidentId, entity, entityId, action, from, to, JSON.stringify(details)]
   );
   // One line in the general audit trail too, so the Admin audit view shows it.
   await t.none('INSERT INTO audit_log (id,ts,actor,action,target) VALUES ($1,$2,$3,$4,$5)',
-    ['AU' + nanoid(8), new Date().toISOString(), actor.username, `oms01.${action}`, `${plannedOutageId}:${entityId}`]);
+    ['AU' + nanoid(8), new Date().toISOString(), actor.username, `oms01.${action}`, `${plannedOutageId || incidentId}:${entityId}`]);
 }
 
-// The only way a planned outage's incident changes status: checked against
-// lifecycle.js, recorded as an incident event and in the safety log.
+// The only way a plan moves its incident's status: checked against
+// lifecycle.js (the planned or the fault table, by the plan's owner),
+// recorded as an incident event and in the safety log.
 async function moveIncident(t, ctx, to, actor, note) {
   const from = ctx.incident.status;
-  if (!canTransition(from, to, true)) throw new Error(`illegal planned-outage transition ${from} -> ${to}`);
+  const planned = !!ctx.po;
+  if (!canTransition(from, to, planned)) throw new Error(`illegal ${planned ? 'planned-outage' : 'incident'} transition ${from} -> ${to}`);
   const patch = { status: to };
   if (to === 'resolved') Object.assign(patch, { resolved_at: new Date().toISOString(), restored_by: 'SWITCHING_PLAN', ert: null });
   await t.none(`UPDATE incidents SET ${setClause(patch)} WHERE id=$/id/`, { ...patch, id: ctx.incident.id });
-  await t.none(`INSERT INTO incident_events (id,incident_id,ts,actor,kind,note) VALUES ($1,$2,$3,$4,'status',$5)`,
-    ['EV' + nanoid(8), ctx.incident.id, new Date().toISOString(), actor.username, `${LABELS[from]} - ${LABELS[to]}${note ? ' - ' + note : ''}`]);
-  await logSafety(t, ctx.po.id, actor, { entity: 'outage', entityId: ctx.po.id, action: 'outage.transition', from, to, details: { note: note || null } });
+  await addEvent(t, ctx.incident.id, actor, 'status', `${LABELS[from]} - ${LABELS[to]}${note ? ' - ' + note : ''}`);
+  await logSafety(t, planned ? ctx.po.id : { incidentId: ctx.incident.id }, actor, planned
+    ? { entity: 'outage', entityId: ctx.po.id, action: 'outage.transition', from, to, details: { note: note || null } }
+    : { entity: 'incident', entityId: ctx.incident.id, action: 'incident.transition', from, to, details: { note: note || null } });
   ctx.incident = { ...ctx.incident, ...patch };
   return { from, to };
 }
 
-// Runs one change to a planned outage. `fn(t, ctx)` returns either
+// A fault incident's own switching plan (OMS-05): the same shape of context
+// as loadOutage, minus everything planned-only (no permits on a fault).
+// plan is null until its first successful save creates it (withPlan `create`).
+async function loadIncidentPlan(t, incidentId, { lock = false } = {}) {
+  const incident = await t.oneOrNone('SELECT * FROM incidents WHERE id=$1', [incidentId]);
+  if (!incident) return null;
+  const plan = await t.oneOrNone(`SELECT * FROM switching_plans WHERE incident_id=$1${lock ? ' FOR UPDATE' : ''}`, [incidentId]);
+  const steps = plan ? await t.any(`SELECT * FROM switching_steps WHERE plan_id=$1 ${STEP_ORDER}`, [plan.id]) : [];
+  return { incident, plan, steps, permits: [], owner: 'incident' };
+}
+const incidentPlanView = ({ incident, plan, steps }) => ({ incident, plan, steps });
+
+// Who owns a switching plan, and what that changes: which loader, which
+// safety-log owner, and whether the planned-outage automatic transitions run.
+const PLAN_OWNERS = {
+  planned: { load: loadOutage, logOwner: (ctx) => ctx.po.id, view: (ctx) => ({ outage: outageView(ctx) }), what: 'planned outage', automatic: true },
+  incident: { load: loadIncidentPlan, logOwner: (ctx) => ({ incidentId: ctx.incident.id }), view: (ctx) => ({ incidentPlan: incidentPlanView(ctx) }), what: 'incident', automatic: false },
+};
+
+// Runs one change to a switching plan's owner. `fn(t, ctx)` returns either
 // { reject, entity, entityId, action } (logged as `${action}.rejected`, nothing
-// else changes) or { result }. Afterwards the automatic transitions the plan
-// and permits now imply are applied (notified -> isolating -> in_progress ...).
-async function withOutage(plannedOutageId, actor, fn) {
+// else changes) or { result }. For a planned outage the automatic transitions
+// the plan and permits now imply are then applied (notified -> isolating ->
+// in_progress ...); a fault incident's plan moves its incident only where
+// fn says so (see confirmSwitchingStep). `create` (fault incidents only):
+// { precheck() } -- create the plan if it doesn't exist yet, see below.
+async function withPlan(kind, ownerId, actor, fn, { create = null } = {}) {
   requireActor(actor);
+  const O = PLAN_OWNERS[kind];
   return db.tx(async (t) => {
-    const ctx = await loadOutage(t, plannedOutageId, { lock: true });
-    if (!ctx) return notFound('planned outage');
+    let ctx = await O.load(t, ownerId, { lock: true });
+    if (!ctx) return notFound(O.what);
+    if (!ctx.plan) {
+      if (!create) return { error: { code: 'NO_PLAN', message: 'this incident has no switching plan yet; draft one first', status: 404 } };
+      // A fault incident's plan is created by its first successful save, in
+      // this same transaction, after `create.precheck` has passed: a refused
+      // first save logs its refusal and leaves no plan behind.
+      const refusal = await incidentPlanRefusal(t, ctx);
+      if (refusal) return { error: refusal };
+      const reject = create.precheck();
+      if (reject) {
+        await logSafety(t, O.logOwner(ctx), actor, { entity: 'plan', entityId: ctx.incident.id, action: 'plan.edit.rejected', details: { code: reject.code, message: reject.message } });
+        return { error: { code: reject.code, message: reject.message, status: reject.status } };
+      }
+      const planId = 'SP' + nanoid(8);
+      await t.none('INSERT INTO switching_plans (id, incident_id) VALUES ($1,$2)', [planId, ctx.incident.id]);
+      await logSafety(t, O.logOwner(ctx), actor, { entity: 'plan', entityId: planId, action: 'plan.create', to: 'draft' });
+      ctx = await O.load(t, ownerId, { lock: true });
+    }
     const out = await fn(t, ctx);
     if (out.reject) {
       const { code, message, status } = out.reject;
-      await logSafety(t, ctx.po.id, actor, { entity: out.entity, entityId: out.entityId, action: `${out.action}.rejected`, details: { code, message, ...(out.details || {}) } });
+      await logSafety(t, O.logOwner(ctx), actor, { entity: out.entity, entityId: out.entityId, action: `${out.action}.rejected`, details: { code, message, ...(out.details || {}) } });
       return { error: { code, message, status } };
     }
     const transitions = [...(out.transitions || [])];
-    for (let i = 0; i < 6; i++) {
-      const fresh = await loadOutage(t, plannedOutageId);
+    for (let i = 0; O.automatic && i < 6; i++) {
+      const fresh = await O.load(t, ownerId);
       const to = rules.nextAutomaticStatus(fresh);
       if (!to) break;
       transitions.push(await moveIncident(t, fresh, to, actor, 'automatic'));
     }
-    return { ...out.result, transitions, outage: outageView(await loadOutage(t, plannedOutageId)) };
+    return { ...out.result, transitions, ...O.view(await O.load(t, ownerId)) };
   });
 }
+const withOutage = (plannedOutageId, actor, fn) => withPlan('planned', plannedOutageId, actor, fn);
+
+// Why a fault incident cannot get a switching plan, or null: a planned
+// outage's own incident has its plan on the outage, and a restored, closed
+// or cancelled incident is past switching.
+async function incidentPlanRefusal(t, ctx) {
+  if (await t.oneOrNone('SELECT 1 FROM planned_outages WHERE incident_id=$1', [ctx.incident.id])) {
+    return { code: 'USE_PLANNED_OUTAGE_PLAN', message: 'this incident is a planned outage; use its plan under /planned-outages', status: 409 };
+  }
+  if (['resolved', 'closed', 'cancelled'].includes(ctx.incident.status)) {
+    return { code: 'INCIDENT_NOT_ACTIVE', message: `a switching plan cannot be started on a ${ctx.incident.status} incident`, status: 409 };
+  }
+  return null;
+}
+
+// Draft, approve, unapprove: identical for both owners -- same rules, same
+// safety-log entries, only the owner differs.
+function planOps(kind) {
+  const logOwner = PLAN_OWNERS[kind].logOwner;
+  return {
+    // Replace every step of a draft plan. opts.source/traceCaveat when the
+    // steps were drafted from sectionalize.js (Phase 3).
+    // A fault incident's first save also creates its plan (withPlan `create`),
+    // checked with the same rules first.
+    replaceDraftSteps: (ownerId, steps, actor, { source = 'manual', traceCaveat = null } = {}) =>
+      withPlan(kind, ownerId, actor, async (t, ctx) => {
+        const reject = rules.checkEditPlan({ plan: ctx.plan, actor }) || rules.checkDraftSteps(steps);
+        if (reject) return { reject, entity: 'plan', entityId: ctx.plan.id, action: 'plan.edit' };
+        await t.none('DELETE FROM switching_steps WHERE plan_id=$1', [ctx.plan.id]);
+        for (const s of steps) {
+          await t.none(`INSERT INTO switching_steps (id,plan_id,phase,seq,action,device_mrid,device_label,location,assignee,assignee_crew_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            ['SS' + nanoid(8), ctx.plan.id, s.phase, s.seq, s.action, s.device_mrid || null, s.device_label, s.location, s.assignee,
+              s.assignee === 'crew' ? s.assignee_crew_id : null]);
+        }
+        await t.none('UPDATE switching_plans SET source=$2, trace_caveat=$3 WHERE id=$1', [ctx.plan.id, source, traceCaveat]);
+        await logSafety(t, logOwner(ctx), actor, { entity: 'plan', entityId: ctx.plan.id, action: 'plan.edit', details: { source, steps } });
+        return { result: {} };
+      }, kind === 'incident'
+        ? { create: { precheck: () => rules.checkEditPlan({ plan: { state: 'draft' }, actor }) || rules.checkDraftSteps(steps) } }
+        : {}),
+
+    // Approval is a named, logged act: the approver takes responsibility for
+    // the order and content of the plan (the trace can't know switch states).
+    approvePlan: (ownerId, actor) =>
+      withPlan(kind, ownerId, actor, async (t, ctx) => {
+        const reject = rules.checkApprovePlan({ plan: ctx.plan, steps: ctx.steps, actor });
+        if (reject) return { reject, entity: 'plan', entityId: ctx.plan.id, action: 'plan.approve' };
+        await t.none("UPDATE switching_plans SET state='approved', approved_by=$2, approved_at=now() WHERE id=$1", [ctx.plan.id, actor.username]);
+        await logSafety(t, logOwner(ctx), actor, { entity: 'plan', entityId: ctx.plan.id, action: 'plan.approve', from: 'draft', to: 'approved',
+          details: { steps: ctx.steps.map(({ phase, seq, action, device_label, location, assignee, assignee_crew_id }) => ({ phase, seq, action, device_label, location, assignee, assignee_crew_id })), traceCaveat: ctx.plan.trace_caveat } });
+        return { result: {} };
+      }),
+
+    unapprovePlan: (ownerId, actor) =>
+      withPlan(kind, ownerId, actor, async (t, ctx) => {
+        const reject = rules.checkUnapprovePlan({ plan: ctx.plan, steps: ctx.steps, actor });
+        if (reject) return { reject, entity: 'plan', entityId: ctx.plan.id, action: 'plan.unapprove' };
+        await t.none("UPDATE switching_plans SET state='draft', approved_by=NULL, approved_at=NULL WHERE id=$1", [ctx.plan.id]);
+        await logSafety(t, logOwner(ctx), actor, { entity: 'plan', entityId: ctx.plan.id, action: 'plan.unapprove', from: 'approved', to: 'draft' });
+        return { result: {} };
+      }),
+  };
+}
+const plannedPlan = planOps('planned');
+const incidentPlan = planOps('incident');
 
 // A client-generated id must not already belong to a different record (a
 // bug or a replay against the wrong item); checked before the UNIQUE
@@ -146,8 +267,14 @@ async function syncCrewPointer(t, crewId) {
     // Only a job-derived status goes back to available; on_break/off_shift stay.
     if (crew.on_shift && ['in_transit', 'in_service'].includes(crew.status)) patch.status = 'available';
   } else {
-    if (!active.some((j) => j.incident_id === crew.job_id)) patch.job_id = active[0].incident_id;
-    if (crew.status === 'available') patch.status = ['On Site', 'Work Started'].includes(active[0].status) ? 'in_service' : 'in_transit';
+    const repointed = !active.some((j) => j.incident_id === crew.job_id);
+    if (repointed) patch.job_id = active[0].incident_id;
+    // A free crew, or one whose current job just ended (e.g. held on site until the
+    // control room verified it), takes the status of the job it now points at.
+    if (crew.status === 'available' || (repointed && ['in_transit', 'in_service'].includes(crew.status))) {
+      const next = ['On Site', 'Work Started'].includes(active[0].status) ? 'in_service' : 'in_transit';
+      if (next !== crew.status) patch.status = next;
+    }
   }
   if (Object.keys(patch).length) await t.none(`UPDATE crews SET ${setClause(patch)} WHERE id=$/id/`, { ...patch, id: crewId });
 }
@@ -155,8 +282,26 @@ async function syncCrewPointer(t, crewId) {
 export const repo = {
   ...feederKpiRepo,
   // ---- incidents
+  // Every incident ever: server-side reports and indices only. Screens use
+  // incidentsLive() / searchIncidents(); the full table grows forever.
   incidents: () => db.any('SELECT * FROM incidents ORDER BY opened_at DESC'),
-  incident: (id) => db.oneOrNone('SELECT * FROM incidents WHERE id=$1', [id]),
+  // The live view: every incident that is not finished, plus those opened or
+  // resolved in the last `hours`.
+  incidentsLive: ({ hours = 24 } = {}) => db.any(
+    `SELECT * FROM incidents
+      WHERE status NOT IN ('resolved','closed','cancelled')
+         OR opened_at > now() - make_interval(hours => $1)
+         OR resolved_at > now() - make_interval(hours => $1)
+      ORDER BY opened_at DESC`, [hours]),
+  // Search across all incidents (header search box): id, feeder, zone,
+  // substation, cause; newest first.
+  searchIncidents: (q, limit = 20) => db.any(
+    `SELECT * FROM incidents
+      WHERE id ILIKE $1 OR feeder ILIKE $1 OR zone ILIKE $1 OR substation ILIKE $1 OR cause ILIKE $1
+      ORDER BY opened_at DESC LIMIT $2`, ['%' + String(q).replace(/[\\%_]/g, '\\$&') + '%', limit]),
+  // cx: an optional pg-promise task or transaction. Burst-safe intake
+  // (infra/intake.js) runs these inside one; everyone else gets the pool.
+  incident: (id, cx = db) => cx.oneOrNone('SELECT * FROM incidents WHERE id=$1', [id]),
   incidentEvents: (id) => db.any('SELECT * FROM incident_events WHERE incident_id=$1 ORDER BY ts ASC', [id]),
   allIncidentEvents: () => db.any('SELECT * FROM incident_events ORDER BY ts ASC'),
   allJobUpdates: () => db.any('SELECT * FROM job_updates ORDER BY ts ASC'),
@@ -164,11 +309,11 @@ export const repo = {
   // number. The previous SELECT COUNT(*) version could, and the duplicate-key
   // error that followed crashed the whole process (P8.6 -- see
   // db/migrations/sequence_based_id_generation.sql). Same external format.
-  nextIncidentId: async () => {
-    const { n } = await db.one("SELECT nextval('incident_id_seq') n");
+  nextIncidentId: async (cx = db) => {
+    const { n } = await cx.one("SELECT nextval('incident_id_seq') n");
     return 'INC-2026-' + String(n).padStart(6, '0');
   },
-  createIncident: async (i) => {
+  createIncident: async (i, cx = db) => {
     // Known zone centroids for the Ganga Corridor network -- lets manually
     // created incidents (from the "New Incident" form, which has no map
     // picker) still get a real lat/lon so nearest-crew matching works,
@@ -190,26 +335,50 @@ export const repo = {
       lat = ZONE_COORDS[i.zone][0];
       lon = ZONE_COORDS[i.zone][1];
     }
-    const row = { substation: null, ...i, lat, lon };
-    await db.none(`INSERT INTO incidents
-      (id,type,severity,status,zone,feeder,customers,cause,lat,lon,crew_id,opened_at,ert,sla_due_at,source,substation)
-      VALUES ($/id/,$/type/,$/severity/,$/status/,$/zone/,$/feeder/,$/customers/,$/cause/,$/lat/,$/lon/,$/crew_id/,$/opened_at/,$/ert/,$/sla_due_at/,$/source/,$/substation/)`,
+    // tripped_equipment_id: the network.* equipment a SCADA event named by
+    // mRID (OMS-05); geog follows lat/lon through trg_incidents_geog.
+    const row = { substation: null, tripped_equipment_id: null, ...i, lat, lon };
+    await cx.none(`INSERT INTO incidents
+      (id,type,severity,status,zone,feeder,customers,cause,lat,lon,crew_id,opened_at,ert,sla_due_at,source,substation,tripped_equipment_id)
+      VALUES ($/id/,$/type/,$/severity/,$/status/,$/zone/,$/feeder/,$/customers/,$/cause/,$/lat/,$/lon/,$/crew_id/,$/opened_at/,$/ert/,$/sla_due_at/,$/source/,$/substation/,$/tripped_equipment_id/)`,
       row);
-    return repo.incident(i.id);
+    return repo.incident(i.id, cx);
   },
-  updateIncident: async (id, patch) => {
-    await db.none(`UPDATE incidents SET ${setClause(patch)} WHERE id=$/id/`, { ...patch, id });
-    return repo.incident(id);
+  // One network.* equipment row by mRID, with its position and hierarchy
+  // (OMS-05): { id, cim_mrid, cim_class, name, lat, lon, feeder, substation }
+  // or null. feeder is network.feeders.code, substation network.substations.name
+  // -- the same strings incidents.feeder/.substation use. null when network.*
+  // is not installed (a separate migration).
+  equipmentByMrid: async (mrid) => {
+    const ready = await db.one("SELECT to_regclass('network.conducting_equipment') IS NOT NULL AS ok");
+    if (!ready.ok) return null;
+    return db.oneOrNone(
+      `SELECT ce.id, ce.cim_mrid, ce.cim_class, ce.name,
+              public.ST_Y(ce.geog::public.geometry) AS lat, public.ST_X(ce.geog::public.geometry) AS lon,
+              f.code AS feeder, s.name AS substation
+       FROM network.conducting_equipment ce
+       LEFT JOIN network.feeders f ON f.id = ce.feeder_id
+       LEFT JOIN network.substations s ON s.id = f.substation_id
+       WHERE ce.cim_mrid = $1`, [mrid]);
+  },
+  // The equipment a linked incident tripped on (OMS-05), for display:
+  // { name, cim_mrid }. A non-null tripped_equipment_id means network.*
+  // exists (its foreign key), so no to_regclass check is needed here.
+  trippedEquipment: (equipmentId) =>
+    db.oneOrNone('SELECT name, cim_mrid FROM network.conducting_equipment WHERE id = $1', [equipmentId]),
+  updateIncident: async (id, patch, cx = db) => {
+    await cx.none(`UPDATE incidents SET ${setClause(patch)} WHERE id=$/id/`, { ...patch, id });
+    return repo.incident(id, cx);
   },
   // SCADA trip tags still open on an incident (OMS-02). Atomic jsonb ops so
   // two concurrent events can't lose each other's tag.
-  addTripTag: async (id, tag) => {
-    await db.none(
+  addTripTag: async (id, tag, cx = db) => {
+    await cx.none(
       `UPDATE incidents SET
          open_trip_tags = CASE WHEN open_trip_tags ? $/tag/ THEN open_trip_tags ELSE open_trip_tags || to_jsonb($/tag/::text) END,
          trip_tag = COALESCE(trip_tag, $/tag/)
        WHERE id=$/id/`, { id, tag });
-    return repo.incident(id);
+    return repo.incident(id, cx);
   },
   // Removes the tag from every active incident holding it; returns those incidents after removal.
   removeTripTag: (tag) => db.any(
@@ -217,10 +386,11 @@ export const repo = {
      WHERE open_trip_tags ? $/tag/ AND status NOT IN ('resolved','closed','cancelled')
      RETURNING *`, { tag }),
   // ts: when it happened, if not now (e.g. a crew update synced late).
-  addIncidentEvent: async (incidentId, actor, kind, note, ts) => {
-    const ev = { id: 'EV' + nanoid(8), incident_id: incidentId, ts: ts || new Date().toISOString(), actor, kind, note };
-    await db.none(`INSERT INTO incident_events (id,incident_id,ts,actor,kind,note)
-      VALUES ($/id/,$/incident_id/,$/ts/,$/actor/,$/kind/,$/note/)`, ev);
+  // actor: the verified token user (req.user) for a person, or a fixed service name.
+  addIncidentEvent: async (incidentId, actor, kind, note, ts, cx = db) => {
+    const ev = { id: 'EV' + nanoid(8), incident_id: incidentId, ts: ts || new Date().toISOString(), ...eventActor(actor), kind, note };
+    await cx.none(`INSERT INTO incident_events (id,incident_id,ts,actor,actor_role,kind,note)
+      VALUES ($/id/,$/incident_id/,$/ts/,$/actor/,$/actor_role/,$/kind/,$/note/)`, ev);
     return ev;
   },
   // ---- complaints (external REST intake, dedup + merge, traceability)
@@ -242,12 +412,41 @@ export const repo = {
      FROM complaints ORDER BY ts DESC`,
     { key: process.env.ENCRYPTION_KEY }
   ),
-  complaint: (qid) => db.oneOrNone(
+  // What the Complaints screen needs (the table only grows): the last `hours`, plus every complaint on an
+  // incident that is not finished, newest first, at most `limit`; `before` (ISO) pages further back.
+  complaintsLive: ({ hours = 24, limit = 1000, before = null } = {}) => db.any(
     `SELECT qid, external_id, customer,
        safe_decrypt_text(phone, $/key/) AS phone,
        address, category, lat, lon, dt_id, feeder, substation, incident_id, action, ts
+     FROM complaints c
+     WHERE ($/before/::timestamptz IS NULL OR c.ts < $/before/::timestamptz)
+       AND (c.ts > now() - make_interval(hours => $/hours/)
+            OR c.incident_id IN (SELECT id FROM incidents WHERE status NOT IN ('resolved','closed','cancelled')))
+     ORDER BY c.ts DESC
+     LIMIT $/limit/`,
+    { key: process.env.ENCRYPTION_KEY, hours, limit, before }
+  ),
+  complaint: (qid, cx = db) => cx.oneOrNone(
+    `SELECT qid, external_id, customer,
+       safe_decrypt_text(phone, $/key/) AS phone,
+       address, category, lat, lon, dt_id, feeder, substation, incident_id, action, ts, location_source
      FROM complaints WHERE qid=$/qid/`,
     { qid, key: process.env.ENCRYPTION_KEY }
+  ),
+  // D2: why a queue item was dead-lettered, or null.
+  deadLetterReason: async (itemId, cx = db) =>
+    (await cx.oneOrNone('SELECT last_error FROM intake_dead_letter WHERE id = $1', [itemId]))?.last_error ?? null,
+  // D2: what identifies the complaint stored under a qid (its idempotency keys
+  // and enough content to say whether another submission is the same), or null.
+  complaintIdentity: (qid, cx = db) => cx.oneOrNone(
+    `SELECT qid, external_id, intake_item_id, customer, category, lat, lon FROM complaints WHERE qid = $1`, [qid]),
+  // The complaint already stored under an external system's id (idempotent intake), or null.
+  complaintByExternalId: (externalId, cx = db) => cx.oneOrNone(
+    `SELECT qid, external_id, customer,
+       safe_decrypt_text(phone, $/key/) AS phone,
+       address, category, lat, lon, dt_id, feeder, substation, incident_id, action, ts
+     FROM complaints WHERE external_id=$/externalId/ ORDER BY ts ASC LIMIT 1`,
+    { externalId, key: process.env.ENCRYPTION_KEY }
   ),
   complaintsForIncident: (incidentId) => db.any(
     `SELECT qid, external_id, customer,
@@ -258,16 +457,16 @@ export const repo = {
   ),
   // Atomic, for the same reason as nextIncidentId above -- this is the exact
   // call that raced and took the backend down under concurrent complaints.
-  nextQueryId: async () => {
-    const { n } = await db.one("SELECT nextval('complaint_qid_seq') n");
+  nextQueryId: async (cx = db) => {
+    const { n } = await cx.one("SELECT nextval('complaint_qid_seq') n");
     return 'QRY-2026-' + String(n).padStart(6, '0');
   },
-  addComplaint: async (c) => {
-    await db.none(`INSERT INTO complaints
-      (qid,external_id,customer,phone,address,category,lat,lon,dt_id,feeder,substation,incident_id,action,ts)
-      VALUES ($/qid/,$/external_id/,$/customer/,pgp_sym_encrypt($/phone/,$/key/),$/address/,$/category/,$/lat/,$/lon/,$/dt_id/,$/feeder/,$/substation/,$/incident_id/,$/action/,$/ts/)`,
-      { ...c, key: process.env.ENCRYPTION_KEY });
-    return repo.complaint(c.qid);
+  addComplaint: async (c, cx = db) => {
+    await cx.none(`INSERT INTO complaints
+      (qid,external_id,customer,phone,address,category,lat,lon,dt_id,feeder,substation,incident_id,action,ts,intake_item_id,location_source)
+      VALUES ($/qid/,$/external_id/,$/customer/,pgp_sym_encrypt($/phone/,$/key/),$/address/,$/category/,$/lat/,$/lon/,$/dt_id/,$/feeder/,$/substation/,$/incident_id/,$/action/,$/ts/,$/intake_item_id/,$/location_source/)`,
+      { intake_item_id: null, location_source: null, ...c, key: process.env.ENCRYPTION_KEY });
+    return repo.complaint(c.qid, cx);
   },
   // Active incidents at a substation within the correlation window (most recent first).
   // Planned outages (OMS-01) are never candidates: a SCADA trip merged into
@@ -285,10 +484,36 @@ export const repo = {
       { substation, cutoff }
     );
   },
+  // Merge candidates for intake (runbook decision D2, G9). Both sides are
+  // compared by canonical identity (infra/networkIdentity.js), never by raw text:
+  //   event feeder known:   incidents on the same canonical feeder, or
+  //                         incidents whose feeder is unknown at the same substation
+  //   event feeder unknown: incidents at the same substation (any feeder)
+  //   neither known:        none (the caller opens a new incident)
+  // Same feeder first, then most recent. Same 4-hour window and planned
+  // outage exclusion as activeIncidentsAtSubstation.
+  activeIncidentsInScope: ({ feederKey, substationKey }, cx = db, windowMin = 240) => {
+    if (!feederKey && !substationKey) return Promise.resolve([]);
+    const cutoff = new Date(Date.now() - windowMin * 60000).toISOString();
+    const match = feederKey
+      ? '(c.fk = $/feederKey/ OR (c.fk IS NULL AND c.sk = $/substationKey/))'
+      : 'c.sk = $/substationKey/';
+    return cx.any(
+      `SELECT * FROM (
+         SELECT i.*, oms_feeder_key(i.feeder) AS fk, oms_substation_key(i.substation, i.feeder) AS sk
+         FROM incidents i
+         WHERE status NOT IN ('resolved','closed','cancelled')
+           AND opened_at >= $/cutoff/
+           AND NOT EXISTS (SELECT 1 FROM planned_outages po WHERE po.incident_id = i.id)) c
+       WHERE ${match}
+       ORDER BY (c.fk IS NOT DISTINCT FROM $/feederKey/) DESC, c.opened_at DESC`,
+      { feederKey: feederKey || null, substationKey: substationKey || null, cutoff }
+    );
+  },
   isPlannedIncident: async (incidentId) =>
     !!(await db.oneOrNone('SELECT 1 FROM planned_outages WHERE incident_id=$1', [incidentId])),
   // Planned outages with supply off (or being switched) at a substation.
-  activePlannedOutagesAtSubstation: (substation) => db.any(
+  activePlannedOutagesAtSubstation: (substation, cx = db) => cx.any(
     `SELECT po.id, po.incident_id, i.status FROM planned_outages po JOIN incidents i ON i.id = po.incident_id
      WHERE i.substation IS NOT DISTINCT FROM $1 AND i.status IN ('isolating','in_progress','restoring')`, [substation]),
   // Other live planned outages whose window overlaps this one at the same
@@ -313,7 +538,7 @@ export const repo = {
      FROM planned_outages po JOIN incidents i ON i.id = po.incident_id`),
   // Planned outages a complaint at this substation might belong to; the
   // window and feeder decision is domain/plannedComplaints.js.
-  plannedOutagesForComplaint: (substation) => db.any(
+  plannedOutagesForComplaint: (substation, cx = db) => cx.any(
     `SELECT po.id, po.incident_id, po.window_start, po.window_end, i.status, i.feeder, i.substation
      FROM planned_outages po JOIN incidents i ON i.id = po.incident_id
      WHERE i.substation = $1 AND i.status IN ('notified','isolating','in_progress','restoring')`, [substation]),
@@ -381,10 +606,26 @@ export const repo = {
       LIMIT $2
     `, [incidentId, limit]),
   // ---- alarms
+  // Every alarm ever received: server-side use only (reports). Screens use alarmsLive().
   alarms: () => db.any('SELECT * FROM alarms ORDER BY ts DESC'),
-  updateAlarm: async (id, patch) => {
-    await db.none(`UPDATE alarms SET ${setClause(patch)} WHERE id=$/id/`, { ...patch, id });
-    return db.oneOrNone('SELECT * FROM alarms WHERE id=$1', [id]);
+  // What the Alarms screen needs: unacknowledged alarms first, then everything
+  // from the last `hours`, newest first, at most `limit` rows. `before` (ISO)
+  // pages further back. The table keeps every SCADA event, so the unbounded
+  // list grew without limit and every screen downloaded all of it.
+  alarmsLive: ({ hours = 24, limit = 500, before = null } = {}) => db.any(
+    `SELECT * FROM alarms
+      WHERE ($3::timestamptz IS NULL OR ts < $3::timestamptz)
+        AND (ack = 0 OR ts > now() - make_interval(hours => $1))
+      ORDER BY (ack = 0) DESC, ts DESC
+      LIMIT $2`, [hours, limit, before]),
+  unackedAlarms: () => db.any('SELECT * FROM alarms WHERE ack = 0 ORDER BY ts DESC'),
+  alarmCounts: () => db.one(`SELECT count(*) FILTER (WHERE ack = 0)::int AS unacked,
+      count(*) FILTER (WHERE ack = 0 AND priority = 1)::int AS p1,
+      count(*) FILTER (WHERE ack = 0 AND priority = 2)::int AS p2,
+      count(*) FILTER (WHERE ack = 0 AND priority = 3)::int AS p3 FROM alarms`),
+  updateAlarm: async (id, patch, cx = db) => {
+    await cx.none(`UPDATE alarms SET ${setClause(patch)} WHERE id=$/id/`, { ...patch, id });
+    return cx.oneOrNone('SELECT * FROM alarms WHERE id=$1', [id]);
   },
   createAlarm: async (a) => {
     await db.none(`INSERT INTO alarms (id,tag,condition,limit_val,priority,message,ts,ack)
@@ -394,6 +635,22 @@ export const repo = {
 
   // ---- trouble calls
   calls: () => db.any('SELECT * FROM trouble_calls ORDER BY ts DESC'),
+  call: (id) => db.oneOrNone('SELECT * FROM trouble_calls WHERE id = $1', [id]),
+  // What the TCS screen needs (the table only grows): the last `hours`, every call still waiting for an
+  // incident however old (status 'unassigned'), and every call on an unfinished incident; newest first.
+  callsLive: ({ hours = 24, limit = 2000 } = {}) => db.any(
+    `SELECT * FROM trouble_calls t
+      WHERE t.ts > now() - make_interval(hours => $1)
+         OR t.status = 'unassigned'
+         OR t.linked_id IN (SELECT id FROM incidents WHERE status NOT IN ('resolved','closed','cancelled'))
+      ORDER BY t.ts DESC
+      LIMIT $2`, [hours, limit]),
+  // Incidents whose outage overlaps [start, end) (epoch ms): the daily reports (domain/dailyReports.js).
+  incidentsOverlapping: (start, end) => db.any(
+    `SELECT * FROM incidents
+      WHERE opened_at < $2 AND (resolved_at IS NULL OR resolved_at > $1) AND status <> 'cancelled'
+      ORDER BY opened_at`, [new Date(start).toISOString(), new Date(end).toISOString()]),
+  incidentsByIds: (ids) => (ids.length ? db.any('SELECT * FROM incidents WHERE id = ANY($1)', [ids]) : Promise.resolve([])),
   createCall: async (c) => {
     await db.none(`INSERT INTO trouble_calls (id,customer,phone,address,category,status,linked_id,ts,area)
       VALUES ($/id/,$/customer/,$/phone/,$/address/,$/category/,$/status/,$/linked_id/,$/ts/,$/area/)`, { area: null, ...c });
@@ -420,9 +677,15 @@ export const repo = {
     [incidentId]
   ),
   job: (id) => db.oneOrNone('SELECT * FROM jobs WHERE id=$1', [id]),
+  // The job takes its incident's geog (OMS-05) -- the tripped equipment's own
+  // point, or the position actually reported -- and none when that is unknown.
+  // geog exists only with PostGIS (migrate() adds it then); CI has none.
   createJob: async (j) => {
-    await db.none(`INSERT INTO jobs (id,incident_id,crew_id,priority,status,address,updated_at,estimated_duration_min,required_skill)
-      VALUES ($/id/,$/incident_id/,$/crew_id/,$/priority/,$/status/,$/address/,$/updated_at/,$/estimated_duration_min/,$/required_skill/)`,
+    const { geog } = await db.one(`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = 'jobs' AND column_name = 'geog') AS geog`);
+    await db.none(`INSERT INTO jobs (id,incident_id,crew_id,priority,status,address,updated_at,estimated_duration_min,required_skill${geog ? ',geog' : ''})
+      VALUES ($/id/,$/incident_id/,$/crew_id/,$/priority/,$/status/,$/address/,$/updated_at/,$/estimated_duration_min/,$/required_skill/${geog ? `,
+        (SELECT geog FROM incidents WHERE id = $/incident_id/)` : ''})`,
       { estimated_duration_min: null, required_skill: null, ...j });
     return repo.job(j.id);
   },
@@ -688,8 +951,8 @@ export const repo = {
     ORDER BY COALESCE(decided_at, created_at) DESC LIMIT $1`, [limit]),
 
   // ---- admin / audit
-  audit: async (actor, action, target) => {
-    await db.none(`INSERT INTO audit_log (id,ts,actor,action,target) VALUES ($1,$2,$3,$4,$5)`,
+  audit: async (actor, action, target, cx = db) => {
+    await cx.none(`INSERT INTO audit_log (id,ts,actor,action,target) VALUES ($1,$2,$3,$4,$5)`,
       ['AU' + nanoid(8), new Date().toISOString(), actor, action, target]);
   },
   auditLog: () => db.any('SELECT * FROM audit_log ORDER BY ts DESC LIMIT 50'),
@@ -770,6 +1033,11 @@ export const repo = {
   callbacks: () => db.any(
     `SELECT DISTINCT ON (contact_ref) contact_ref, incident_id, status, ts
      FROM notifications WHERE contact_ref IS NOT NULL AND kind IS DISTINCT FROM 'escalation' ORDER BY contact_ref, ts ASC`),
+  // The same, for these contacts only (the TCS list): uses the per-contact index instead of every notification.
+  callbacksFor: (refs) => (refs.length ? db.any(
+    `SELECT DISTINCT ON (contact_ref) contact_ref, incident_id, status, ts
+     FROM notifications WHERE contact_ref = ANY($1) AND kind IS DISTINCT FROM 'escalation' ORDER BY contact_ref, ts ASC`, [refs])
+    : Promise.resolve([])),
   callbacksForIncident: (incidentId) => db.any(
     "SELECT * FROM notifications WHERE incident_id=$1 AND contact_ref IS NOT NULL AND kind IS DISTINCT FROM 'escalation' ORDER BY ts ASC", [incidentId]),
   saveMonthlySnapshot: async (monthKey, indices) => {
@@ -816,8 +1084,7 @@ export const repo = {
           new Date(Date.parse(input.windowStart) - lead * 60000).toISOString(), actor.username, now,
           deenergisation, input.affectedSection || null]);
       await t.none('INSERT INTO switching_plans (id, planned_outage_id) VALUES ($1,$2)', ['SP' + nanoid(8), poId]);
-      await t.none(`INSERT INTO incident_events (id,incident_id,ts,actor,kind,note) VALUES ($1,$2,$3,$4,'created',$5)`,
-        ['EV' + nanoid(8), id, now, actor.username, `Planned outage scheduled - ${input.workDescription}`]);
+      await addEvent(t, id, actor, 'created', `Planned outage scheduled - ${input.workDescription}`, now);
       await logSafety(t, poId, actor, { entity: 'outage', entityId: poId, action: 'outage.create', to: 'scheduled',
         details: { incidentId: id, windowStart: input.windowStart, windowEnd: input.windowEnd, priority: input.severity || 'low',
           deenergisation, affectedSection: input.affectedSection || null } });
@@ -852,44 +1119,22 @@ export const repo = {
      ORDER BY po.window_start`),
   safetyLog: (plannedOutageId) => db.any('SELECT * FROM safety_log WHERE planned_outage_id=$1 ORDER BY ts, id', [plannedOutageId]),
 
-  // Replace every step of a draft plan. opts.source/traceCaveat when the
-  // steps were drafted from sectionalize.js (Phase 3).
-  replaceDraftSteps: (plannedOutageId, steps, actor, { source = 'manual', traceCaveat = null } = {}) =>
-    withOutage(plannedOutageId, actor, async (t, ctx) => {
-      const reject = rules.checkEditPlan({ plan: ctx.plan, actor }) || rules.checkDraftSteps(steps);
-      if (reject) return { reject, entity: 'plan', entityId: ctx.plan.id, action: 'plan.edit' };
-      await t.none('DELETE FROM switching_steps WHERE plan_id=$1', [ctx.plan.id]);
-      for (const s of steps) {
-        await t.none(`INSERT INTO switching_steps (id,plan_id,phase,seq,action,device_mrid,device_label,location,assignee,assignee_crew_id)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-          ['SS' + nanoid(8), ctx.plan.id, s.phase, s.seq, s.action, s.device_mrid || null, s.device_label, s.location, s.assignee,
-            s.assignee === 'crew' ? s.assignee_crew_id : null]);
-      }
-      await t.none('UPDATE switching_plans SET source=$2, trace_caveat=$3 WHERE id=$1', [ctx.plan.id, source, traceCaveat]);
-      await logSafety(t, ctx.po.id, actor, { entity: 'plan', entityId: ctx.plan.id, action: 'plan.edit', details: { source, steps } });
-      return { result: {} };
-    }),
+  // Draft, approve and unapprove a planned outage's plan (planOps above).
+  replaceDraftSteps: plannedPlan.replaceDraftSteps,
+  approvePlan: plannedPlan.approvePlan,
+  unapprovePlan: plannedPlan.unapprovePlan,
 
-  // Approval is a named, logged act: the approver takes responsibility for
-  // the order and content of the plan (the trace can't know switch states).
-  approvePlan: (plannedOutageId, actor) =>
-    withOutage(plannedOutageId, actor, async (t, ctx) => {
-      const reject = rules.checkApprovePlan({ plan: ctx.plan, steps: ctx.steps, actor });
-      if (reject) return { reject, entity: 'plan', entityId: ctx.plan.id, action: 'plan.approve' };
-      await t.none("UPDATE switching_plans SET state='approved', approved_by=$2, approved_at=now() WHERE id=$1", [ctx.plan.id, actor.username]);
-      await logSafety(t, ctx.po.id, actor, { entity: 'plan', entityId: ctx.plan.id, action: 'plan.approve', from: 'draft', to: 'approved',
-        details: { steps: ctx.steps.map(({ phase, seq, action, device_label, location, assignee, assignee_crew_id }) => ({ phase, seq, action, device_label, location, assignee, assignee_crew_id })), traceCaveat: ctx.plan.trace_caveat } });
-      return { result: {} };
-    }),
+  // ---- OMS-05: a fault incident's own switching plan ----
+  // Same operations, same rules, same safety log (owned by the incident).
+  replaceIncidentDraftSteps: incidentPlan.replaceDraftSteps,
+  approveIncidentPlan: incidentPlan.approvePlan,
+  unapproveIncidentPlan: incidentPlan.unapprovePlan,
 
-  unapprovePlan: (plannedOutageId, actor) =>
-    withOutage(plannedOutageId, actor, async (t, ctx) => {
-      const reject = rules.checkUnapprovePlan({ plan: ctx.plan, steps: ctx.steps, actor });
-      if (reject) return { reject, entity: 'plan', entityId: ctx.plan.id, action: 'plan.unapprove' };
-      await t.none("UPDATE switching_plans SET state='draft', approved_by=NULL, approved_at=NULL WHERE id=$1", [ctx.plan.id]);
-      await logSafety(t, ctx.po.id, actor, { entity: 'plan', entityId: ctx.plan.id, action: 'plan.unapprove', from: 'approved', to: 'draft' });
-      return { result: {} };
-    }),
+  incidentSwitchingPlan: async (incidentId) => {
+    const ctx = await loadIncidentPlan(db, incidentId);
+    return ctx ? incidentPlanView(ctx) : null;
+  },
+  incidentSafetyLog: (incidentId) => db.any('SELECT * FROM safety_log WHERE incident_id=$1 ORDER BY ts, id', [incidentId]),
 
   // scheduled -> notified: notice sent (by the notifier / scheduler) or
   // skipped by an operator with a reason.
@@ -957,12 +1202,14 @@ export const repo = {
   // in the safety log next to the corrected time and the server receive time.
   confirmSwitchingStep: async (stepId, actor, { clientConfirmationId, performedAt = null, onBehalfNote = null, lat = null, lon = null,
     clientPerformedAt = null, clientSentAt = null }) => {
-    const row = await db.oneOrNone('SELECT sp.planned_outage_id FROM switching_steps s JOIN switching_plans sp ON sp.id = s.plan_id WHERE s.id=$1', [stepId]);
+    // A plan has exactly one owner (switching_plans_one_owner_check).
+    const row = await db.oneOrNone('SELECT sp.planned_outage_id, sp.incident_id FROM switching_steps s JOIN switching_plans sp ON sp.id = s.plan_id WHERE s.id=$1', [stepId]);
     if (!row) return notFound('switching step');
-    return withOutage(row.planned_outage_id, actor, async (t, ctx) => {
+    const kind = row.planned_outage_id ? 'planned' : 'incident';
+    return withPlan(kind, row.planned_outage_id || row.incident_id, actor, async (t, ctx) => {
       const step = ctx.steps.find((s) => s.id === stepId);
       const base = { entity: 'step', entityId: stepId, action: 'step.confirm', details: { phase: step.phase, seq: step.seq, clientConfirmationId } };
-      let reject = rules.checkConfirmStep({ ...ctx, step, actor, clientConfirmationId, onBehalfNote });
+      let reject = rules.checkConfirmStep({ ...ctx, step, actor, clientConfirmationId, onBehalfNote, owner: kind });
       if (reject?.replay) return { result: { step, replay: true } };
       if (!reject && await clientIdTaken(t, 'switching_steps', 'client_confirmation_id', clientConfirmationId, stepId)) {
         reject = { code: 'CLIENT_ID_REUSED', message: 'clientConfirmationId already belongs to another step', status: 409 };
@@ -973,11 +1220,25 @@ export const repo = {
       await t.none(`UPDATE switching_steps SET state='confirmed', confirmed_by=$2, performed_at=$3, received_at=$8,
           client_confirmation_id=$4, on_behalf_note=$5, lat=$6, lon=$7 WHERE id=$1`,
         [stepId, actor.username, when, clientConfirmationId, onBehalfNote, lat, lon, receivedAt]);
-      await logSafety(t, ctx.po.id, actor, { entity: 'step', entityId: stepId, action: 'step.confirm', from: 'pending', to: 'confirmed', occurredAt: when,
+      await logSafety(t, PLAN_OWNERS[kind].logOwner(ctx), actor, { entity: 'step', entityId: stepId, action: 'step.confirm', from: 'pending', to: 'confirmed', occurredAt: when,
         details: { phase: step.phase, seq: step.seq, action: step.action, device: step.device_label, location: step.location,
           assignee: step.assignee, assigneeCrewId: step.assignee_crew_id, clientConfirmationId, onBehalfNote, lat, lon,
           performedAt: when, receivedAt, clientPerformedAt: clientPerformedAt ?? null, clientSentAt: clientSentAt ?? null } });
-      return { result: { step: await t.one('SELECT * FROM switching_steps WHERE id=$1', [stepId]) } };
+      const result = { step: await t.one('SELECT * FROM switching_steps WHERE id=$1', [stepId]) };
+      if (kind === 'planned') return { result };
+
+      // A fault incident's plan (rules.incidentStatusAfterStep): every step goes
+      // on the incident's timeline; only the last restore step can move the
+      // incident, and only toward Pending Verification.
+      await addEvent(t, ctx.incident.id, actor, 'switching',
+        `Switching ${step.phase} step ${step.seq} confirmed: ${step.action} ${step.device_label} (${step.location})`);
+      const to = rules.incidentStatusAfterStep({ incident: ctx.incident, steps: ctx.steps, step });
+      if (to) return { result, transitions: [await moveIncident(t, ctx, to, actor, 'supply restored by switching plan - awaiting verification')] };
+      if (rules.isLastRestoreStep({ steps: ctx.steps, step })) {
+        await addEvent(t, ctx.incident.id, actor, 'switching',
+          `Supply restored by switching plan; incident left ${LABELS[ctx.incident.status] || ctx.incident.status} (Pending Verification follows a crew's work on site)`);
+      }
+      return { result };
     });
   },
 
@@ -1003,7 +1264,7 @@ export const repo = {
         VALUES ($/id/,$/planned_outage_id/,$/job_id/,$/crew_id/,$/kind/,$/note/,$/expected_end/,$/state/,$/client_report_id/,$/reported_by/,now())`, report);
       await logSafety(t, ctx.po.id, actor, { entity: 'report', entityId: report.id, action: kind === 'delay' ? 'crew.delay_report' : 'crew.site_report',
         to: report.state, details: { jobId, note: report.note, expectedEnd: report.expected_end, clientReportId } });
-      await addEvent(t, ctx.incident.id, actor.username, 'field', kind === 'delay'
+      await addEvent(t, ctx.incident.id, actor, 'field', kind === 'delay'
         ? `Crew ${job.crew_id} reports a delay: expects to finish by ${hhmmIST(expectedEnd)} - ${report.note} (awaiting control room)`
         : `Crew ${job.crew_id} site report: ${report.note}`);
       return { result: { report: await t.one('SELECT * FROM planned_crew_reports WHERE id=$1', [report.id]) } };
@@ -1027,7 +1288,7 @@ export const repo = {
       }
       await logSafety(t, ctx.po.id, actor, { entity: 'outage', entityId: ctx.po.id, action: 'outage.delay',
         details: { from: previousWindowEnd, to: newWindowEnd, reason: reason.trim(), reportId } });
-      await addEvent(t, ctx.incident.id, actor.username, 'ert',
+      await addEvent(t, ctx.incident.id, actor, 'ert',
         `Planned window extended to ${hhmmIST(newWindowEnd)} (was ${hhmmIST(previousWindowEnd)})${report ? ` on crew ${report.crew_id}'s report` : ''} - ${reason.trim()}`);
       return { result: { previousWindowEnd, reason: reason.trim() } };
     }),
@@ -1041,7 +1302,7 @@ export const repo = {
       await t.none(`UPDATE planned_crew_reports SET state='dismissed', resolved_by=$2, resolved_at=now(), resolution_note=$3 WHERE id=$1`,
         [reportId, actor.username, reason.trim()]);
       await logSafety(t, ctx.po.id, actor, { entity: 'report', entityId: reportId, action: 'crew.delay_dismiss', from: 'pending', to: 'dismissed', details: { reason: reason.trim() } });
-      await addEvent(t, ctx.incident.id, actor.username, 'field', `Delay report from crew ${report.crew_id} dismissed - ${reason.trim()}`);
+      await addEvent(t, ctx.incident.id, actor, 'field', `Delay report from crew ${report.crew_id} dismissed - ${reason.trim()}`);
       return { result: {} };
     }),
 
