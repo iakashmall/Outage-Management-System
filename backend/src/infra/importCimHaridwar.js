@@ -49,7 +49,9 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const opt = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : null; };
   try {
     if (!process.env.DATABASE_URL) throw new CimImportError('DATABASE_URL is not set. Set it explicitly to the target database; there is no default.');
-    const dir = opt('--dir') || DEFAULT_DIR;
+    const region = opt('--region') || 'haridwar';
+    if (!['haridwar', 'dehradun'].includes(region)) throw new CimImportError(`unknown region ${region} (haridwar or dehradun)`);
+    const dir = opt('--dir') || (region === 'dehradun' ? fileURLToPath(new URL('../../data/cim/dehradun/', import.meta.url)) : DEFAULT_DIR);
     let files;
     try { files = readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.xml')).sort(); } catch { throw new CimImportError(`folder not found: ${dir}`); }
     if (opt('--order')) files = opt('--order').split(',');
@@ -57,12 +59,12 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
     const epsg = opt('--epsg') ? Number(opt('--epsg')) : null;
     for (const f of files) {
       const t0 = Date.now();
-      const r = await importCim(join(dir, f), { epsgOverride: epsg, region: 'haridwar' });
+      const r = await importCim(join(dir, f), { epsgOverride: epsg, region });
       console.log(`[import:cim:haridwar] ${f}: run ${r.runId}, ${r.counts.feeders} feeders, ${r.counts.equipment} equipment, ${Date.now() - t0} ms, warnings ${r.warnings.length}`);
     }
-    console.table(await substationCounts());
+    console.table(await substationCounts(region));
     console.log('[import:cim:haridwar] import checks (reported, not refused):');
-    console.table(await substationChecks());
+    console.table(await substationChecks(region));
     await db.$pool.end();
     process.exit(0);
   } catch (e) {

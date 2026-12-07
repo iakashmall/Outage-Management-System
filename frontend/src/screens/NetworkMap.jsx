@@ -223,6 +223,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const [layers, setLayers] = useState(() => loadToggles(REGION_DEFAULT).ops); // operations overlays
   const [srcOn, setSrcOn] = useState(() => loadToggles(REGION_DEFAULT).source.on);       // "Use nearest busbar as source"
   const [srcErr, setSrcErr] = useState(null);           // a failed confirm / pick (e.g. 403 for a viewer)
+  const [srcPick, setSrcPick] = useState({});         // substation mRID -> busbar chosen in the list, applied with the button
   const [srcReason, setSrcReason] = useState({});       // substation mRID -> reason typed for a busbar change
   const [whatIfOff, setWhatIfOff] = useState(() => new Set()); // substations switched off in THIS browser only (what-if, never saved)
   const [srcBusy, setSrcBusy] = useState(null);         // substation mRID being saved
@@ -319,7 +320,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     const reason = (srcReason[substation] || '').trim();
     if (change && !reason) { setSrcErr(tOr('map.srcReasonNeeded', 'Enter a reason before changing the source busbar.')); return Promise.resolve(false); }
     return srcCall(substation, () => api.networkDesignateSource({ region: regionId, substation, busbar, reason }))
-      .then((ok) => { if (ok && change) setSrcReason((v) => ({ ...v, [substation]: '' })); return ok; });
+      .then((ok) => { if (ok && change) { setSrcReason((v) => ({ ...v, [substation]: '' })); setSrcPick((v) => ({ ...v, [substation]: '' })); } return ok; });
   };
   const setInService = (substation, enabled) => srcCall(substation, () => api.networkSourceEnabled({ region: regionId, substation, enabled, reason: (srcReason[substation] || '').trim() }));
   const loadLive = () => { api.crews().then(setCrews); }; // incidents: the shared live list (useLiveIncidents)
@@ -1055,12 +1056,14 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                         <input className="lp-select" type="text" data-testid="source-reason" placeholder={canDesignate ? tOr('map.srcReason', 'Reason (required to change the busbar)') : `🔒 ${tOr('map.srcReasonLocked', 'Needs DMS operator or system admin')}`}
                           title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')}
                           value={srcReason[sub.mrid] || ''} disabled={!canDesignate} onChange={(e) => setSrcReason((v) => ({ ...v, [sub.mrid]: e.target.value }))} />
-                        <select className="lp-select" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={mrid || ''} disabled={!canDesignate || srcBusy === sub.mrid}
+                        <select className="lp-select" aria-label={tOr('map.pickBusbar', 'Pick another busbar')} data-testid="source-select" value={srcPick[sub.mrid] || mrid || ''} disabled={!canDesignate || srcBusy === sub.mrid}
                           title={canDesignate ? undefined : tOr('map.srcDesignateRole', 'Needs system_admin or dms_operator')}
-                          onChange={(e) => e.target.value && e.target.value !== mrid && designate(sub.mrid, e.target.value, true)}>
+                          onChange={(e) => { setSrcErr(null); setSrcPick((v) => ({ ...v, [sub.mrid]: e.target.value })); }}>
                           {!mrid && <option value="">{tOr('map.srcPick', '— pick a busbar —')}</option>}
                           {sub.candidates.map((c) => <option key={c.mrid} value={c.mrid}>{c.mrid} · {c.voltageKv ?? '?'} kV{c.distanceM != null ? ` · ${c.distanceM} m` : ''}{c.mrid === sub.default?.mrid ? ' · nearest' : ''}</option>)}
-                        </select></>)}
+                        </select>
+                        <button type="button" className="lp-btn" data-testid="source-change" disabled={!canDesignate || srcBusy === sub.mrid || !srcPick[sub.mrid] || srcPick[sub.mrid] === mrid}
+                          onClick={() => designate(sub.mrid, srcPick[sub.mrid], true)}>{tOr('map.srcChange', 'Change source busbar')}</button></>)}
                     </div>))}
                   {srcErr && <div className="lp-sub lp-err" role="alert" data-testid="source-error">{srcErr}</div>}
                   {srcActive && energy && (<>
