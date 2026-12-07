@@ -86,7 +86,31 @@ export function deriveTopology(net) {
     nodeEqs.get(real).delete(seg); nodeEqs.get(dead).add(seg);
     rewired.push(mrid);
   }
-  return { ...net, eqNodes, nodeEqs, stubs: stubs.size, ambiguous, ties, decisions, rewired, unreached, depth, topology: 'derived' };
+  return { ...net, eqNodes, nodeEqs, stubs: stubs.size, ambiguous, ties, decisions, rewired, unreached, depth, islands: findIslands(net), topology: 'derived' };
+}
+
+// Data quality: connected groups of live equipment (as stored, all switches closed) that no enabled source busbar
+// reaches. A data defect to raise with UPCL / the vendor, never repaired here. Single stray elements are counted, not listed.
+export function findIslands(net) {
+  const sourceSet = new Set(net.sources);
+  const seen = new Set(); const islands = []; let strays = 0;
+  for (const start of net.equip.keys()) {
+    if (seen.has(start)) continue;
+    const group = [start]; seen.add(start);
+    for (let i = 0; i < group.length; i++) for (const n of net.eqNodes.get(group[i]) || []) for (const x of net.nodeEqs.get(n) || []) {
+      if (!seen.has(x)) { seen.add(x); group.push(x); }
+    }
+    if (group.some((x) => sourceSet.has(x))) continue;
+    if (group.length < 2) { strays++; continue; }
+    const classes = {}; const feeders = new Set(); const scopes = new Set();
+    for (const x of group) { const e = net.equip.get(x); classes[e.cim_class] = (classes[e.cim_class] || 0) + 1; if (e.feeder) feeders.add(e.feeder); if (e.import_scope) scopes.add(e.import_scope); }
+    const switches = group.filter((x) => SWITCHES.has(net.equip.get(x).cim_class)).sort();
+    islands.push({ size: group.length, classes, feeders: [...feeders].sort(), scopes: [...scopes].sort(), switches,
+      distribution_transformers: group.filter((x) => isDistributionTx(net.equip.get(x))).length,
+      busbars: classes.BusbarSection ?? 0, elements: group.length <= 50 ? group.sort() : undefined });
+  }
+  islands.sort((a, b) => b.size - a.size);
+  return { islands, stray_elements: strays };
 }
 
 // Cache: one derived topology per region. The key is the region's latest import_runs id plus a fingerprint of the
@@ -144,16 +168,25 @@ function energised(topo, state, block) {
 const pathTo = (prev, to) => { const p = [to]; while (prev.has(p[0])) p.unshift(prev.get(p[0])); return p; };
 const switchesIn = (topo, ms) => ms.filter((m) => SWITCHES.has(topo.equip.get(m)?.cim_class));
 
+// A PowerTransformer tagged to a feeder is a distribution transformer. One with no feeder is a substation main
+// transformer (e.g. a 33/11 kV PTR): counted separately as substation_transformers, never in transformers.
+export const isDistributionTx = (e) => e?.cim_class === 'PowerTransformer' && Boolean(e.feeder);
+const isSubstationTx = (e) => e?.cim_class === 'PowerTransformer' && !e.feeder;
+
 function result(topo, mrids, notes, labels) {
   const elements = [...mrids].map((m) => {
     const e = topo.equip.get(m);
     return { mrid: m, class: e?.cim_class, name: e?.name, feeder: e?.feeder, sources: labels ? [...(labels.get(m) || [])] : undefined };
   });
-  const transformers = elements.filter((e) => e.class === 'PowerTransformer');
+  const dist = elements.filter((e) => isDistributionTx(topo.equip.get(e.mrid)));
+  const sub = elements.filter((e) => isSubstationTx(topo.equip.get(e.mrid)));
+  const reaching = new Set(); if (labels) for (const e of elements) for (const s of e.sources || []) reaching.add(s);
   return {
     topology: 'derived', elements,
-    transformers: { count: transformers.length, list: transformers.map((t) => t.mrid) },
-    switches_on_path: switchesIn(topo, elements.map((e) => e.mrid)), notes,
+    transformers: { count: dist.length, list: dist.map((t) => t.mrid) },
+    substation_transformers: { count: sub.length, list: sub.map((t) => t.mrid) },
+    switches_on_path: switchesIn(topo, elements.map((e) => e.mrid)),
+    sources_reaching: [...reaching].sort(), notes,
   };
 }
 

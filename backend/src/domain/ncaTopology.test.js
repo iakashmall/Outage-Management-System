@@ -34,7 +34,7 @@ function mockDb() {
       }
       if (/FROM network\.conducting_equipment ce LEFT JOIN/.test(sql)) {
         state.loads++;
-        return state.equipment.map(([cim_mrid, cim_class]) => ({ cim_mrid, cim_class, name: cim_mrid, normal_open: false, import_scope: 'S1', feeder: 'F1' }));
+        return state.equipment.map(([cim_mrid, cim_class, feeder = 'F1']) => ({ cim_mrid, cim_class, name: cim_mrid, normal_open: false, import_scope: 'S1', feeder }));
       }
       if (/FROM network\.terminals/.test(sql)) return state.terminals.map(([eq, node]) => ({ eq, node }));
       if (/FROM network\.source_designations/.test(sql)) {
@@ -93,4 +93,31 @@ test('cache: same version is a hit; a source added, toggled off, or a new import
   assert.equal(db.state.loads, 6, 'new import: rebuilt');
   await getTopology(db, 'r');
   assert.equal(db.state.loads, 6, 'and cached again');
+});
+
+test('a PowerTransformer with no feeder counts as a substation transformer, never a distribution one', async () => {
+  clearTopologyCache();
+  const db = mockDb();
+  db.state.equipment.push(['P1', 'PowerTransformer', null]);
+  db.state.terminals.push(['P1', 'n3'], ['P1', 'p9']);
+  const topo = await getTopology(db, 'r');
+  const down = traceDownstream(topo, 'BK', makeSwitchState(topo.equip));
+  assert.deepEqual(down.transformers.list, ['T1']);
+  assert.deepEqual(down.substation_transformers.list, ['P1']);
+  assert.deepEqual(down.sources_reaching, ['BB']);
+});
+
+test('islands: a group no source reaches is reported with its switches; single strays are only counted', async () => {
+  clearTopologyCache();
+  const db = mockDb();
+  db.state.equipment.push(['X1', 'ACLineSegment', 'FX'], ['XB', 'Breaker', 'FX'], ['X2', 'ACLineSegment', 'FX'], ['S9', 'ACLineSegment']);
+  db.state.terminals.push(['X1', 'z1'], ['X1', 'z2'], ['XB', 'z2'], ['XB', 'zd'], ['X2', 'z2'], ['X2', 'z3'], ['S9', 'q1'], ['S9', 'q2']);
+  const topo = await getTopology(db, 'r');
+  const isl = topo.islands.islands.find((i) => i.switches.includes('XB'));
+  assert.ok(isl, 'island reported');
+  assert.equal(isl.size, 3);
+  assert.deepEqual(isl.feeders, ['FX']);
+  assert.ok(topo.unreached.includes('XB'));
+  // BB2 + L3 (no source designated) form one more island; S9 is a stray.
+  assert.ok(topo.islands.stray_elements >= 1);
 });
