@@ -37,7 +37,8 @@ import { dnp3Status, dnp3TestTrigger } from '../realtime/dnp3Link.js';
 import { CALL_CATEGORIES, CALL_SEVERITY, cleanSubstation, deriveCallState } from '../domain/callState.js';
 import { nanoid } from 'nanoid';
 import { db } from '../infra/db.js';
-import { ncaTrace } from './ncaTrace.js';
+import { ncaTrace, ncaEnergised, ncaSwitches } from './ncaTrace.js';
+import { setSwitchDecision, clearSwitchDecision, switchDecisionHistory, SwitchDecisionError } from '../domain/ncaSwitchDecisions.js';
 import { plannedOutageRoutes } from './plannedOutages.js';
 import { pickIncident } from '../realtime/complaintIntake.js';
 import { submitComplaint, enqueueScadaEvent } from '../realtime/intakeWorker.js';
@@ -197,6 +198,40 @@ const designationFail = (res, e) => {
 };
 // NCA traces on the derived (in-memory, cached per import) series topology. Read-only; ?open= is a what-if.
 api.get('/network/nca/trace', ncaTrace(db));
+// Energisation on the same topology (the map's colours), and the switches that need an operator's decision.
+api.get('/network/nca/energised', ncaEnergised(db));
+api.get('/network/nca/switches', ncaSwitches(db));
+// Decide which lines an ambiguous switch (or a tie) feeds, or clear that decision. Stored, with history, and audited.
+// Same weight as choosing a source busbar: it changes what every trace and the energised colouring show.
+export const SWITCH_DECIDE_ROLES = ['system_admin', 'dms_operator', 'configuration_engineer'];
+const switchFail = (res, e) => {
+  if (e instanceof SwitchDecisionError) return res.status(e.status).json({ error: e.code, message: e.message });
+  throw e;
+};
+api.put('/network/nca/switches/decision', requireRole(...SWITCH_DECIDE_ROLES), async (req, res) => {
+  const { region, switch: sw, downstream, reason } = req.body || {};
+  if (!isRegion(region)) return badRegion(res);
+  if (!sw || !Array.isArray(downstream)) return res.status(400).json({ error: 'bad_input', message: 'switch and downstream (a list of line mRIDs) are required' });
+  try {
+    const out = await setSwitchDecision(db, { region, switchMrid: String(sw), downstream, reason, by: actor(req) });
+    if (out.action !== 'unchanged') await repo.audit(actor(req), `network.switch.${out.action}`, `${region}:${out.switch}:${out.downstream.join('+')}`);
+    res.json(out);
+  } catch (e) { return switchFail(res, e); }
+});
+api.delete('/network/nca/switches/decision', requireRole(...SWITCH_DECIDE_ROLES), async (req, res) => {
+  const { region, switch: sw, reason } = { ...req.query, ...(req.body || {}) };
+  if (!isRegion(region)) return badRegion(res);
+  if (!sw) return res.status(400).json({ error: 'bad_input', message: 'switch is required' });
+  try {
+    const out = await clearSwitchDecision(db, { region, switchMrid: String(sw), reason, by: actor(req) });
+    await repo.audit(actor(req), 'network.switch.cleared', `${region}:${out.switch}`);
+    res.json(out);
+  } catch (e) { return switchFail(res, e); }
+});
+api.get('/network/nca/switches/history', async (req, res) => {
+  if (!req.query.switch) return res.status(400).json({ error: 'bad_input', message: 'switch is required' });
+  res.json({ history: await switchDecisionHistory(db, String(req.query.switch)) });
+});
 // Confirm a substation's source busbar or designate another one of that substation's busbars (a reason is required to
 // change it). Persisted in network.source_designations (origin 'operator'), each change in source_designation_history;
 // the importer keeps it on re-import while the busbar exists.
