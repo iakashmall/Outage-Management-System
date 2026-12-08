@@ -5,13 +5,24 @@ Network Connectivity Analysis (NCA) traces run on the live CIM rows, meaning tho
 ## Files
 | File | What |
 |---|---|
-| `backend/src/domain/ncaTopology.js` | `loadNetwork`, `deriveTopology`, `getTopology` (cache), `makeSwitchState`, `traceFeeder`, `traceUpstream`, `traceDownstream`, `traceBetween` |
-| `backend/src/routes/ncaTrace.js` | The route handler: validation, 400 and 404 errors, and `?open=` what-if |
-| `backend/src/routes/api.js` | `GET /api/network/nca/trace`. It has the same auth as the other `/network` read routes (router-level login, no extra role). |
+| `backend/src/domain/ncaTopology.js` | `loadNetwork`, `deriveTopology`, `getTopology` (cache), `makeSwitchState`, `traceFeeder`, `traceUpstream`, `traceDownstream`, `traceBetween`, `traceSection`, `energisation`, `switchDecisionList` |
+| `backend/src/domain/ncaSwitchDecisions.js` | `setSwitchDecision`, `clearSwitchDecision`, `switchDecisionHistory`: the operator's answer for a switch the trace cannot place |
+| `backend/src/routes/ncaTrace.js` | The route handlers: trace, energised, switches. Validation, 400/404/422 errors, `?open=` what-if, `geometry=1` |
+| `backend/src/routes/api.js` | The `/api/network/nca/*` routes. Reads have the same auth as the other `/network` read routes; a decision needs `system_admin`, `dms_operator` or `configuration_engineer` and is audited (`network.switch.decided` / `changed` / `cleared`). |
+| `db/migrations/network_nca_parts.sql` | `network.switch_decisions`, `network.switch_decision_history`, and the terminal columns that let a survey part link to rows of a later part. Applied automatically at backend start (`ensureSchema`); the file is for a manual `psql` run. |
+| `frontend/src/components/NcaTools.jsx` | Maps tab: trace buttons, result card, switch-decision list and form, guided tour, map key |
 | `backend/src/infra/selftest-nca.js` | The selftest, run with `npm --workspace backend run test:nca`. It is strictly read-only (see below). |
 
-## Endpoint
-`GET /api/network/nca/trace?region=&type=feeder|upstream|downstream|between&from=&to=[&open=mrid,mrid]`
+## Endpoints
+`GET /api/network/nca/trace?region=&type=feeder|upstream|downstream|between|section&from=&to=[&open=mrid,mrid][&geometry=1]`
+
+`GET /api/network/nca/energised?region=[&sources=busbar,busbar][&open=mrid,mrid]`: `energised`, `deEnergised`, `notConnected`, `openSwitchesReached` and their `counts`, on the same topology the traces use. `sources` narrows the enabled sources (404 `bad_source` for anything else); 422 `no_source` when the region has no enabled source busbar. The Maps tab colours from this and falls back to `/network/energised` when it fails.
+
+`GET /api/network/nca/switches?region=`: `{ pending, decided, obsolete, counts, geometry }`. Each row: `mrid`, `class`, `name`, `feeder`, `status` (`ambiguous`, `tie`, `stale`, `decided`, `obsolete`), `node`, `depth`, `likelyUpstream`, `lines` (the segments at the switch's node, with depth) and `decision`.
+
+`PUT /api/network/nca/switches/decision` `{ region, switch, downstream: [line mRID], reason }` and `DELETE` (same body, no `downstream`); `GET /api/network/nca/switches/history?switch=`.
+
+The trace:
 
 Every trace returns:
 - `elements`: each with `mrid`, `class`, `name`, `feeder` and `sources`, the set of source busbars that reach it.
@@ -30,6 +41,9 @@ What each type returns:
 - **`upstream`:** the path from the element back to a source busbar, element first and busbar last.
 - **`downstream`:** everything currently energised that loses supply if this element opens.
 - **`between`:** the shortest path between the two elements over closed switches.
+- **`section`:** everything reached from the element without passing a switch, plus `boundary_switches` (the switches that bound it).
+
+With `geometry=1` the response carries `geometry`, a GeoJSON FeatureCollection of the traced elements (line path, else point). Above 25,000 elements it is empty with `truncated: true`; the lists are still complete.
 
 Opening a switch, through `normalOpen` or `?open=`, cuts everything beyond it.
 
@@ -109,7 +123,14 @@ These are defects in the CIM data. They are reported, never repaired here, and t
 `data_quality.islands` lists every connected group of 2 or more live elements that no enabled source busbar reaches. Each entry has its size, class counts, feeders, scopes, switches and distribution transformers, plus the elements themselves when there are 50 or fewer. Today the only island is GAU-G. Dehradun has none.
 
 ## Switches that need an operator's decision
-These switches are left un-rewired, so the traces treat them as stubs. An operator has to say which segment is upstream and which side each switch actually feeds.
+Without a decision these switches are left un-rewired, so the traces treat them as stubs. An operator says which line(s) the switch feeds, in the Maps tab: **Network tracing > Switches needing a decision**, or the red "?" on the map. The form draws the lines at the switch numbered 1, 2, 3 (line 1 is the likely supply side), asks which of them the switch feeds (at least one, not all) and a reason.
+
+- The decision is stored in `network.switch_decisions` with the set of lines at the switch's node when it was taken (`segments`), and every change goes to `switch_decision_history` and the audit log.
+- A new import does not touch decisions. If the lines at that node change (a survey part added a line, or removed one), the decision is **stale**: the trace stops using it and the switch is listed again with the previous answer marked, so the operator re-confirms.
+- If new data makes the switch unambiguous, the decision is listed as **no longer needed** and can be cleared.
+- A decision changes the topology key (an md5 of the decisions), so the cached topology is rebuilt on the next request.
+
+The table below is the list as first found, before any decision.
 
 | mRID | Class | Name | Feeder | Substation | Upstream segment (depth) | Downstream segments (depth) | Likely reason |
 |---|---|---|---|---|---|---|---|
@@ -131,9 +152,10 @@ The cached derived topology does not depend on switch states, so live states nev
 
 ## Cache
 `getTopology(db, region)` keeps one derived topology per region. Its key combines:
-- the region's latest `import_runs` id;
+- the region's latest `import_runs` id (every import and every `network:remove` adds one);
 - the row count of the region's `source_designations`;
-- an md5 of each designation's substation, busbar, `enabled` and `needs_confirmation`.
+- an md5 of each designation's substation, busbar, `enabled` and `needs_confirmation`;
+- an md5 of the region's switch decisions, when that table exists.
 
 A new import rebuilds the topology, and so does a source being added, removed, moved to another busbar, confirmed, or toggled on or off. Each request costs one small SELECT for that check, plus the trace compute.
 
@@ -149,8 +171,32 @@ A new import rebuilds the topology, and so does a source being added, removed, m
 curl -H "Authorization: Bearer $TOKEN" "http://localhost:14000/api/network/nca/trace?region=dehradun&type=downstream&from=18101225"
 ```
 
+## Survey files that arrive in parts
+Both regions are still being surveyed, so files arrive one part at a time. The routine, with nothing else to do:
+
+1. Put the new file(s) in `backend/data/cim/<region>/` (in a container: `docker cp` them to a folder and pass `--dir`).
+2. `DATABASE_URL=<db> npm run import:cim:haridwar` or `npm run import:cim:dehradun`.
+
+What the importer does (`importCimHaridwar.js`, default mode `merge`):
+- A file already imported with the same content is skipped, so the whole folder can be run every time.
+- Merge adds and updates rows and **never deletes**.
+- A part with no Substation element is filed under the substation it belongs to, found from its nodes, terminals and feeder references. If it points to none or to two substations, the file is refused (exit code 2), nothing is written, and `--substation <mRID>` settles it. Nothing is guessed.
+- A terminal can point at a node or a piece of equipment that comes in a later part. It is kept and linked when that part arrives; the report shows how many are still waiting.
+- `--dry-run` checks and counts without writing. `--mode replace` is only for a complete re-export of a substation (what the file lacks is deleted) and is refused for a file without a Substation.
+- At the end it prints per-substation counts and the NCA summary: islands, and how many switches need a decision.
+
+Removing equipment is never a side effect of an import: `npm run network:remove -- --region <r> --mrid a,b --reason "..."` previews, and `--apply` deletes. It refuses while incidents or protection assets still reference the rows.
+
+`npm --workspace backend run test:cim-parts` (scratch database, `CIM_JGP_FILE`) splits Jagjeetpur into parts, imports them out of order and checks the result equals the whole file, plus the safety rails above and stale decisions.
+
+## Maps tab
+- A device's card has the trace questions: where its power comes from (upstream), what loses power if it opens (downstream), its section, the path to another device (then click or search the second one; Esc cancels) and the whole feeder. The float card over the map has the first three.
+- The answer is drawn over the network in the trace's colour, with a white halo, and the rest of the network is dimmed. A red dot marks the start, a blue dot the end of a path, and purple diamonds mark switches on the path or bounding the section. The card gives a one-line summary, counts, the transformer and switch lists (click to fly there), CSV export and Zoom.
+- What-if: on a switch's card, "Assume this switch is open". A purple bar over the map shows how many are assumed open; traces and energised colours follow it. Nothing is switched and nothing is saved.
+- The first visit shows a 7-step tour, and the "?" button next to Key replays it. The Key explains line, symbol and trace colours.
+
 ## Not done
-- UI.
 - The full `npm test`.
 - Live switch states.
 - Adding `test:nca` to CI. It needs the real, git-ignored Dehradun file to be imported.
+- The Hindi strings in `frontend/src/lib/locales/nca.js` need a native speaker's review.

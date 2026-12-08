@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
-  getTopology, clearTopologyCache, makeSwitchState, traceDownstream, traceUpstream, TOPOLOGY_VERSION_SQL,
+  getTopology, clearTopologyCache, makeSwitchState, traceDownstream, traceUpstream, traceSection, energisation, switchDecisionList,
+  TOPOLOGY_VERSION_SQL, DECISIONS_TABLE_SQL, DECISIONS_VERSION_SQL,
 } from './ncaTopology.js';
 
 // BB (source busbar) -L1- n2 -[BK breaker stub, dead-end d1]- ; n2 -L2- n3 -T1(transformer)- n4 ; BB2 -L3- n3.
@@ -21,6 +22,8 @@ function mockDb() {
       ['T1', 'n3'], ['T1', 'n4'], ['BB2', 'm0'], ['BB2', 'm1'], ['L3', 'm1'], ['L3', 'm9'],
     ],
     sources: [{ substation_mrid: 'S1', busbar_mrid: 'BB', enabled: true, needs_confirmation: false }],
+    decisions: null, // null: the database has no network.switch_decisions table (before the migration)
+    normalOpen: new Set(),
     loads: 0,
   };
   const db = {
@@ -32,9 +35,15 @@ function mockDb() {
         const text = s.map((r) => `${r.substation_mrid}>${r.busbar_mrid ?? '-'}:${r.enabled}:${r.needs_confirmation}`).join(',');
         return [{ import_run_id: state.importRunId, sources: s.length, source_hash: createHash('md5').update(text).digest('hex') }];
       }
+      if (sql === DECISIONS_TABLE_SQL) return [{ ok: state.decisions !== null }];
+      if (sql === DECISIONS_VERSION_SQL) {
+        const text = (state.decisions || []).map((d) => `${d.switch_mrid}>${d.node_mrid}:${d.segments.join('+')}:${d.downstream.join('+')}`).sort().join(',');
+        return [{ decision_hash: createHash('md5').update(text).digest('hex') }];
+      }
+      if (/FROM network\.switch_decisions/.test(sql)) return state.decisions || [];
       if (/FROM network\.conducting_equipment ce LEFT JOIN/.test(sql)) {
         state.loads++;
-        return state.equipment.map(([cim_mrid, cim_class, feeder = 'F1']) => ({ cim_mrid, cim_class, name: cim_mrid, normal_open: false, import_scope: 'S1', feeder }));
+        return state.equipment.map(([cim_mrid, cim_class, feeder = 'F1']) => ({ cim_mrid, cim_class, name: cim_mrid, normal_open: state.normalOpen.has(cim_mrid), import_scope: 'S1', feeder }));
       }
       if (/FROM network\.terminals/.test(sql)) return state.terminals.map(([eq, node]) => ({ eq, node }));
       if (/FROM network\.source_designations/.test(sql)) {
@@ -120,4 +129,94 @@ test('islands: a group no source reaches is reported with its switches; single s
   assert.ok(topo.unreached.includes('XB'));
   // BB2 + L3 (no source designated) form one more island; S9 is a stray.
   assert.ok(topo.islands.stray_elements >= 1);
+});
+
+// Ambiguous switch: BK2 hangs off node a2, where three lines meet: A1 (towards the source) and A2, A3 both further away.
+function ambiguousDb() {
+  const db = mockDb();
+  db.state.equipment.push(['A1', 'ACLineSegment'], ['BK2', 'Breaker'], ['A2', 'ACLineSegment'], ['A3', 'ACLineSegment'],
+    ['TA', 'PowerTransformer'], ['TB', 'PowerTransformer']);
+  db.state.terminals.push(['A1', 'n1'], ['A1', 'a2'], ['BK2', 'a2'], ['BK2', 'ad'], ['A2', 'a2'], ['A2', 'a3'], ['A3', 'a2'], ['A3', 'a4'],
+    ['TA', 'a3'], ['TA', 'a5'], ['TB', 'a4'], ['TB', 'a6']);
+  return db;
+}
+
+test('ambiguous switch: listed as pending, an operator decision rewires it, a changed set of lines makes it stale', async () => {
+  clearTopologyCache();
+  const db = ambiguousDb();
+  let topo = await getTopology(db, 'r');
+  assert.deepEqual(topo.ambiguous, ['BK2'], 'no decisions table: ambiguous as before');
+  assert.equal(traceDownstream(topo, 'BK2', makeSwitchState(topo.equip)).transformers.count, 0, 'un-rewired: opening it cuts nothing');
+
+  db.state.decisions = []; // migration applied, nothing decided yet
+  topo = await getTopology(db, 'r');
+  const list = switchDecisionList(topo);
+  assert.equal(list.pending.length, 1);
+  assert.equal(list.pending[0].status, 'ambiguous');
+  assert.equal(list.pending[0].likelyUpstream.mrid, 'A1');
+  assert.deepEqual(list.pending[0].lines.map((l) => l.mrid).sort(), ['A1', 'A2', 'A3']);
+
+  // The operator says BK2 feeds A2 only (A3 stays on the supply side).
+  db.state.decisions = [{ switch_mrid: 'BK2', node_mrid: 'a2', segments: ['A1', 'A2', 'A3'], downstream: ['A2'], reason: 'per SLD', decided_by: 'op', decided_at: new Date() }];
+  topo = await getTopology(db, 'r');
+  assert.deepEqual(topo.decided, ['BK2']);
+  assert.deepEqual(topo.ambiguous, []);
+  assert.deepEqual(traceDownstream(topo, 'BK2', makeSwitchState(topo.equip)).transformers.list, ['TA']);
+  assert.equal(switchDecisionList(topo).decided[0].decision.reason, 'per SLD');
+
+  // A new survey part adds a fourth line at that node: the decision no longer matches, so it is not used and is asked again.
+  db.state.equipment.push(['A4', 'ACLineSegment']);
+  db.state.terminals.push(['A4', 'a2'], ['A4', 'a7']);
+  db.state.importRunId = 9;
+  topo = await getTopology(db, 'r');
+  assert.deepEqual(topo.stale, ['BK2']);
+  assert.deepEqual(topo.decided, []);
+  assert.deepEqual(topo.ambiguous, ['BK2']);
+  const again = switchDecisionList(topo).pending[0];
+  assert.equal(again.status, 'stale');
+  assert.deepEqual(again.decision.downstream, ['A2'], 'the old answer is shown to help the operator');
+});
+
+test('cache: a switch decision made or cleared rebuilds the topology', async () => {
+  clearTopologyCache();
+  const db = ambiguousDb();
+  db.state.decisions = [];
+  await getTopology(db, 'r');
+  const loads = db.state.loads;
+  await getTopology(db, 'r');
+  assert.equal(db.state.loads, loads, 'cached');
+  db.state.decisions = [{ switch_mrid: 'BK2', node_mrid: 'a2', segments: ['A1', 'A2', 'A3'], downstream: ['A3'], reason: 'x', decided_by: 'op', decided_at: new Date() }];
+  await getTopology(db, 'r');
+  assert.equal(db.state.loads, loads + 1, 'decision made: rebuilt');
+  db.state.decisions = [];
+  await getTopology(db, 'r');
+  assert.equal(db.state.loads, loads + 2, 'decision cleared: rebuilt');
+});
+
+test('section: bounded by switches; energisation agrees with the traces', async () => {
+  clearTopologyCache();
+  const db = mockDb();
+  const topo = await getTopology(db, 'r');
+  const sec = traceSection(topo, 'L2', makeSwitchState(topo.equip));
+  assert.deepEqual(sec.boundary_switches, ['BK']);
+  assert.ok(sec.elements.some((e) => e.mrid === 'T1'));
+  assert.ok(!sec.elements.some((e) => e.mrid === 'L1'), 'the section stops at the breaker');
+
+  const closed = energisation(topo, makeSwitchState(topo.equip));
+  assert.ok(closed.energised.includes('T1'));
+  assert.ok(closed.notConnected.includes('L3'), 'BB2 is no designated source: its line is not connected');
+  const opened = energisation(topo, makeSwitchState(topo.equip, { BK: 'open' }));
+  assert.ok(opened.deEnergised.includes('T1'), 'breaker opened: T1 is de-energised, not "not connected"');
+  assert.ok(opened.openSwitchesReached.includes('BK'));
+  assert.deepEqual(energisation(topo, makeSwitchState(topo.equip), []).counts.energised, 0, 'no source chosen: nothing energised');
+});
+
+test('upstream: ends at the nearest source in hops', async () => {
+  clearTopologyCache();
+  const db = mockDb();
+  db.state.terminals = db.state.terminals.map(([e, n]) => (e === 'L3' && n === 'm9' ? [e, 'n3'] : [e, n]));
+  db.state.sources.push({ substation_mrid: 'S2', busbar_mrid: 'BB2', enabled: true, needs_confirmation: false });
+  const topo = await getTopology(db, 'r');
+  const up = traceUpstream(topo, 'T1', makeSwitchState(topo.equip));
+  assert.deepEqual(up.elements.map((e) => e.mrid), ['T1', 'L3', 'BB2'], 'BB2 is 2 hops away, BB is 4');
 });

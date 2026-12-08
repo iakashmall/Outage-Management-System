@@ -36,6 +36,7 @@ Each one is idempotent. Apply them **before** the new backend image starts, beca
 psql_oms < db/migrations/network_topology_schema.sql   # network.* tables (already applied if the topology was loaded)
 psql_oms < db/migrations/network_cim_import.sql        # region, classification, usage points, import runs (already applied with Dehradun)
 psql_oms < db/migrations/network_haridwar_cim.sql      # is_superseded, import_scope, import_runs.scope, source_designations
+psql_oms < db/migrations/network_nca_parts.sql         # switch decisions, terminals linked across survey parts (also applied at backend start)
 ```
 Check:
 ```bash
@@ -133,16 +134,18 @@ SQL
 
 **Full restore:** use the backup from step 1 and the restore steps in `DEPLOY.md`.
 
-## 6. Add a future substation file
+## 6. Add a future substation file, or the next part of one
 
-1. Copy the file into the container, as in step 3, and import only that file: `docker exec "$BE" node src/infra/importCimHaridwar.js --dir /tmp/cim-haridwar --order NewSubstation_SS_GIS.xml`.
+Survey files keep arriving in parts. The importer's default is `merge`: it adds and updates, never deletes, and skips files it has already imported. So the folder can simply be run again: `docker exec "$BE" node src/infra/importCimHaridwar.js --dir /tmp/cim-haridwar` (Dehradun: add `--region dehradun`). A part without a Substation element is filed under the substation it connects to; if that is unclear the file is refused with a message, and `--substation <mRID>` settles it. Try a file first with `--dry-run`. Details: `docs/NCA_TRACES.md`, "Survey files that arrive in parts".
+
+1. Copy the file into the container, as in step 3, and import only that file: `docker exec "$BE" node src/infra/importCimHaridwar.js --dir /tmp/cim-haridwar --file NewSubstation_SS_GIS.xml`.
 2. Expect the other substations to be untouched. Their rows, counts and source designations stay the same. The header shows one more substation.
 3. Feeder ids that do not start with the substation's own mRID (such as `11-KV-I-C-1` or `11-KV-I-C-Bank-1`) become `<substation mRID>:<id>`. This applies to both the mRID and the code; the original id stays in `raw_attrs['oms:originalMrid']`.
    - SCADA tags and complaints can name such a feeder as `UPCL-XXX:11-KV-I-C-1`.
    - The bare name is shared by several substations, so it resolves to nothing.
    - Any other mRID shared with an already-loaded file stops the import (`ImportRefused`). Nothing is overwritten.
 4. Check the import checks in the output. Then confirm the new substation's source in the Maps tab.
-5. Re-importing the same file later replaces that substation only. A confirmed source is kept while its busbar is still in the file. Otherwise it goes back to auto-default, flagged again, and the old busbar is recorded.
+5. Re-importing a complete re-export with `--mode replace` replaces that substation only. A confirmed source is kept while its busbar is still in the file. Otherwise it goes back to auto-default, flagged again, and the old busbar is recorded.
 
 ## Tests
 

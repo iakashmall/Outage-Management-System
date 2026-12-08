@@ -114,12 +114,18 @@ export function converterFor(epsg) {
  * is accepted only if the converted bounding box lies inside `bounds`.
  * Returns { crs, overridden, bbox, convert }. Throws CimImportError otherwise.
  */
-export function resolveCrs(elements, rawPoints, { epsgOverride = null, bounds = REGION_BOUNDS } = {}) {
+export function resolveCrs(elements, rawPoints, { epsgOverride = null, bounds = REGION_BOUNDS, fallbackEpsg = null, allowNoPoints = false } = {}) {
   const declared = declaredCrs(elements);
-  const epsg = epsgOverride ?? declared?.epsg ?? null;
-  if (epsg == null) throw new CimImportError('the file declares no coordinate system (no Diagram "CoordinateSystem_EPSG_<code>"); pass --epsg <code> to set one explicitly');
+  // A survey part file may leave the declaration out: the region's earlier files declared it (fallbackEpsg). It is still
+  // proven by the bounding-box check below, exactly like a declared one.
+  const epsg = epsgOverride ?? declared?.epsg ?? fallbackEpsg ?? null;
+  if (epsg == null) throw new CimImportError('the file declares no coordinate system (no Diagram "CoordinateSystem_EPSG_<code>") and no earlier file of this region did; pass --epsg <code> to set one explicitly');
   const convert = converterFor(epsg);
-  if (!rawPoints.length) throw new CimImportError('the file has no diagram points, so the coordinate system cannot be proven');
+  const inherited = epsgOverride == null && declared == null;
+  if (!rawPoints.length) {
+    if (allowNoPoints) return { crs: `EPSG:${epsg}${inherited ? ' (from earlier files)' : ''}`, overridden: epsgOverride != null && epsgOverride !== declared?.epsg, bbox: null, convert, inherited };
+    throw new CimImportError('the file has no diagram points, so the coordinate system cannot be proven');
+  }
   const box = { minLon: Infinity, maxLon: -Infinity, minLat: Infinity, maxLat: -Infinity };
   for (const p of rawPoints) {
     const [lo, la] = convert(p.x, p.y);
@@ -132,10 +138,10 @@ export function resolveCrs(elements, rawPoints, { epsgOverride = null, bounds = 
   if (!inside) throw new CimImportError(`EPSG:${epsg} puts the data at ${fmt(box)}, outside the expected area (${fmt(bounds)}); nothing imported`);
   const round = (n) => Math.round(n * 1e6) / 1e6;
   return {
-    crs: `EPSG:${epsg}${declared && declared.epsg === epsg && declared.name ? ` (${declared.name})` : ''}`,
+    crs: `EPSG:${epsg}${declared && declared.epsg === epsg && declared.name ? ` (${declared.name})` : inherited ? ' (from earlier files)' : ''}`,
     overridden: epsgOverride != null && epsgOverride !== declared?.epsg,
     bbox: { minLon: round(box.minLon), maxLon: round(box.maxLon), minLat: round(box.minLat), maxLat: round(box.maxLat) },
-    convert,
+    convert, inherited,
   };
 }
 
@@ -144,7 +150,12 @@ export function resolveCrs(elements, rawPoints, { epsgOverride = null, bounds = 
  * Pure: elements -> rows ready to write. No database. Throws CimImportError when
  * the coordinate system cannot be proven.
  */
-export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUNDS, qualifyFeeders = false, keepBare = null } = {}) {
+// external: what a survey part file may point at without defining it, because an earlier file of the same substation
+// loaded it (see resolvePart): { feeders: Map(id in the file -> { mrid as stored, substation }), substations: Set,
+// scopeSubstation: the one substation of the part's scope, or null }. Empty for a whole file.
+const NO_EXTERNAL = { feeders: new Map(), substations: new Set(), scopeSubstation: null };
+export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUNDS, qualifyFeeders = false, keepBare = null, fallbackEpsg = null, allowNoPoints = false, external = NO_EXTERNAL } = {}) {
+  const ext = { ...NO_EXTERNAL, ...external };
   const warnings = [];
   const warn = (m) => warnings.push(m);
 
@@ -160,7 +171,7 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
     if (!obj || x == null || y == null) continue;
     raw.push({ obj, seq: num(get(p, 'DiagramObjectPoint.sequenceNumber')) ?? 0, x, y });
   }
-  const { crs, overridden, bbox, convert } = resolveCrs(elements, raw, { epsgOverride, bounds });
+  const { crs, overridden, bbox, convert } = resolveCrs(elements, raw, { epsgOverride, bounds, fallbackEpsg, allowNoPoints });
   const ptsByObj = new Map();
   for (const p of raw) {
     const [lon, lat] = convert(p.x, p.y);
@@ -181,6 +192,7 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
   // ---- substations, feeders ----
   const subEls = byTag(elements, 'cim:Substation');
   const subIds = new Set(subEls.map((s) => s.id));
+  const isSub = (sb) => !!sb && (subIds.has(sb) || ext.substations.has(sb)); // in this file, or loaded by an earlier part
   const substations = subEls.map((s) => ({
     mrid: s.id, name: get(s, 'IdentifiedObject.name') || null,
     code: get(s, 'IdentifiedObject.localName') || get(s, 'IdentifiedObject.aliasName') || null,
@@ -192,26 +204,23 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
   // Dehradun. Such an id is qualified by its own substation, <substation mRID>:<original id>, as both mRID and code; the
   // original stays in raw_attrs 'oms:originalMrid'. An id that already starts with its substation's mRID (UPCL-JGP-A) is
   // unique by construction and kept. The rule looks at this file only, so the result never depends on import order.
-  const feederSub = new Map(feederEls.map((f) => { const sb = refOf(f, 'EquipmentContainer.BelongsToEquipmentContainer'); return [f.id, sb && subIds.has(sb) ? sb : null]; }));
+  const feederSub = new Map(feederEls.map((f) => { const sb = refOf(f, 'EquipmentContainer.BelongsToEquipmentContainer'); return [f.id, isSub(sb) ? sb : null]; }));
   // keepBare: '<substation>|<id>' pairs already stored unqualified for that same substation (Dehradun, imported before files were
   // added one by one): they keep their id, so SCADA tags, aliases and incidents that point at them stay valid.
   const needsQualifier = (id) => qualifyFeeders && !!feederSub.get(id) && !String(id).startsWith(`${feederSub.get(id)}-`) && !(keepBare?.has(`${feederSub.get(id)}|${id}`) || keepBare?.has(`|${id}`));
   const fq = (id) => (id && needsQualifier(id) ? `${feederSub.get(id)}:${id}` : id);
   const feeders = feederEls.map((f) => {
     const sub = refOf(f, 'EquipmentContainer.BelongsToEquipmentContainer');
-    if (!sub || !subIds.has(sub)) warn(`feeder ${f.id} has no substation (BelongsToEquipmentContainer ${sub ?? 'missing'})`);
+    if (!isSub(sub)) warn(`feeder ${f.id} has no substation (BelongsToEquipmentContainer ${sub ?? 'missing'})`);
     return {
       mrid: fq(f.id), name: get(f, 'IdentifiedObject.name') || null,
       code: get(f, 'IdentifiedObject.localName') || get(f, 'IdentifiedObject.aliasName') || fq(f.id),
-      substation: sub && subIds.has(sub) ? sub : null, attrs: fq(f.id) !== f.id ? { ...f.attrs, 'oms:originalMrid': f.id } : f.attrs,
+      substation: isSub(sub) ? sub : null, attrs: fq(f.id) !== f.id ? { ...f.attrs, 'oms:originalMrid': f.id } : f.attrs,
     };
   });
-  const feederOf = (e) => {
-    const direct = refOf(e, 'Equipment.Feeder');
-    if (direct && feederIds.has(direct)) return fq(direct);
-    const c = refOf(e, 'Equipment.EquipmentContainer');
-    return c && feederIds.has(c) ? fq(c) : null;
-  };
+  // a feeder of this file, else one an earlier part of the same substation loaded (stored id), else none
+  const feederRef = (id) => (!id ? null : feederIds.has(id) ? fq(id) : ext.feeders.get(id)?.mrid ?? null);
+  const feederOf = (e) => feederRef(refOf(e, 'Equipment.Feeder')) || feederRef(refOf(e, 'Equipment.EquipmentContainer'));
 
   // ---- transformer ends, impedances (folded into the transformer / line) ----
   const endsOf = new Map(); // transformer id -> { 1: attrs, 2: attrs }
@@ -272,7 +281,7 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
   // ---- connectivity nodes, terminals ----
   const nodes = byTag(elements, 'cim:ConnectivityNode').map((n) => {
     const c = refOf(n, 'ConnectivityNode.ConnectivityNodeContainer');
-    return { mrid: n.id, feeder: c && feederIds.has(c) ? fq(c) : null, wkt: wkt(n.id) };
+    return { mrid: n.id, feeder: feederRef(c), wkt: wkt(n.id) };
   });
   const terminals = byTag(elements, 'cim:Terminal').map((t) => ({
     mrid: t.id, equipment: refOf(t, 'Terminal.ConductingEquipment') ?? null,
@@ -294,7 +303,7 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
     eqAtNode.get(t.node).add(t.equipment);
   }
   const eqById = new Map(equipment.map((e) => [e.mrid, e]));
-  const subOfFeeder = new Map(feeders.map((f) => [f.mrid, f.substation]));
+  const subOfFeeder = new Map([...[...ext.feeders.values()].map((f) => [f.mrid, f.substation]), ...feeders.map((f) => [f.mrid, f.substation])]);
   const feederOfNode = new Map(nodes.map((n) => [n.mrid, n.feeder]));
   for (const e of equipment) {
     if (e.feeder || e.assetClass === 'energy_source') continue;
@@ -307,11 +316,12 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
     if (sides.length >= 2 && subs.size === 1) {
       e.substation = [...subs][0];
       e.attrs.derived = { ...(e.attrs.derived || {}), substation: { mrid: e.substation, method: 'connectivity', feedersOnSides: sides.map((x) => x.feeders) } };
-    } else if (qualifyFeeders && subIds.size === 1) {
+    } else if (qualifyFeeders && (subIds.size === 1 || (subIds.size === 0 && ext.scopeSubstation))) {
       // A file imported per substation (Haridwar) holds one substation: equipment without a feeder (the 33/11 kV power
       // transformers, capacitor banks) belongs to it by the file it came from (import scope), never by a guess from
-      // connectivity. Recorded as method 'import-scope'.
-      e.substation = [...subIds][0];
+      // connectivity. Recorded as method 'import-scope'. A survey part without a Substation of its own belongs to the
+      // substation its part was resolved to (resolvePart).
+      e.substation = subIds.size === 1 ? [...subIds][0] : ext.scopeSubstation;
       e.attrs.derived = { ...(e.attrs.derived || {}), substation: { mrid: e.substation, method: 'import-scope', feedersOnSides: sides.map((x) => x.feeders) } };
     } else if (e.assetClass) {
       warn(`${e.cls} ${e.mrid} has no feeder and its substation could not be derived from connectivity (${sides.length} side(s) with feeders, ${subs.size} substation(s))`);
@@ -323,9 +333,9 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
   // distinct nodes), so it switches nothing in the graph. An EnergySource with no other equipment on any of its nodes
   // is not connected. A transformer with no feeder is linked to its substation through connectivity when it can be.
   const SWITCH_CLASSES = new Set(['Breaker', 'LoadBreakSwitch', 'Fuse', 'DMSSectionalizer', 'Disconnector', 'Switch', 'Recloser', 'Sectionaliser', 'Jumper']);
-  const containerSub = (e) => { const c = e.attrs['cim:Equipment.EquipmentContainer']?.resource; return c && subIds.has(c) ? c : null; };
+  const containerSub = (e) => { const c = e.attrs['cim:Equipment.EquipmentContainer']?.resource; return isSub(c) ? c : null; };
   // for the per-substation report only: a file with one substation reports every unlinked row under it (no data is changed)
-  const onlySub = subIds.size === 1 ? [...subIds][0] : null;
+  const onlySub = subIds.size === 1 ? [...subIds][0] : subIds.size === 0 ? ext.scopeSubstation : null;
   const subOfEq = (e) => (e.feeder ? subOfFeeder.get(e.feeder) : null) || e.substation || containerSub(e) || onlySub || '(none)';
   const others = (e, n) => [...(eqAtNode.get(n) || [])].filter((o) => o !== e.mrid).length;
   const group = (list, extra = () => ({})) => {
@@ -350,7 +360,7 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
 
   // ---- usage points and service locations ----
   const slEls = byTag(elements, 'cim:ServiceLocation');
-  const slFeeder = new Map(slEls.map((s) => { const c = refOf(s, 'ServiceLocation.EquipmentContainer'); return [s.id, c && feederIds.has(c) ? fq(c) : null]; }));
+  const slFeeder = new Map(slEls.map((s) => [s.id, feederRef(refOf(s, 'ServiceLocation.EquipmentContainer'))]));
   const usagePoints = [];
   for (const u of byTag(elements, 'cim:UsagePoint')) {
     const sl = refOf(u, 'UsagePoint.ServiceLocation') ?? null;
@@ -413,13 +423,25 @@ export const scopeOf = (model) => [...new Set(model.substations.map((s) => s.mri
 const J = (rows) => JSON.stringify(rows);
 const GEOG = (c) => `CASE WHEN r.${c} IS NULL THEN NULL ELSE ST_GeogFromText(r.${c}) END`;
 
-/** Writes a built model for `region` in one transaction. */
-export async function writeModel(model, { fileName, sha256, region = REGION } = {}) {
+export const MODES = ['merge', 'replace'];
+// Thrown inside the transaction to roll a dry run back; carries the result that would have been written.
+class DryRun extends Error { constructor(result) { super('dry run'); this.result = result; } }
+
+/**
+ * Writes a built model for `region` in one transaction.
+ *   mode 'replace': the file is final for its substation(s): rows of that scope that are not in it are deleted.
+ *   mode 'merge':   a survey part: rows are added or updated, nothing is deleted (removals: removeNetworkRows).
+ *   scope:          the import scope to write under (resolvePart); default: the file's own substations.
+ *   dryRun:         everything is checked and counted, then rolled back.
+ */
+export async function writeModel(model, { fileName, sha256, region = REGION, mode = 'replace', scope: scopeOverride = null, dryRun = false } = {}) {
+  if (!MODES.includes(mode)) throw new CimImportError(`mode must be one of ${MODES.join(', ')}`);
+  const merge = mode === 'merge';
   return db.tx(async (t) => {
     await assertSchema(t);
     const scoped = SCOPED_REGIONS.includes(region);
-    const scope = scoped ? scopeOf(model) : null;
-    if (scoped && !scope) throw new ImportRefused('this file has no Substation, so it cannot be placed in the region; nothing was written');
+    const scope = scoped ? (scopeOverride ?? scopeOf(model)) : null;
+    if (scoped && !scope) throw new ImportRefused('this file has no Substation, so it cannot be placed in the region; nothing was written (a survey part: import it with mode merge, or name its substation with --substation)');
     if (scoped) { // rows written by the old whole-region import have no scope; they must be handed over first, or they could never be replaced
       const legacy = await t.one(`SELECT (SELECT count(*) FROM network.conducting_equipment WHERE region = $1 AND import_scope IS NULL AND NOT is_superseded)::int AS n`, [region]);
       if (legacy.n) throw new ImportRefused(`${region} has ${legacy.n} live rows without an import scope (written by the old whole-region import). Apply db/migrations/network_dehradun_scoped.sql first; nothing was written`);
@@ -484,14 +506,19 @@ export async function writeModel(model, { fileName, sha256, region = REGION } = 
         path_geog=EXCLUDED.path_geog, raw_attrs=EXCLUDED.raw_attrs, region=EXCLUDED.region, asset_class=EXCLUDED.asset_class,
         rated_voltage_v=EXCLUDED.rated_voltage_v, rated_s=EXCLUDED.rated_s, secondary_voltage_v=EXCLUDED.secondary_voltage_v,
         length_m=EXCLUDED.length_m, underground=EXCLUDED.underground, normal_open=EXCLUDED.normal_open, substation_id=EXCLUDED.substation_id`, model.equipment);
+    // With network_nca_parts.sql applied a terminal also keeps the mRIDs it points at, so one whose node (or equipment)
+    // only a later survey part defines is linked when that part arrives (below).
+    const refCols = (await t.one(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='network' AND table_name='terminals'
+      AND column_name='connectivity_node_mrid') AS ok`)).ok;
+    if (merge && !refCols) throw new CimImportError('apply db/migrations/network_nca_parts.sql first (survey parts need network.terminals.connectivity_node_mrid)');
     await upsert('terminals', `
-      INSERT INTO network.terminals (cim_mrid, equipment_id, connectivity_node_id, sequence_number, region)
-      SELECT r.mrid, e.id, n.id, r.seq, '${region}'
+      INSERT INTO network.terminals (cim_mrid, equipment_id, connectivity_node_id, sequence_number, region${refCols ? ', connectivity_node_mrid, equipment_mrid' : ''})
+      SELECT r.mrid, e.id, n.id, r.seq, '${region}'${refCols ? ', r.node, r.equipment' : ''}
       FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, equipment text, node text, seq int)
       LEFT JOIN network.conducting_equipment e ON e.cim_mrid = r.equipment
       LEFT JOIN network.connectivity_nodes n ON n.cim_mrid = r.node
       ON CONFLICT (cim_mrid) DO UPDATE SET equipment_id=EXCLUDED.equipment_id, connectivity_node_id=EXCLUDED.connectivity_node_id,
-        sequence_number=EXCLUDED.sequence_number, region=EXCLUDED.region`, model.terminals);
+        sequence_number=EXCLUDED.sequence_number, region=EXCLUDED.region${refCols ? ', connectivity_node_mrid=EXCLUDED.connectivity_node_mrid, equipment_mrid=EXCLUDED.equipment_mrid' : ''}`, model.terminals);
     await upsert('usage_points', `
       INSERT INTO network.usage_points (cim_mrid, region, kind, name, service_location_mrid, feeder_id, phase_code, consumer_type, geog, raw_attrs)
       SELECT r.mrid, '${region}', r.kind, r.name, r."serviceLocation", f.id, r."phaseCode", r."consumerType", ${GEOG('wkt')}, r.attrs
@@ -503,9 +530,23 @@ export async function writeModel(model, { fileName, sha256, region = REGION } = 
     // mark every row of this file: live (not superseded) and owned by this file's scope (NULL for a region that is final per file)
     for (const tb of TABLES_OF_REGION) await t.none(`UPDATE network.${tb} SET is_superseded = false, import_scope = $2 WHERE cim_mrid = ANY($1)`, [ids[tb], scope]);
 
+    // terminals of this region (any part, any order) still waiting for a node or equipment that now exists
+    const linked = refCols ? {
+      nodes: (await t.result(`UPDATE network.terminals x SET connectivity_node_id = n.id FROM network.connectivity_nodes n
+        WHERE x.region = $1 AND x.connectivity_node_id IS NULL AND x.connectivity_node_mrid = n.cim_mrid AND n.region = $1`, [region])).rowCount,
+      equipment: (await t.result(`UPDATE network.terminals x SET equipment_id = e.id FROM network.conducting_equipment e
+        WHERE x.region = $1 AND x.equipment_id IS NULL AND x.equipment_mrid = e.cim_mrid AND e.region = $1`, [region])).rowCount,
+    } : { nodes: 0, equipment: 0 };
+    const waiting = refCols ? await t.one(`SELECT count(*) FILTER (WHERE connectivity_node_id IS NULL AND connectivity_node_mrid IS NOT NULL)::int AS nodes,
+        count(*) FILTER (WHERE equipment_id IS NULL AND equipment_mrid IS NOT NULL)::int AS equipment
+      FROM network.terminals WHERE region = $1 AND NOT is_superseded`, [region]) : null;
+    if (waiting && (waiting.nodes || waiting.equipment)) {
+      model.warnings.push(`${waiting.nodes} terminal(s) of ${region} point at a connectivity node and ${waiting.equipment} at equipment that no imported file has defined yet; they are linked when the part that defines them is imported`);
+    }
+
     // Stale equipment that something still points at by foreign key would make the delete fail half way: say so first,
     // with names, and write nothing (the whole transaction is rolled back).
-    const refs = await t.any(`
+    const refs = merge ? [] : await t.any(`
       SELECT 'incidents ' || i.id AS dependent, e.cim_mrid AS equipment
         FROM network.conducting_equipment e JOIN incidents i ON i.tripped_equipment_id = e.id
         WHERE to_regclass('public.incidents') IS NOT NULL AND e.region = $1 AND ($3::text IS NULL OR e.import_scope = $3) AND NOT (e.cim_mrid = ANY($2))
@@ -522,19 +563,100 @@ export async function writeModel(model, { fileName, sha256, region = REGION } = 
     if (refs.length) throw new ImportRefused(`refused: equipment that is not in this file is still referenced (${refs.map((r) => `${r.dependent} -> ${r.equipment}`).join('; ')}); nothing was written`);
 
     // the file is final: rows of THIS region (for a file-by-file region: of THIS file's substation only) that are not in it go, children first; superseded survey rows have no scope and are never matched
+    // a survey part (merge) never deletes: what earlier parts loaded stays
     for (const tb of ['terminals', 'usage_points', 'conducting_equipment', 'connectivity_nodes', 'feeders', 'substations']) {
-      deleted[tb] = (await t.result(`DELETE FROM network.${tb} WHERE region = $1 AND ($3::text IS NULL OR import_scope = $3) AND NOT (cim_mrid = ANY($2))`, [region, ids[tb], scope])).rowCount;
+      deleted[tb] = merge ? 0 : (await t.result(`DELETE FROM network.${tb} WHERE region = $1 AND ($3::text IS NULL OR import_scope = $3) AND NOT (cim_mrid = ANY($2))`, [region, ids[tb], scope])).rowCount;
     }
+    const existing = Object.fromEntries(Object.entries(ids).map(([tb, list]) => [tb, list.length - (inserted[tb] || 0)]));
 
     // the source busbar of each substation this file loaded: auto-default (nearest), flagged for operator confirmation
     const sources = await designateDefaultSources(t, region, { scope });
-    const counts = { ...model.counts, inserted, deleted, sources, sharedNodes: [...sharedNodes] };
+    const counts = { ...model.counts, mode, inserted, existing, deleted, sources, sharedNodes: [...sharedNodes], linkedLater: linked, waitingForLaterParts: waiting };
     const run = await t.one(
       `INSERT INTO network.import_runs (region, file_name, sha256, declared_crs, crs_overridden, bbox, counts, warnings, scope)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, imported_at`,
       [region, fileName, sha256, model.crs, model.crsOverridden, model.bbox, counts, J(model.warnings), scope]);
-    return { runId: run.id, importedAt: run.imported_at, counts, inserted, deleted, sources };
-  });
+    const out = { runId: run.id, importedAt: run.imported_at, scope, mode, counts, inserted, existing, deleted, sources, linkedLater: linked, waitingForLaterParts: waiting };
+    if (dryRun) throw new DryRun({ ...out, runId: null, dryRun: true });
+    return out;
+  }).catch((e) => { if (e instanceof DryRun) return e.result; throw e; });
+}
+
+// ---------- survey parts: which substation a file belongs to ----------
+const REF_KEYS = ['Equipment.EquipmentContainer', 'Equipment.Feeder', 'ConnectivityNode.ConnectivityNodeContainer', 'ServiceLocation.EquipmentContainer',
+  'EquipmentContainer.BelongsToEquipmentContainer'];
+const refsIn = (e) => REF_KEYS.map((k) => refOf(e, k)).filter(Boolean);
+
+/**
+ * Works out the import scope of a file before it is written, and what it may point at that earlier files loaded.
+ * In order: --substation (when given), else the file's own Substation elements (a substation already loaded keeps the
+ * scope it was loaded under, so a part never splits it), else the loaded rows the file points at or repeats (its
+ * terminals' nodes, its equipment, the feeders and substations it names). Exactly one scope must come out; anything
+ * else stops the import with the choices spelled out, so a part is never filed under a guessed substation.
+ * Returns { scope, how, external, substations } (substations: the live substations of that scope).
+ */
+export async function resolvePart(elements, region, { substation = null } = {}) {
+  const live = await db.any('SELECT cim_mrid, name, import_scope FROM network.substations WHERE region = $1 AND NOT is_superseded ORDER BY cim_mrid', [region]);
+  const scopeOfSub = new Map(live.map((r) => [r.cim_mrid, r.import_scope]));
+  const loadedList = live.map((r) => `${r.cim_mrid} (${r.name || 'no name'})`).join(', ') || 'none';
+  const fileSubs = byTag(elements, 'cim:Substation').map((x) => x.id).filter(Boolean);
+  const fileFeeders = new Set(byTag(elements, 'cim:Feeder').map((x) => x.id));
+  let scope = null; let how = null;
+
+  if (substation) {
+    if (!scopeOfSub.has(substation) && !fileSubs.includes(substation)) {
+      throw new ImportRefused(`--substation ${substation} is neither a loaded substation of ${region} nor in this file. Loaded: ${loadedList}`);
+    }
+    scope = scopeOfSub.get(substation) ?? null; how = `--substation ${substation}`;
+  }
+  if (fileSubs.length) {
+    const known = [...new Set(fileSubs.filter((x) => scopeOfSub.has(x)).map((x) => scopeOfSub.get(x)))];
+    if (known.length > 1) throw new ImportRefused(`this file holds substations that were loaded from different files (${known.join(' and ')}); split it per substation. Nothing was written`);
+    if (scope && known.length && known[0] !== scope) throw new ImportRefused(`--substation ${substation} is loaded under ${scope}, but this file's substations are loaded under ${known[0]}. Nothing was written`);
+    scope = scope ?? known[0] ?? [...new Set(fileSubs)].sort().join('|');
+    how = how ?? (known.length ? `its substation ${fileSubs.join(', ')} (already loaded)` : `its substation ${fileSubs.join(', ')} (new)`);
+  }
+
+  // the region's live feeders: id as stored, the id in the files ('oms:originalMrid' for a qualified one), substation, scope
+  const feeders = await db.any(`SELECT f.cim_mrid, COALESCE(f.raw_attrs->>'oms:originalMrid', f.cim_mrid) AS original, s.cim_mrid AS substation, f.import_scope
+      FROM network.feeders f LEFT JOIN network.substations s ON s.id = f.substation_id WHERE f.region = $1 AND NOT f.is_superseded`, [region]);
+  const byOriginal = new Map();
+  for (const f of feeders) for (const k of new Set([f.original, f.cim_mrid])) { if (!byOriginal.has(k)) byOriginal.set(k, []); byOriginal.get(k).push(f); }
+  const refIds = new Set(elements.flatMap(refsIn));
+  const feederRefs = [...refIds].filter((id) => !fileFeeders.has(id) && byOriginal.has(id));
+
+  if (!scope) {
+    // a part with no Substation: the scope of what it connects to or repeats
+    const votes = new Map(); const vote = (sc, why) => { if (!sc) return; if (!votes.has(sc)) votes.set(sc, new Set()); votes.get(sc).add(why); };
+    const nodeRefs = [...new Set(byTag(elements, 'cim:Terminal').map((x) => refOf(x, 'Terminal.ConnectivityNode')).filter(Boolean))];
+    const ownIds = elements.map((x) => x.id).filter(Boolean);
+    for (const r of nodeRefs.length ? await db.any('SELECT import_scope FROM network.connectivity_nodes WHERE region = $1 AND NOT is_superseded AND cim_mrid = ANY($2) GROUP BY 1', [region, nodeRefs]) : []) vote(r.import_scope, 'connects to loaded nodes');
+    for (const r of ownIds.length ? await db.any('SELECT import_scope FROM network.conducting_equipment WHERE region = $1 AND NOT is_superseded AND cim_mrid = ANY($2) GROUP BY 1', [region, ownIds]) : []) vote(r.import_scope, 'repeats loaded equipment');
+    // nodes this part defines that terminals of an earlier part are waiting for (network_nca_parts.sql)
+    const fileNodes = byTag(elements, 'cim:ConnectivityNode').map((x) => x.id).filter(Boolean);
+    const waitCol = (await db.one(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='network' AND table_name='terminals'
+      AND column_name='connectivity_node_mrid') AS ok`)).ok;
+    for (const r of waitCol && fileNodes.length ? await db.any(`SELECT import_scope FROM network.terminals WHERE region = $1 AND NOT is_superseded
+        AND connectivity_node_id IS NULL AND connectivity_node_mrid = ANY($2) GROUP BY 1`, [region, fileNodes]) : []) vote(r.import_scope, 'completes terminals loaded earlier');
+    for (const id of refIds) if (scopeOfSub.has(id)) vote(scopeOfSub.get(id), `names substation ${id}`);
+    for (const id of feederRefs) { const sc = [...new Set(byOriginal.get(id).map((f) => f.import_scope))]; if (sc.length === 1) vote(sc[0], `names feeder ${id}`); }
+    if (votes.size === 1) { [scope] = votes.keys(); how = [...votes.get(scope)].join('; '); }
+    else if (votes.size > 1) {
+      throw new ImportRefused(`this part connects to more than one loaded substation file (${[...votes].map(([sc, w]) => `${sc}: ${[...w].join(', ')}`).join(' | ')}); re-run with --substation <mRID> to say which one it belongs to. Nothing was written`);
+    } else {
+      throw Object.assign(new ImportRefused(`cannot tell which substation this file belongs to: it has no Substation element and nothing in it is already loaded. Re-run with --substation <mRID>. Loaded substations of ${region}: ${loadedList}. Nothing was written`), { code: 'no_scope' });
+    }
+  }
+
+  const scopeSubs = live.filter((r) => r.import_scope === scope).map((r) => r.cim_mrid);
+  const mine = new Set([...scopeSubs, ...fileSubs]);
+  const external = { feeders: new Map(), substations: new Set(scopeSubs), scopeSubstation: mine.size === 1 ? [...mine][0] : null };
+  for (const id of feederRefs) {
+    const cands = byOriginal.get(id).filter((f) => f.import_scope === scope || mine.has(f.substation));
+    if (cands.length === 1) external.feeders.set(id, { mrid: cands[0].cim_mrid, substation: cands[0].substation });
+    else if (cands.length > 1) throw new ImportRefused(`feeder ${id} matches ${cands.length} loaded feeders of ${scope} (${cands.map((f) => f.cim_mrid).join(', ')}); nothing was written`);
+  }
+  return { scope, how, external, substations: [...mine].sort() };
 }
 
 export function requireExplicitDatabase() {
@@ -550,20 +672,57 @@ async function existingBareFeeders(region) {
   return new Set(rows.map((r) => `${r.sub ?? ''}|${r.cim_mrid}`));
 }
 
-export async function importCim(path, { epsgOverride = null, region = REGION } = {}) {
+/** The EPSG code the region's earlier imports declared (newest first), for a survey part that leaves it out. */
+async function regionEpsg(region) {
+  const r = await db.oneOrNone(`SELECT declared_crs FROM network.import_runs WHERE region = $1 AND declared_crs ~ '^EPSG:[0-9]+' ORDER BY imported_at DESC, id DESC LIMIT 1`, [region]);
+  const m = /^EPSG:(\d+)/.exec(r?.declared_crs || '');
+  return m ? Number(m[1]) : null;
+}
+
+/** The newest import run of this exact file content in the region, if any. */
+export async function previousImport(region, sha256) {
+  return db.oneOrNone('SELECT id, file_name, imported_at, scope FROM network.import_runs WHERE region = $1 AND sha256 = $2 ORDER BY imported_at DESC, id DESC LIMIT 1', [region, sha256]);
+}
+
+/**
+ * Imports one CIM file. Options:
+ *   region     'dehradun' | 'haridwar'
+ *   mode       'replace' (default here, the file is final for its substation) | 'merge' (a survey part: add and update only)
+ *   substation the substation a part belongs to, when the file cannot tell (see resolvePart)
+ *   dryRun     check and count everything, write nothing
+ *   force      import even when this exact file was imported before (otherwise it is skipped: nothing to do)
+ */
+export async function importCim(path, { epsgOverride = null, region = REGION, mode = 'replace', substation = null, dryRun = false, force = false } = {}) {
   const target = requireExplicitDatabase();
+  if (!MODES.includes(mode)) throw new CimImportError(`mode must be one of ${MODES.join(', ')}`);
   const buf = readFileSync(path);
   const sha256 = createHash('sha256').update(buf).digest('hex');
-  const keepBare = SCOPED_REGIONS.includes(region) ? await existingBareFeeders(region) : null;
-  const model = buildModel(parseCimText(buf.toString('utf8')), { epsgOverride, qualifyFeeders: SCOPED_REGIONS.includes(region), keepBare });
-  const res = await writeModel(model, { fileName: basename(path), sha256, region });
+  if (!force) {
+    const prev = await previousImport(region, sha256);
+    if (prev) return { target, sha256, skipped: true, previous: prev, fileName: basename(path) };
+  }
+  const scoped = SCOPED_REGIONS.includes(region);
+  const elements = parseCimText(buf.toString('utf8'));
+  // replace deletes whatever of the scope the file lacks: only ever for a whole substation file, never for a part
+  if (scoped && mode === 'replace' && !byTag(elements, 'cim:Substation').length) {
+    throw new ImportRefused('this file has no Substation element, so it is a survey part: import it with --mode merge (the default of npm run import:cim:*), which adds and updates and never deletes. Nothing was written');
+  }
+  const part = scoped ? await resolvePart(elements, region, { substation }) : null;
+  const keepBare = scoped ? await existingBareFeeders(region) : null;
+  const model = buildModel(elements, {
+    epsgOverride, qualifyFeeders: scoped, keepBare, external: part?.external,
+    fallbackEpsg: await regionEpsg(region), allowNoPoints: mode === 'merge',
+  });
+  const res = await writeModel(model, { fileName: basename(path), sha256, region, mode, scope: part?.scope ?? null, dryRun });
+  if (dryRun) return { target, sha256, crs: model.crs, bbox: model.bbox, warnings: model.warnings, scopeHow: part?.how ?? null, substations: part?.substations ?? [], ...res };
   // feeder_identity / substation_identity are a cache of the network names (SCADA tags, complaints and incidents are
   // resolved through them). They were only rebuilt at the next app start, so after an import an alias such as the
   // feeder's code still pointed at the old feeder name and no substation. Rebuild them now, from the imported rows
   // (data only, its own transaction; skipped on a database that has no identity tables).
   const hasIdentity = (await db.one("SELECT to_regclass('public.feeder_identity') IS NOT NULL AS ok")).ok;
   const identity = hasIdentity ? await refreshNetworkIdentity() : null;
-  return { target, sha256, crs: model.crs, bbox: model.bbox, warnings: model.warnings, equipmentNoFeeder: model.equipmentNoFeeder, identity, ...res };
+  return { target, sha256, crs: model.crs, bbox: model.bbox, warnings: model.warnings, equipmentNoFeeder: model.equipmentNoFeeder, identity,
+    scopeHow: part?.how ?? null, substations: part?.substations ?? [], ...res };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
