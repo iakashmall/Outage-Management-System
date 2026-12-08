@@ -106,7 +106,7 @@ jobs:
       # NCA traces: derived series topology and its cache (rebuilt on a new import or a source change). In-memory, no services.
       - name: Run NCA topology unit tests
         working-directory: backend
-        run: node --test src/domain/ncaTopology.test.js
+        run: node --test src/domain/ncaTopology.test.js src/infra/ncaPartsSchema.test.js
 
       # Async route errors reach the error middleware as JSON 500 / 503 (no
       # services needed); Redis tag and cache writes never throw (needs Redis).

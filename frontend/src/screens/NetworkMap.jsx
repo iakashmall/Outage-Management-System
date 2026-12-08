@@ -10,6 +10,7 @@ import { authHeader, currentUser } from '../lib/auth.js';
 import { TRAIL_WINDOWS, DEFAULT_WINDOW, MAX_POINTS, windowMs, normalizeTrack, dropGpsNoise, splitTrail, summarize, thinDots, fmtClock, fmtDur, fmtAgo } from '../lib/trail.js';
 import { Icon, SevBadge, StatusBadge, useLiveRefresh } from '../lib/ui.jsx';
 import { useT, t as tt, tOr } from '../lib/i18n.js';
+import { NcaTraceTools, NcaResultCard, NcaPanel, SwitchDecision, MapTour, NetworkKey, TRACE_COLOR, DECISION_COLOR, LINE_COLORS, isSwitchClass } from '../components/NcaTools.jsx';
 
 // VITE_BASEMAP_FALLBACK=osm: if the in-house basemap cannot load, show OpenStreetMap instead (loaded from the public
 // internet). Default: no fallback, just a notice; the OMS layers are drawn either way.
@@ -74,6 +75,7 @@ const lineShown = (p, on, off) => {
 const GREY = '#9ca3af';
 // Side-panel accordion sections (map tab layout modelled on Google Maps: docked panel, chips over the map).
 const SECTIONS = [
+  ['nca', 'Network tracing'],
   ['source', 'Source & energisation'],
   ['lines', 'Lines'],
   ['equipment', 'Equipment', ['substations', 'power_transformers', 'distribution_transformers', 'busbars', 'usage_points', 'nodes']],
@@ -82,7 +84,7 @@ const SECTIONS = [
   ['ops', 'Operations'],
   ['dq', 'Data quality'],
 ];
-const SECTIONS_DEFAULT = { source: false, lines: true, equipment: true, switches: false, protection: false, ops: false, dq: false };
+const SECTIONS_DEFAULT = { nca: true, source: false, lines: true, equipment: true, switches: false, protection: false, ops: false, dq: false };
 // Quick-filter chips over the map; each drives the same state as the panel.
 const NET_PILLS = [
   ['lines', 'Lines', ['overhead_lines', 'underground_lines', 'other_lines', 'lines_33kv', 'lines_11kv']],
@@ -170,10 +172,26 @@ function buildGroup(group, fc, { idx, onPick }) {
 }
 const frontAll = (lg) => lg.eachLayer((l) => (l.eachLayer ? frontAll(l) : l.bringToFront && l.bringToFront()));
 
-const SECTION_COLOR = '#ff6a00';
-const SIM_COLOR = '#7c3aed';  // what-if: devices that lose supply (a simulation, never live state)
 const TRACE_MAX_ZOOM = 17;     // fly-to-fit cap for any trace
-const SMALL_SECTION = 10;      // below this, say the section is likely limited by missing connectivity data
+const SWITCH_MARKS_MAX = 400;  // switch markers drawn for one trace (the list in the card has them all)
+const DECIDE_ROLES = ['system_admin', 'dms_operator', 'configuration_engineer'];
+const TOUR_KEY = 'oms.map.tour.v1', TIP_KEY = 'oms.map.tip.v1';
+const TOUR_STEPS = [
+  [null], ['[data-tour="region"]'], ['[data-tour="search"]'], ['[data-tour="layers"]'], ['[data-tour="map"]'], ['[data-tour="nca"]'], ['[data-tour="key"]'],
+];
+// first point of a GeoJSON geometry, as [lat, lon]
+const firstLatLng = (g) => {
+  if (!g) return null;
+  const c = g.type === 'Point' ? g.coordinates : g.type === 'LineString' ? g.coordinates[0] : g.type === 'MultiLineString' ? g.coordinates[0]?.[0] : null;
+  return c ? [c[1], c[0]] : null;
+};
+// the middle of a line (or the point), for a marker placed on it
+const midLatLng = (g) => {
+  if (!g) return null;
+  const cs = g.type === 'Point' ? [g.coordinates] : g.type === 'LineString' ? g.coordinates : g.type === 'MultiLineString' ? g.coordinates.flat() : [];
+  const c = cs[Math.floor(cs.length / 2)];
+  return c ? [c[1], c[0]] : null;
+};
 const TWIN_SAME_SPOT_M = 25;   // search: a flat asset this close to its topology twin is the same marker on screen
 const STACK_M = 2;             // topology devices closer than this are drawn over each other: a click offers them all
 // One stable colour per crew for its trail (a crew keeps its colour as its status changes).
@@ -223,9 +241,16 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const [query, setQuery] = useState('');
   const [netHits, setNetHits] = useState([]);
   const [openResults, setOpenResults] = useState(false);
-  const [trace, setTrace] = useState(null);     // result of /api/network/section/:mrid
+  // NCA trace: { kind, for (the device whose card shows it), from, to, data } or { kind, for, from, to, error }
+  const [trace, setTrace] = useState(null);
   const [basemapDown, setBasemapDown] = useState(false); // in-house basemap could not load; OMS layers still shown
-  const [traceBusy, setTraceBusy] = useState(false);
+  const [traceBusy, setTraceBusy] = useState(false);   // the trace kind running, or false
+  const [picking, setPicking] = useState(null);        // "path to another device": { from, label } while waiting for the 2nd click
+  const [whatIf, setWhatIf] = useState([]);            // switches assumed open (this browser only, never switched)
+  const [swData, setSwData] = useState(null);          // GET /network/nca/switches (null = loading, { error } = failed)
+  const [swTick, setSwTick] = useState(0);             // bumped after a decision to reload the list
+  const [tourOpen, setTourOpen] = useState(() => !lsGet(TOUR_KEY, false));
+  const [tipOpen, setTipOpen] = useState(() => !lsGet(TIP_KEY, false));
   const [trailWin, setTrailWin] = useState(DEFAULT_WINDOW); // how far back trails reach
   const [trailCrew, setTrailCrew] = useState(null);         // null = every crew, else one crew id
   const [trails, setTrails] = useState({});                 // crew id -> normalised GPS fixes
@@ -242,8 +267,11 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const crewMarkers = useRef(new Map()); // crew id -> { m, crew, at, heading, raf }
   const hiRef = useRef(null);
   const topoIdx = useRef({});       // mrid -> [{ layer, isLine, base, latlng, p }] for every loaded network feature
-  const traceLayer = useRef(null);  // origin / boundary markers for the active trace
+  const traceLayer = useRef(null);  // the active trace drawn over the network (own pane), with its markers
+  const decideLayer = useRef(null); // "?" markers of switches needing a decision
   const selRef = useRef(null); selRef.current = sel;
+  const pickingRef = useRef(null); pickingRef.current = picking;
+  const runTraceRef = useRef(null); // the latest runTrace, for handlers bound when a layer was built
   const trailsOnRef = useRef(false), trailCrewRef = useRef(null), trailWinRef = useRef(DEFAULT_WINDOW);
   const trailTimers = useRef({}), trailFit = useRef(null);
 
@@ -270,14 +298,30 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const myRoles = currentUser().roles || [];
   const canDesignate = ['system_admin', 'dms_operator'].some((r) => myRoles.includes(r));
   const canToggle = ['oms_operator', 'dms_operator', 'system_admin'].some((r) => myRoles.includes(r));
+  const canDecide = DECIDE_ROLES.some((r) => myRoles.includes(r));
   const srcKey = sourceMrids.join(',');
   const srcActive = srcOn && sourceMrids.length > 0;
+  const whatIfKey = whatIf.join(',');
+  // Energised colours come from the same derived topology as the traces (and honour the what-if), so a trace and the
+  // colours never disagree. A region the NCA cannot serve falls back to the older energisation endpoint.
   useEffect(() => {
     if (!srcActive) { setEnergy(null); return undefined; }
     let dead = false;
-    api.networkEnergised(regionId, srcKey).then((r) => { if (!dead) setEnergy({ source: r.source, counts: r.counts, off: new Set([...r.deEnergised, ...r.notConnected]), de: new Set(r.deEnergised), nc: new Set(r.notConnected) }); }).catch(() => { if (!dead) setEnergy(null); });
+    const keep = (r, nca) => { if (!dead) setEnergy({ nca, source: r.source, counts: r.counts, off: new Set([...r.deEnergised, ...r.notConnected]), de: new Set(r.deEnergised), nc: new Set(r.notConnected) }); };
+    api.ncaEnergised(regionId, sourceMrids, whatIf).then((r) => keep(r, true))
+      .catch(() => api.networkEnergised(regionId, srcKey).then((r) => keep(r, false)))
+      .catch(() => { if (!dead) setEnergy(null); });
     return () => { dead = true; };
-  }, [srcActive, srcKey, regionId]);
+  }, [srcActive, srcKey, regionId, whatIfKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the switches needing an operator's decision (and the decided ones), per region
+  useEffect(() => {
+    let dead = false;
+    setSwData(null);
+    api.ncaSwitches(regionId).then((r) => { if (!dead) setSwData(r); })
+      .catch((e) => { if (!dead) setSwData({ error: /no live network/.test(e.data?.error || '') ? 'unsupported' : (e.data?.message || e.data?.error || e.message) }); });
+    return () => { dead = true; };
+  }, [regionId, swTick]);
+  const swPending = useMemo(() => new Set((swData?.pending || []).map((s) => s.mrid)), [swData]);
   // Confirm a substation's busbar, or designate another (a reason is required for a change); stored for everyone, with history.
   const srcCall = async (substation, fn) => {
     setSrcErr(null); setSrcBusy(substation);
@@ -505,52 +549,110 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     });
   }, [layers, ready]);
 
-  // Trace highlight, one effect for the three trace kinds (trace.kind):
-  //   section  -- the electrical section, origin and boundary switches
-  //   upstream -- the path to the nearest substation, switches on it marked
-  //   whatif   -- the devices that lose supply (in SIM_COLOR), the opened device
-  // Everything else is dimmed.
-  const traceView = useMemo(() => {
-    if (!trace || trace.found === false || trace.error) return null;
-    if (trace.kind === 'upstream') {
-      if (!trace.pathFound) return null;
-      const eq = trace.path.filter((p) => p.type === 'equipment').map((p) => p.cim_mrid);
-      return { hit: new Set(eq), color: SECTION_COLOR, origin: trace.origin.cim_mrid, originTip: tt('map.ttTraced'),
-        marks: trace.switchesOnPath.map((s) => [s.cim_mrid, tt('map.ttSwitchOnPath', { cls: s.cim_class, name: realName(s.name) || s.cim_mrid })]) };
+  // ---- What is drawn over the network: the active trace, or the lines at a switch being decided ----
+  // The overlay has its own pane above the network canvas, so a trace is never hidden under a layer that loads later.
+  // The pane ignores the mouse: clicks and tooltips still reach the network underneath. Everything not in the overlay is
+  // dimmed, so the answer stands out.
+  const decSw = sel?.kind === 'switchDecision' ? sel.sw : null;
+  const overlay = useMemo(() => {
+    if (trace?.data) {
+      const d = trace.data;
+      const sw = trace.kind === 'section' ? (d.boundary_switches || []) : (d.switches_on_path || []);
+      const names = new Map(d.elements.map((e) => [e.mrid, e]));
+      return { kind: 'trace', color: TRACE_COLOR[trace.kind], geo: d.geometry, names,
+        hit: new Set([...d.elements.map((e) => e.mrid), ...(trace.kind === 'feeder' ? [] : [d.from]), ...(d.to ? [d.to] : [])]),
+        origin: trace.kind === 'feeder' ? null : d.from, to: d.to || null,
+        marks: sw.filter((m) => m !== d.from && m !== d.to).slice(0, SWITCH_MARKS_MAX) };
     }
-    if (trace.kind === 'whatif') {
-      const opened = trace.assumedOpen[0]?.cim_mrid;
-      return { hit: new Set(trace.lostSupply.map((e) => e.cim_mrid)), color: SIM_COLOR, origin: opened, originTip: tt('map.ttSimOpen'), marks: [] };
+    if (decSw && swData?.geometry) {
+      const sw = decSw, ids = new Set([sw.mrid, ...sw.lines.map((l) => l.mrid)]);
+      return { kind: 'decision', sw, hit: ids, names: new Map(sw.lines.map((l) => [l.mrid, l])),
+        geo: { type: 'FeatureCollection', features: swData.geometry.features.filter((f) => ids.has(f.properties.mrid)) } };
     }
-    return { hit: new Set(trace.sectionEquipment.map((e) => e.cim_mrid)), color: SECTION_COLOR, origin: trace.origin.cim_mrid, originTip: tt('map.ttOrigin'),
-      marks: trace.boundarySwitches.map((b) => [b.cim_mrid, tt('map.ttBoundary', { cls: b.cim_class, name: realName(b.name) || b.cim_mrid })]) };
-  }, [trace, lang]); // lang: the tooltips are translated
+    return null;
+  }, [trace, decSw, swData]);
+  const overlayBounds = useRef(null);
+  const ncaRenderer = useRef(null);
+  const fitOverlay = (animate = true) => {
+    const map = mapRef.current, b = overlayBounds.current;
+    if (map && b?.isValid()) map.flyToBounds(b.pad(0.2), { maxZoom: TRACE_MAX_ZOOM, duration: animate ? 0.6 : 0 });
+  };
+  // dim what is not in the overlay (again whenever a layer loads or the energised colours change)
+  useEffect(() => {
+    const v = overlay;
+    Object.entries(topoIdx.current).forEach(([mrid, list]) => list.forEach((tl) => {
+      if (!tl.base || !tl.layer.setStyle) return; // substation markers are not restyled
+      if (!v || v.hit.has(mrid)) { tl.layer.setStyle(tl.base); return; }
+      tl.layer.setStyle(tl.isLine ? { ...tl.base, opacity: Math.min(tl.base.opacity ?? 0.9, 0.2) }
+        : { ...tl.base, fillOpacity: Math.min(tl.base.fillOpacity ?? 0.95, 0.15), opacity: Math.min(tl.base.opacity ?? 1, 0.2) });
+    }));
+  }, [overlay, ready, version, energyOff, energyShow]); // eslint-disable-line react-hooks/exhaustive-deps
+  // draw the overlay and fit the map to it
   useEffect(() => {
     const map = mapRef.current; if (!map) return;
     if (traceLayer.current) { map.removeLayer(traceLayer.current); traceLayer.current = null; }
-    const idx = topoIdx.current;
-    const v = traceView;
-    const marked = new Set(v ? v.marks.map(([m]) => m) : []);
-    Object.entries(idx).forEach(([mrid, list]) => list.forEach((tl) => {
-      if (!tl.base || !tl.layer.setStyle) return; // substation markers are not restyled
-      if (!v) { tl.layer.setStyle(tl.base); return; }
-      const hit = v.hit.has(mrid) || marked.has(mrid) || mrid === v.origin;
-      if (tl.isLine) tl.layer.setStyle(hit ? { color: v.color, weight: 6, opacity: 1 } : { ...tl.base, opacity: 0.2 });
-      else tl.layer.setStyle(hit ? { ...tl.base, fillColor: v.color, radius: tl.base.radius + 2, fillOpacity: 1 } : { ...tl.base, fillOpacity: 0.2, opacity: 0.3 });
-      if (hit && tl.layer.bringToFront && map.hasLayer(tl.layer)) tl.layer.bringToFront();
-    }));
-    if (!v) return;
-    const first = (m) => (idx[m] || [])[0];
-    const g = L.layerGroup();
-    const mkIcon = (cls, size) => L.divIcon({ className: '', html: `<div class="${cls}"></div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
-    const o = first(v.origin);
-    if (o) L.marker(o.latlng, { icon: mkIcon('mk-origin', 22), zIndexOffset: 3000 }).bindTooltip(v.originTip).addTo(g);
-    v.marks.forEach(([m, tip]) => { const tl = first(m); if (tl) L.marker(tl.latlng, { icon: mkIcon('mk-bound', 20), zIndexOffset: 2500 }).bindTooltip(tip).addTo(g); });
+    overlayBounds.current = null;
+    const v = overlay; if (!v) return;
+    if (!map.getPane('ncaPane')) { const p = map.createPane('ncaPane'); p.style.zIndex = 450; p.style.pointerEvents = 'none'; }
+    if (!ncaRenderer.current || ncaRenderer.current.map !== map) ncaRenderer.current = { map, r: L.canvas({ pane: 'ncaPane', padding: 0.5 }) };
+    const renderer = ncaRenderer.current.r;
+    const g = L.layerGroup(), b = L.latLngBounds([]);
+    const lineIdx = v.kind === 'decision' ? new Map(v.sw.lines.map((l, i) => [l.mrid, i])) : null;
+    const colorOf = (m) => (lineIdx ? (lineIdx.has(m) ? LINE_COLORS[lineIdx.get(m) % LINE_COLORS.length] : DECISION_COLOR) : v.color);
+    const mk = (cls, size, html = '') => L.divIcon({ className: '', html: `<div class="${cls}">${html}</div>`, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+    const where = new Map();
+    const lines = [], points = [];
+    for (const f of v.geo?.features || []) {
+      const m = f.properties.mrid, geom = f.geometry;
+      if (!geom) continue;
+      where.set(m, geom);
+      if (geom.type === 'Point') points.push(f); else lines.push(f);
+    }
+    // halo first (white, wide), then the colour: readable on any basemap and over any feeder colour
+    for (const f of lines) {
+      const ll = (f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates]).map((part) => part.map(([lo, la]) => [la, lo]));
+      L.polyline(ll, { renderer, interactive: false, color: '#ffffff', weight: 10, opacity: 0.85, lineCap: 'round', lineJoin: 'round' }).addTo(g);
+      L.polyline(ll, { renderer, interactive: false, color: colorOf(f.properties.mrid), weight: 5, opacity: 1, lineCap: 'round', lineJoin: 'round' }).addTo(g);
+      ll.flat().forEach((p) => b.extend(p));
+    }
+    for (const f of points) {
+      const ll = [f.geometry.coordinates[1], f.geometry.coordinates[0]], m = f.properties.mrid;
+      b.extend(ll);
+      if (m === v.origin || m === v.to || (v.kind === 'decision' && m === v.sw.mrid)) continue; // drawn as a marker below
+      L.circleMarker(ll, { renderer, interactive: false, radius: isSwitchClass(f.properties.class) ? 6.5 : 5, color: '#ffffff', weight: 2, fillColor: colorOf(m), fillOpacity: 1 }).addTo(g);
+    }
+    const nameOf = (m) => { const e = v.names.get(m); return e ? `${e.class || ''} ${realName(e.name) || m}`.trim() : m; };
+    if (v.kind === 'trace') {
+      v.marks.forEach((m) => { const p = midLatLng(where.get(m)); if (p) L.marker(p, { icon: mk('mk-bound', 20), zIndexOffset: 2500 }).bindTooltip(tt('map.ttSwitchOnPath', { cls: v.names.get(m)?.class || '', name: realName(v.names.get(m)?.name) || m })).addTo(g); });
+      const o = v.origin && (firstLatLng(where.get(v.origin)) || (topoIdx.current[v.origin]?.[0]?.latlng));
+      if (o) L.marker(o, { icon: mk('mk-origin', 22), zIndexOffset: 3000 }).bindTooltip(tt('map.ttOrigin')).addTo(g);
+      const to = v.to && (firstLatLng(where.get(v.to)) || topoIdx.current[v.to]?.[0]?.latlng);
+      if (to) L.marker(to, { icon: mk('mk-origin mk-to', 22), zIndexOffset: 3000 }).bindTooltip(nameOf(v.to)).addTo(g);
+    } else {
+      v.sw.lines.forEach((l, i) => { const p = midLatLng(where.get(l.mrid)); if (p) L.marker(p, { icon: mk('nca-num', 22, String(i + 1)), zIndexOffset: 2600, keyboard: false }).bindTooltip(nameOf(l.mrid)).addTo(g); });
+      const s = firstLatLng(where.get(v.sw.mrid)) || topoIdx.current[v.sw.mrid]?.[0]?.latlng;
+      if (s) { b.extend(s); L.marker(s, { icon: mk('mk-decide on', 26, '?'), zIndexOffset: 3000 }).bindTooltip(`${v.sw.class} ${realName(v.sw.name) || v.sw.mrid}`).addTo(g); }
+    }
     g.addTo(map); traceLayer.current = g;
-    const pts = [...v.hit, ...marked, v.origin].map(first).filter(Boolean).flatMap((tl) => (tl.isLine ? tl.layer.getLatLngs() : [tl.latlng]));
-    // capped: a tiny section must not zoom in past street level
-    if (pts.length) map.flyToBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: TRACE_MAX_ZOOM, duration: 0.6 });
-  }, [traceView, ready, version, energyOff, energyShow]); // eslint-disable-line
+    overlayBounds.current = b;
+    fitOverlay();
+  }, [overlay, ready]); // eslint-disable-line react-hooks/exhaustive-deps
+  // "?" on the map for each switch that needs a decision, while the tracing section is open
+  useEffect(() => {
+    const map = mapRef.current; if (!map) return undefined;
+    if (decideLayer.current) { map.removeLayer(decideLayer.current); decideLayer.current = null; }
+    if (!secOpen.nca || !swData?.pending?.length || trace) return undefined;
+    const at = new Map((swData.geometry?.features || []).map((f) => [f.properties.mrid, f.geometry]));
+    const g = L.layerGroup();
+    for (const s of swData.pending) {
+      const p = firstLatLng(at.get(s.mrid)); if (!p) continue;
+      L.marker(p, { icon: L.divIcon({ className: '', html: `<div class="mk-decide${sel?.sw?.mrid === s.mrid ? ' on' : ''}" data-mrid="${s.mrid}">?</div>`, iconSize: [20, 20], iconAnchor: [10, 10] }), zIndexOffset: 2700,
+        title: tt('nca.decMarker', { name: `${s.class} ${realName(s.name) || s.mrid}` }) })
+        .on('click', () => openDecisionRef.current?.(s)).addTo(g);
+    }
+    g.addTo(map); decideLayer.current = g;
+    return () => { if (decideLayer.current) { map.removeLayer(decideLayer.current); decideLayer.current = null; } };
+  }, [swData, secOpen.nca, ready, trace, sel]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // rebuild incident markers on live updates
   useEffect(() => {
@@ -718,12 +820,18 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     else trailFit.current = id;
   }
 
-  function select(kind, obj, label) { setTrace(null); setSel({ kind, label, ...obj }); }
+  function select(kind, obj, label) { setTrace(null); setPicking(null); setSel({ kind, label, ...obj }); }
   function selectNet(p, latlng, fromMap = false) { setFloatOpen(!!fromMap); if (latlng) highlight(latlng[0], latlng[1], 'sel'); setTrace(null); setSel({ kind: 'net', label: p.cls === 'Substation' ? (clean(p.name) || p.mrid) : (realName(p.name) || p.mrid), ...p, lat: latlng?.[0], lon: latlng?.[1] }); }
   // A click on a device that shares its spot with others: list every visible device there and let the
-  // user pick, instead of guessing which one was meant.
+  // user pick, instead of guessing which one was meant. While "path to another device" waits for its second
+  // device, the click ends the pick instead.
   function pickNet(p, latlng, isLine) {
     const map = mapRef.current;
+    const pk = pickingRef.current;
+    if (pk && isTraceable(p)) {
+      if (p.mrid === pk.from) return undefined;
+      return runTraceRef.current?.('between', pk.from, p.mrid, pk.from);
+    }
     if (isLine || !map) return selectNet(p, latlng, true);
     const here = L.latLng(latlng);
     const seen = new Set();
@@ -734,21 +842,61 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     if (stacked.length < 2) return selectNet(p, latlng, true);
     setTrace(null);
     setSel({ kind: 'topoStack', label: tt('map.stackTitle', { n: stacked.length }), items: stacked, lat: latlng[0], lon: latlng[1] });
+    return undefined;
   }
-  // kind: 'section' (Trace electrical section), 'upstream' (Trace to source),
-  // 'whatif' (Simulate opening). The result is kept with its kind and the
-  // device it was run for (trace.for), so the card shows it only for that device.
-  // With a source on, 'trace to source' walks to THAT busbar (/network/trace-to-source) and 'simulate opening' passes it as
-  // sourceMrid. The section trace has no source parameter (it is bounded by switches), and /network/upstream has none either.
-  async function runTrace(mrid, kind = 'section') {
-    setTraceBusy(kind);
+  // Network tracing (NCA, GET /network/nca/trace) on the region's derived topology, with the what-if's open switches.
+  // kind: upstream | downstream | section | between | feeder. 'between' without a second device starts the pick
+  // (the next device clicked or searched ends it). forMrid: the device whose card shows the result.
+  async function runTrace(kind, from, to = null, forMrid = from) {
+    if (kind === 'between' && !to) {
+      setTrace(null);
+      setPicking((p) => (p && p.from === from ? null : { from, label: selRef.current?.label || from }));
+      return;
+    }
+    setPicking(null); setTraceBusy(kind);
     try {
-      const r = kind === 'upstream' ? (srcActive ? await api.networkTraceToSource(regionId, mrid, srcKey) : await api.networkUpstream(mrid))
-        : kind === 'whatif' ? await api.networkWhatIf({ assumedOpen: [mrid], ...(srcActive ? { sourceMrid: sourceMrids } : {}) })
-        : await api.networkSection(mrid);
-      setTrace({ ...r, kind, for: mrid });
-    } catch (e) { setTrace({ found: false, kind, for: mrid, reason: e.data?.message || e.data?.reason || e.message || tt('map.traceFailed') }); }
-    finally { setTraceBusy(false); }
+      const data = await api.ncaTrace({ region: regionId, type: kind, from, to, open: whatIf });
+      setTrace({ kind, for: forMrid, from, to, data });
+    } catch (e) {
+      setTrace({ kind, for: forMrid, from, to, error: e.data?.error || e.data?.message || e.message || tt('map.traceFailed') });
+    } finally { setTraceBusy(false); }
+  }
+  runTraceRef.current = runTrace;
+  // the what-if changed: run the trace on screen again, so it always matches the switches assumed open
+  const traceRef = useRef(null); traceRef.current = trace;
+  useEffect(() => {
+    const tr = traceRef.current;
+    if (tr && !tr.error) runTrace(tr.kind, tr.from, tr.to, tr.for);
+  }, [whatIfKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const toggleWhatIf = (mrid) => setWhatIf((w) => (w.includes(mrid) ? w.filter((m) => m !== mrid) : [...w, mrid].sort()));
+  // Esc cancels the pick of a second device
+  useEffect(() => {
+    if (!picking) return undefined;
+    const k = (e) => { if (e.key === 'Escape') setPicking(null); };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [picking]);
+  // open one switch's decision (from the list or a "?" on the map)
+  function openDecision(s) {
+    setTrace(null); setPicking(null); setFloatOpen(false);
+    setSel({ kind: 'switchDecision', label: `${s.class || ''} ${realName(s.name) || s.mrid}`.trim(), sw: s });
+  }
+  const openDecisionRef = useRef(null); openDecisionRef.current = openDecision;
+  // the list reloaded (after a decision, or an import changed the network): show the fresh row of the open switch
+  useEffect(() => {
+    const s = selRef.current;
+    if (s?.kind !== 'switchDecision' || !swData || swData.error) return;
+    const fresh = [...swData.pending, ...swData.decided, ...swData.obsolete].find((x) => x.mrid === s.sw.mrid);
+    if (fresh) setSel((cur) => (cur?.kind === 'switchDecision' && cur.sw.mrid === fresh.mrid ? { ...cur, sw: fresh } : cur));
+  }, [swData]);
+  // fly to one element of the trace (from the lists in the result card)
+  function flyToElement(m) {
+    const map = mapRef.current; if (!map) return;
+    const f = trace?.data?.geometry?.features?.find((x) => x.properties.mrid === m);
+    const p = midLatLng(f?.geometry) || topoIdx.current[m]?.[0]?.latlng;
+    if (!p) return;
+    map.flyTo(p, Math.max(map.getZoom(), 18), { duration: 0.5 });
+    highlight(p[0], p[1]);
   }
 
   function highlight(lat, lon, kind = 'find') {
@@ -758,7 +906,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     const cls = kind === 'sel' ? 'mk-selring' : 'mk-find';
     hiRef.current = L.marker([lat, lon], { icon: L.divIcon({ className: '', html: `<div class="${cls}" data-testid="sel-ring"></div>`, iconSize: [34, 34], iconAnchor: [17, 17] }), zIndexOffset: 2000, interactive: false }).addTo(map);
   }
-  const closeDetail = () => { setSel(null); setTrace(null); setFloatOpen(false); highlight(null); };
+  const closeDetail = () => { setSel(null); setTrace(null); setPicking(null); setFloatOpen(false); highlight(null); };
   const toggleSection = (k) => setSecOpen((o) => { const n = { ...o, [k]: !o[k] }; lsSet('oms.map.sections', n); return n; });
   const setGroups = (gs, on) => setNetOn((n) => ({ ...n, ...Object.fromEntries(gs.map((g) => [g, on])) }));
   const openLayers = () => { setPanelCollapsed(false); lsSet('oms.map.panelCollapsed', false); closeDetail(); setSecOpen((o) => ({ ...o, lines: true, equipment: true })); setTimeout(() => listRef.current?.scrollTo({ top: 0, behavior: 'smooth' }), 50); };
@@ -782,7 +930,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     const v = loadToggles(id);
     regionRef.current = id;
     setRegionId(id);
-    setNetOn(v.net); setLayers(v.ops); setFeedersOff(new Set(v.feedersOff)); setSrcOn(v.source.on); setSrcErr(null); setWhatIfOff(new Set());
+    setNetOn(v.net); setLayers(v.ops); setFeedersOff(new Set(v.feedersOff)); setSrcOn(v.source.on); setSrcErr(null); setWhatIfOff(new Set()); setWhatIf([]); setPicking(null);
     setSel(null); setTrace(null); setQuery(''); setFloatOpen(false); highlight(null);
   }
   // offline-map areas (the same catalogue crew phones download from) that overlap the region on screen
@@ -802,6 +950,12 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     const map = mapRef.current; if (!map) return;
     setQuery(''); setOpenResults(false);
     if (item.kind === 'net') {
+      const pk = pickingRef.current;
+      if (pk && item.type !== 'Feeder' && item.type !== 'Substation' && item.ref.mrid !== pk.from) {
+        map.flyTo([item.lat, item.lon], Math.max(map.getZoom(), 16), { duration: 0.6 });
+        runTrace('between', pk.from, item.ref.mrid, pk.from);
+        return;
+      }
       if (item.group && item.group !== 'lines' && !netOn[item.group]) setNetOn((n) => ({ ...n, [item.group]: true }));
       if (item.type === 'Feeder') {
         setFeedersOff((s) => { const n = new Set(s); n.delete(item.ref.mrid); return n; });
@@ -856,6 +1010,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   };
 
   const secCount = {
+    nca: swData && !swData.error ? swData.counts.pending : null,
     source: srcActive && energy ? energy.counts.energised : null,
     lines: counts.lines || 0,
     ops: (opsCount.incidents || 0) + (opsCount.crews || 0),
@@ -877,7 +1032,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     <div className={`nm-shell ${panelCollapsed ? 'collapsed' : ''}`} ref={shellRef}>
       <aside className="nm-panel" aria-label={tOr('map.panel', 'Map layers and details')}>
         <div className="nm-top">
-          <div className="nm-search">
+          <div className="nm-search" data-tour="search">
             <Icon name="search" size={16} />
             {/* Keyboard route to every map feature (markers on the canvas can't take focus):
                 a combobox - arrows move through results, Enter opens the active one. */}
@@ -917,7 +1072,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                 return list.length ? <optgroup key={kind} label={tOr(`map.rg.${kind}`, kind)}>{list.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</optgroup> : null;
               })}
             </select>)}
-          <div className="nm-region">
+          <div className="nm-region" data-tour="region">
             <div className="rg-switch" role="group" aria-label={tOr('map.regionSwitch', 'Region')}>
               {regionList.map((r) => (
                 <button key={r.id} className={`rg-btn ${r.id === regionId ? 'on' : ''}`} aria-pressed={r.id === regionId} onClick={() => switchRegion(r.id)}>{r.name}</button>))}
@@ -939,7 +1094,14 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
         </div>
 
         <div className="nm-body">
-          <div className="nm-list" ref={listRef} aria-hidden={!!sel} inert={sel ? '' : undefined}>
+          <div className="nm-list" ref={listRef} aria-hidden={!!sel} inert={sel ? '' : undefined} data-tour="layers">
+            <NmSection ctx={secCtx} id="nca" title={t('nca.grp')}>
+              {swData?.error ? <div className="lp-sub" data-testid="nca-panel">{swData.error === 'unsupported' ? t('nca.unsupported') : t('nca.failed', { why: swData.error })}</div>
+                : <NcaPanel data={swData} onOpen={openDecision} openMrid={sel?.kind === 'switchDecision' ? sel.sw.mrid : null} />}
+              {whatIf.length > 0 && (
+                <div className="nca-warn sim" data-testid="nca-whatif-panel">{t('nca.whatIfBar', { n: whatIf.length })}
+                  <button type="button" className="nm-mini" onClick={() => setWhatIf([])}>{t('nca.whatIfClear')}</button></div>)}
+            </NmSection>
             <NmSection ctx={secCtx} id="source" title={tOr('map.grp.source', 'Source & energisation')}>
               <div data-testid="source-panel">
                 {!sourceInfo && <div className="lp-sub">{t('map.loadingSm')}</div>}
@@ -1087,9 +1249,19 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                   <KV k="mRID" v={netSel.mrid} mono />
                   {netSel.lengthM != null && <KV k={tOr('map.k.length', 'Length')} v={`${Number(netSel.lengthM).toFixed(1)} m`} mono />}
                   {netSel.normalOpen != null && <KV k={tOr('map.k.normal', 'Normal state')} v={netSel.normalOpen ? tOr('map.normOpen', 'open') : tOr('map.normClosed', 'closed')} />}
-                  {isTraceable(netSel) && <TraceCard trace={trace && trace.for === netSel.mrid ? trace : null} busy={traceBusy}
-                    onRun={(kind) => runTrace(netSel.mrid, kind)} onClear={() => setTrace(null)} />}
+                  {swPending.has(netSel.mrid) && (
+                    <div className="nca-warn" data-testid="nca-pending-here">{t('nca.pendingHere')}
+                      <button type="button" className="nm-mini" onClick={() => openDecision(swData.pending.find((x) => x.mrid === netSel.mrid))}>{t('nca.pendingOpen')}</button></div>)}
+                  {(isTraceable(netSel) || netSel.cls === 'Feeder') && (
+                    <NcaTraceTools sel={netSel} isFeeder={netSel.cls === 'Feeder'} busy={traceBusy} picking={!!picking && picking.from === netSel.mrid}
+                      onRun={(k) => runTrace(k, k === 'feeder' ? (netSel.cls === 'Feeder' ? netSel.mrid : netSel.feeder) : netSel.mrid, null, netSel.mrid)}
+                      whatIfOpen={whatIf.includes(netSel.mrid)} onToggleWhatIf={() => toggleWhatIf(netSel.mrid)} />)}
+                  {picking && picking.from === netSel.mrid && <div className="nca-note" role="status">{t('nca.pickBanner')}</div>}
+                  {trace && trace.for === netSel.mrid && (
+                    <NcaResultCard trace={trace} pending={swPending} whatIfCount={whatIf.length} onZoom={() => fitOverlay()} onClear={() => setTrace(null)} onFly={flyToElement} />)}
                 </>}
+                {sel.kind === 'switchDecision' && (
+                  <SwitchDecision sw={sel.sw} region={regionId} canDecide={canDecide} onDone={() => setSwTick((x) => x + 1)} onShow={() => fitOverlay()} />)}
                 {sel.kind === 'topoStack' && <>
                   <div className="trace-note" style={{ marginTop: 0 }}>{t('map.stackNote', { m: STACK_M })}</div>
                   {sel.items.map((it) => (
@@ -1113,8 +1285,25 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
       </aside>
 
       <div className="nm-map">
-        <div ref={boxRef} className="leaflet-host" />
-        {trace?.kind === 'whatif' && trace.simulation && <div className="sim-banner" role="status">{t('map.simBanner')}</div>}
+        <div ref={boxRef} className="leaflet-host" data-tour="map" />
+        <div className="nm-banners">
+          {picking && (
+            <div className="nm-banner pick" role="status" data-testid="nca-pick-banner">
+              <span className="nca-act-i" style={{ '--c': TRACE_COLOR.between }}>{'⇢'}</span>
+              <span>{t('nca.pickBanner')}</span>
+              <button type="button" className="nm-mini" onClick={() => setPicking(null)}>{t('nca.pickCancel')}</button>
+            </div>)}
+          {whatIf.length > 0 && (
+            <div className="nm-banner sim" role="status" data-testid="nca-whatif-bar" title={t('nca.whatIfHint')}>
+              <span>{t('nca.whatIfBar', { n: whatIf.length })}</span>
+              <button type="button" className="nm-mini" onClick={() => setWhatIf([])}>{t('nca.whatIfClear')}</button>
+            </div>)}
+          {tipOpen && !tourOpen && !sel && !picking && (
+            <div className="nm-banner tip" role="note" data-testid="map-tip">
+              <span>{t('tip.click')}</span>
+              <button type="button" className="nm-mini" onClick={() => { setTipOpen(false); lsSet(TIP_KEY, true); }}>{t('tip.dismiss')}</button>
+            </div>)}
+        </div>
         {basemapDown && (
           <div className="map-basemap-note" role="status">
             {t('map.basemapDown')}{OSM_FALLBACK ? t('map.osmFallback') : ''}
@@ -1141,9 +1330,10 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
               <button className="nm-iconbtn" aria-label={t('map.close')} onClick={() => setFloatOpen(false)}><Icon name="x" size={14} /></button></div>
             <div className="nm-float-sub">{ASSET_LABEL[netSel.assetClass] || String(netSel.assetClass || netSel.cls).replace(/_/g, ' ')}{netSel.feederName || netSel.feeder ? ` · ${netSel.feederName || netSel.feeder}` : ''}{netSel.kv ? ` · ${netSel.kv} kV` : ''}</div>
             {isTraceable(netSel) && (
-              <div className="nm-float-b">
-                <button className="trace-btn" disabled={!!traceBusy} onClick={() => { setPanelCollapsed(false); runTrace(netSel.mrid, 'upstream'); }}>{t('map.traceUpBtn')}</button>
-                <button className="trace-btn ghost" disabled={!!traceBusy} onClick={() => { setPanelCollapsed(false); runTrace(netSel.mrid, 'section'); }}>{t('map.traceBtn')}</button>
+              <div className="nm-float-b nca-float">
+                {['upstream', 'downstream', 'section'].map((k) => (
+                  <button key={k} type="button" className="nca-chip" style={{ '--c': TRACE_COLOR[k] }} disabled={!!traceBusy} data-nca-float={k}
+                    onClick={() => { setPanelCollapsed(false); runTrace(k, netSel.mrid); }}>{traceBusy === k ? t('nca.running') : t(`nca.short.${k}`)}</button>))}
               </div>)}
           </div>)}
 
@@ -1162,15 +1352,20 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                   <span key={k} className="lp-krow"><span className="lg-crew" aria-hidden="true"><span className={crewCls(k)} style={{ '--c': CREWC[k] }} /></span> {t(`map.key.${k}`)}</span>
                 ))}
               </div>
+              <NetworkKey />
               <div className="lp-knote">{t('map.keyNote')}</div>
             </div>)}
-          <button className="nm-ctrl" aria-expanded={legendOpen} aria-controls="nm-legend" onClick={() => setLegendOpen((v) => !v)}>{t('map.key')}</button>
+          <button className="nm-ctrl" aria-expanded={legendOpen} aria-controls="nm-legend" data-tour="key" onClick={() => setLegendOpen((v) => !v)}>{t('map.key')}</button>
+          <button className="nm-ctrl nm-help" data-testid="tour-btn" aria-label={t('tour.help')} title={t('tour.help')} onClick={() => { setLegendOpen(false); setTourOpen(true); }}>?</button>
           <button className="nm-ctrl nm-layers" data-testid="layers-btn" onClick={openLayers} aria-label={tOr('map.layersBtn', 'Layers: open the layer sections')}><Icon name="map" size={15} /> {tOr('map.layers', 'Layers')}</button>
         </div>
         <div className="nm-br">
           <button className="nm-ctrl" data-testid="fit-region" onClick={fitAll} title={tOr('map.fitRegionTitle', 'Fit the map to this region')}>{tOr('map.fitRegion', 'Fit to region')}</button>
         </div>
       </div>
+      {tourOpen && (
+        <MapTour steps={TOUR_STEPS.map(([q], i) => ({ sel: q, title: t(`tour.${i + 1}.t`), body: t(`tour.${i + 1}.b`) }))}
+          onClose={() => { setTourOpen(false); lsSet(TOUR_KEY, true); }} />)}
     </div>
   );
 }
@@ -1180,13 +1375,13 @@ function NmSection({ id, title, children, ctx }) {
   const { secOpen, secCount, toggleSection, secAll } = ctx;
     const open = !!secOpen[id], n = secCount[id];
     return (
-      <section className={`nm-sec ${open ? 'open' : ''}`} data-section={id}>
+      <section className={`nm-sec ${open ? 'open' : ''}`} data-section={id} data-tour={id === 'nca' ? 'nca' : undefined}>
         <div className="nm-sec-h">
           <button className="nm-sec-t" aria-expanded={open} aria-controls={`nm-sec-${id}`} onClick={() => toggleSection(id)}>
             <span className="nm-chev" aria-hidden="true">{open ? '▾' : '▸'}</span>{title}
             {n != null && <span className="lp-count">{Number(n).toLocaleString()}</span>}
           </button>
-          {id !== 'dq' && (
+          {id !== 'dq' && id !== 'nca' && (
             <span className="nm-sec-all">
               <button className="nm-mini" onClick={() => secAll(id, true)} aria-label={`${title}: all on`}>All on</button>
               <button className="nm-mini" onClick={() => secAll(id, false)} aria-label={`${title}: all off`}>All off</button>
@@ -1275,71 +1470,3 @@ function DataQuality({ dq, survey }) {
 }
 
 function KV({ k, v, mono }) { return <div className="kv-row"><span className="k">{k}</span><span className={`v ${mono ? 'mono' : ''}`}>{v || '—'}</span></div>; }
-
-// The trace card in a topology device's detail panel: section trace, trace to
-// source and simulate opening (OMS-05), each with the honesty text its result
-// carries -- switch states unknown, inferred connectivity, simulation not live.
-function TraceCard({ trace, busy, onRun, onClear }) {
-  const { t } = useT();
-  const btn = (kind, label, busyLabel) => (
-    <button key={kind} className={`trace-btn${kind === 'section' ? '' : ' ghost'}`} disabled={!!busy} onClick={() => onRun(kind)}>{busy === kind ? busyLabel : label}</button>);
-  const Notes = ({ r }) => <>
-    {r.truncated && <div className="trace-note" style={{ color: '#b91c1c', fontWeight: 600 }}>{r.truncatedNote || t('map.truncated')}</div>}
-    {r.inferredNote && <div className="trace-note"><b>{t('map.inferred')}</b> {r.inferredNote}</div>}
-    {r.caveat && <div className="trace-note">{r.caveat}</div>}
-  </>;
-  const clear = <button className="trace-btn ghost" onClick={onClear}>{t('map.clearTrace')}</button>;
-
-  if (!trace) return <>{btn('section', t('map.traceBtn'), t('map.tracing'))}{btn('upstream', t('map.traceUpBtn'), t('map.tracing'))}{btn('whatif', t('map.simBtn'), t('map.simulating'))}</>;
-  if (trace.found === false) return <><div className="trace-note">{trace.reason}</div>{clear}</>;
-
-  if (trace.kind === 'upstream') return (
-    <div className="trace-box">
-      <h4>{t('map.upTitle')}</h4>
-      {trace.pathFound ? <>
-        <div className="trace-stat">
-          <div><b>{trace.source.hops}</b><span>{t('map.hopsToSs')}</span></div>
-          <div><b>{trace.switchesOnPath.length}</b><span>{t('map.swOnPath')}</span></div>
-        </div>
-        <KV k={t('map.k.ssBus')} v={trace.source.node} mono />
-        <KV k={t('map.k.otherSs')} v={String(trace.alternateSourcesInComponent)} />
-        {trace.switchesOnPath.length > 0 && <div className="trace-note">{trace.switchesOnPath.map((s) => `${s.cim_class} ${realName(s.name) || s.cim_mrid}`).join(', ')}</div>}
-        <div className="trace-note">{trace.switchStateNote}</div>
-      </> : <div className="trace-note" style={{ fontWeight: 600 }}>{trace.reason}</div>}
-      <Notes r={trace} />{clear}
-    </div>);
-
-  if (trace.kind === 'whatif') {
-    const dt = trace.distributionTransformers;
-    return (
-      <div className="trace-box sim">
-        <h4>{t('map.simTitle')}</h4>
-        {trace.assumedOpen.filter((d) => !d.effective).map((d) => <div key={d.cim_mrid} className="trace-note" style={{ fontWeight: 600 }}>{d.reason}</div>)}
-        <div className="trace-stat">
-          <div><b>{trace.counts.lostDevices}</b><span>{t('map.lostDevices')}</span></div>
-          <div><b>{dt.count}</b><span>{t('map.distTxs')}</span></div>
-        </div>
-        <KV k={t('map.k.kvaAffected')} v={dt.kvaIsLowerBound ? `≥ ${dt.kvaTotal}` : String(dt.kvaTotal)} mono />
-        <div className="trace-note">{dt.label}</div>
-        <KV k={t('map.k.source')} v={trace.source.mrids.join(', ')} mono />
-        {trace.source.note && <div className="trace-note">{trace.source.note}{trace.source.alternateSourcesInComponent ? t('map.otherSsUnused', { n: trace.source.alternateSourcesInComponent }) : ''}</div>}
-        <div className="trace-note">{trace.assumptions.baseline}</div>
-        <Notes r={trace} />{clear}
-      </div>);
-  }
-
-  return (
-    <div className="trace-box">
-      <h4>{t('map.sectionTrace')}</h4>
-      <div className="trace-stat">
-        <div><b>{trace.sectionEquipment.length}</b><span>{t('map.inSection')}</span></div>
-        <div><b>{trace.boundarySwitches.length}</b><span>{t('map.boundarySw')}</span></div>
-      </div>
-      <KV k={t('map.protection')} v={trace.nearbyProtectionAssets.length ? trace.nearbyProtectionAssets.map((a) => `${a.kind} ${a.name}`).join(', ') : t('map.none')} />
-      {trace.sectionEquipment.length === 1 && trace.boundarySwitches.length === 0 ? (
-        <div className="trace-note">{t('map.selfOnly')}</div>
-      ) : trace.sectionEquipment.length < SMALL_SECTION && (
-        <div className="trace-note">{t('map.smallSection')}</div>)}
-      <Notes r={trace} />{clear}
-    </div>);
-}
