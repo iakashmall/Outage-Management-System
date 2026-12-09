@@ -62,6 +62,8 @@ import PlannedOutagePanel from './components/PlannedOutagePanel';
 import { getPlannedOutage, updatePlannedJobStatus } from './lib/api.js';
 import { gateFor } from './lib/plannedOutage';
 import { color, radius, shadow, tabular, sectionHeader } from './ui/theme';
+import { Icon, PressableScale, IconTile, IconCircle } from './ui/kit';
+import { BlurView, BlurTargetView } from 'expo-blur';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -120,6 +122,8 @@ const JOB_FILTERS = {
 // Critical -> red. Kept local (not imported) so this file can never crash
 // due to a missing/misnamed export in another file.
 const severityColors = { Critical: '#d7382a', High: '#e08a1e', Medium: '#2f6fd6', Low: '#2a9d5c' };
+const WEEKDAYS = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+const TAB_ICONS = { Dashboard: 'home', Today: 'calendar', Jobs: 'briefcase', Map: 'map', Profile: 'person-circle' };
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const MAX_JOB_PHOTOS = 25;
 
@@ -267,6 +271,8 @@ function NativeAppScreen() {
   // OMS-03 daily work order: the server's last answer and a start / end of
   // day still waiting in pending sync (see lib/workOrder.js viewWorkOrder).
   const [workDate, setWorkDate] = useState(() => localDate());
+  // The page content the floating tab bar blurs (Android needs a target view).
+  const blurTargetRef = useRef(null);
   const [workOrderServer, setWorkOrderServer] = useState(null);
   const [workOrderLocal, setWorkOrderLocal] = useState(null);
   const [lastMembers, setLastMembers] = useState([]);
@@ -1001,10 +1007,10 @@ function NativeAppScreen() {
           <View style={styles.headerRight}>
             <View style={styles.historyControls}>
               <Pressable style={[styles.historyButton, !backStack.length && styles.historyButtonOff]} disabled={!backStack.length} onPress={goBack} accessibilityLabel="Go back">
-                <Text style={styles.historyButtonText}>‹</Text>
+                <Icon name="chevron-back" size={18} color={color.tint} />
               </Pressable>
               <Pressable style={[styles.historyButton, !forwardStack.length && styles.historyButtonOff]} disabled={!forwardStack.length} onPress={goForward} accessibilityLabel="Go forward">
-                <Text style={styles.historyButtonText}>›</Text>
+                <Icon name="chevron-forward" size={18} color={color.tint} />
               </Pressable>
             </View>
             {!isAuthenticated() && (
@@ -1023,6 +1029,7 @@ function NativeAppScreen() {
           {isAuthenticated() && (
             <HeaderAction
               label="Messages"
+              icon="chatbubble-ellipses"
               count={unreadMessages}
               onPress={openMessages}
               accessibilityLabel="Open OMS messages"
@@ -1031,6 +1038,7 @@ function NativeAppScreen() {
           {isAuthenticated() && (
             <HeaderAction
               label="Biometric"
+              icon="finger-print"
               on={biometricOn}
               onPress={toggleBiometric}
               accessibilityLabel={biometricOn ? 'Biometric unlock is on, tap to turn off' : 'Turn on biometric unlock'}
@@ -1038,6 +1046,7 @@ function NativeAppScreen() {
           )}
           <HeaderAction
             label={trackingBusy ? 'Updating…' : 'Tracking'}
+            icon="navigate"
             on={trackingOn}
             count={pendingLocations}
             onPress={toggleTracking}
@@ -1049,6 +1058,7 @@ function NativeAppScreen() {
           />
           <HeaderAction
             label="Sign out"
+            icon="log-out-outline"
             danger
             onPress={signOut}
             accessibilityLabel="Sign out"
@@ -1083,16 +1093,18 @@ function NativeAppScreen() {
       })()}
       <GlimpseBanner glimpse={glimpse} onPress={openGlimpse} onDismiss={() => setGlimpse(null)} />
       {tab === 'Map' ? (
-        // The map fills the screen between the header and the floating bottom bar (40 tall, 8 above the inset, 8 gap).
-        <View style={{ flex: 1, paddingBottom: mapNavigating ? insets.bottom : 56 + insets.bottom }}>
+        // The map fills the screen between the header and the floating bottom bar (58 tall, 8 above the inset, 8 gap).
+        <View style={{ flex: 1, paddingBottom: mapNavigating ? insets.bottom : 74 + insets.bottom }}>
           {notice ? <View style={styles.mapNotice}><NoticeBanner notice={notice} onDismiss={() => setNotice('')} /></View> : null}
           <CrewMap jobs={liveJobs} crew={crew} navRequest={mapNav} focus={mapFocus} onMarkOnSite={markOnSiteFromMap} onNavigatingChange={setMapNavigating} />
         </View>
       ) : (
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 100 + insets.bottom }]}>
+      <BlurTargetView ref={blurTargetRef} style={{ flex: 1 }}>
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 110 + insets.bottom }]}>
         <NoticeBanner notice={notice} onDismiss={() => setNotice('')} />
         {tab === 'Dashboard' ? (
           <>
+            <Text style={styles.eyebrow}>{WEEKDAYS[new Date().getDay()]}, {new Date().getDate()} {MONTHS[new Date().getMonth()]}</Text>
             <Text style={styles.title}>Today&apos;s field work</Text>
             <Text style={styles.subtitle}>Priority outages assigned to your crew.</Text>
             <WorkOrderCard workOrder={workOrder} jobs={liveJobs} date={workDate} onPress={() => openPage({ tab: 'Today', jobId: null })} />
@@ -1179,10 +1191,18 @@ function NativeAppScreen() {
           </View>
         )}
       </ScrollView>
+      </BlurTargetView>
       )}
       {/* Navigating on the map: full screen, like Google Maps (End brings the bar back). */}
       {tab === 'Map' && mapNavigating ? null : (
       <View style={[styles.nav, { bottom: 8 + insets.bottom }]}>
+        <BlurView
+          intensity={70}
+          tint="light"
+          blurMethod={tab === 'Map' ? 'none' : 'dimezisBlurViewSdk31Plus'}
+          blurTarget={tab === 'Map' ? undefined : blurTargetRef}
+          style={styles.navGlass}
+        />
         {['Dashboard', 'Today', 'Jobs', 'Map', 'Profile'].map((item) => (
           <Pressable
             key={item}
@@ -1193,6 +1213,7 @@ function NativeAppScreen() {
             }}
             style={[styles.navItem, tab === item && styles.navItemActive]}
           >
+            <Icon name={tab === item ? TAB_ICONS[item] : `${TAB_ICONS[item]}-outline`} size={22} color={tab === item ? color.tint : color.secondaryLabel} />
             <Text style={[styles.navText, tab === item && styles.navActive]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
               {item}
             </Text>
@@ -1330,17 +1351,24 @@ function WorkOrderCard({ workOrder, jobs, date, onPress }) {
   const parsed = new Date(`${date}T00:00:00`);
   const day = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
   return (
-    <Pressable style={[styles.woCard, status === 'not_started' && styles.woCardTodo]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Today's work order. ${text}`}>
-      <View style={styles.woCal}>
-        <Text style={styles.woCalMonth}>{MONTHS[day.getMonth()]}</Text>
-        <Text style={styles.woCalDay}>{day.getDate()}</Text>
+    <PressableScale style={[styles.woCard, status === 'not_started' ? styles.woCardTodo : status === 'started' ? null : styles.woCardDone]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Today's work order. ${text}`}>
+      <View style={styles.woRow}>
+        <View style={styles.woCal}>
+          <Text style={styles.woCalMonth}>{MONTHS[day.getMonth()]}</Text>
+          <Text style={styles.woCalDay}>{day.getDate()}</Text>
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.woCardTitle}>TODAY&apos;S WORK ORDER{workOrder?.pendingSync ? ' · WAITING TO SYNC' : ''}</Text>
+          <Text style={styles.woCardText}>{text}</Text>
+        </View>
+        <Icon name={status === 'not_started' ? 'play-circle' : status === 'started' ? 'chevron-forward' : 'checkmark-circle'} size={status === 'started' ? 22 : 30} color="#fff" />
       </View>
-      <View style={{ flex: 1 }}>
-        <Text style={styles.woCardTitle}>TODAY&apos;S WORK ORDER{workOrder?.pendingSync ? ' · WAITING TO SYNC' : ''}</Text>
-        <Text style={styles.woCardText}>{text}</Text>
-      </View>
-      <Text style={styles.woCardArrow}>›</Text>
-    </Pressable>
+      {status === 'started' && summary.total > 0 ? (
+        <View style={styles.woProgress}>
+          <View style={[styles.woProgressFill, { width: `${Math.round((summary.done / summary.total) * 100)}%` }]} />
+        </View>
+      ) : null}
+    </PressableScale>
   );
 }
 
@@ -1348,9 +1376,9 @@ function JobStats({ jobs, active, onSelect }) {
   const count = (filter) => String(jobs.filter(JOB_FILTERS[filter].test).length);
   return (
     <View style={styles.stats}>
-      <Stat value={count('all')} label="Total jobs" tone={color.tint} active={active === 'all'} onPress={() => onSelect('all')} />
-      <Stat value={count('pending')} label="Pending jobs" tone={color.orange} active={active === 'pending'} onPress={() => onSelect('pending')} />
-      <Stat value={count('done')} label="Jobs done" tone={color.green} active={active === 'done'} onPress={() => onSelect('done')} />
+      <Stat value={count('all')} label="Total jobs" icon="briefcase" tone={color.tint} active={active === 'all'} onPress={() => onSelect('all')} />
+      <Stat value={count('pending')} label="Pending jobs" icon="time" tone={color.orange} active={active === 'pending'} onPress={() => onSelect('pending')} />
+      <Stat value={count('done')} label="Jobs done" icon="checkmark-done" tone={color.green} active={active === 'done'} onPress={() => onSelect('done')} />
     </View>
   );
 }
@@ -1550,7 +1578,7 @@ function CrewLogin({ onSuccess }) {
 
 // One chip in the header's action bar. `on` shows a status dot (green = on),
 // `count` a small bubble, `danger` the red sign-out style.
-function HeaderAction({ label, on, count, danger, onPress, disabled, accessibilityLabel }) {
+function HeaderAction({ label, icon, on, count, danger, onPress, disabled, accessibilityLabel }) {
   return (
     <Pressable
       style={({ pressed }) => [
@@ -1565,7 +1593,9 @@ function HeaderAction({ label, on, count, danger, onPress, disabled, accessibili
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel || label}
     >
-      {on !== undefined && <View style={[styles.actionDot, on && styles.actionDotOn]} />}
+      {icon ? (
+        <Icon name={icon} size={14} color={danger ? color.red : on ? color.green : on === false ? color.secondaryLabel : color.tint} style={{ marginRight: 5 }} />
+      ) : on !== undefined && <View style={[styles.actionDot, on && styles.actionDotOn]} />}
       <Text style={[styles.actionText, danger && styles.actionTextDanger]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
         {label}
       </Text>
@@ -1578,25 +1608,30 @@ function HeaderAction({ label, on, count, danger, onPress, disabled, accessibili
   );
 }
 
-function Stat({ value, label, active, onPress, tone }) {
+function Stat({ value, label, active, onPress, tone, icon }) {
   const content = (
     <>
-      {tone ? <View style={[styles.statBar, { backgroundColor: active ? '#fff' : tone }]} /> : null}
-      <Text style={[styles.statValue, tone && { color: tone }, active && styles.statValueActive]}>{value}</Text>
+      {icon ? (
+        <View style={styles.statIcon}>
+          <IconCircle name={icon} tint={active ? '#fff' : tone || color.tint} fill={active ? 'rgba(255,255,255,0.18)' : undefined} />
+        </View>
+      ) : null}
+      <Text style={[styles.statValue, active && styles.statValueActive]}>{value}</Text>
       <Text style={[styles.statLabel, active && styles.statLabelActive]}>{label}</Text>
     </>
   );
   if (!onPress) return <View style={styles.stat}>{content}</View>;
   return (
-    <Pressable
-      style={({ pressed }) => [styles.stat, active && styles.statActive, pressed && { opacity: 0.7 }]}
+    <PressableScale
+      outerStyle={{ flex: 1 }}
+      style={[styles.stat, active && styles.statActive]}
       onPress={onPress}
       accessibilityRole="button"
       accessibilityState={{ selected: !!active }}
       accessibilityLabel={`${label}: ${value}`}
     >
       {content}
-    </Pressable>
+    </PressableScale>
   );
 }
 
@@ -1616,7 +1651,7 @@ function JobCard({ job, onPress }) {
   const severityKey = severity.charAt(0).toUpperCase() + severity.slice(1).toLowerCase();
   const sevColor = (severityColors && severityColors[severityKey]) || '#2f6fd6';
   return (
-    <Pressable onPress={onPress} style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}>
+    <PressableScale onPress={onPress} style={styles.card}>
       <View style={[styles.severity, { backgroundColor: sevColor }]} />
       <View style={styles.cardBody}>
         <View style={styles.row}>
@@ -1627,15 +1662,23 @@ function JobCard({ job, onPress }) {
           <Text style={[styles.status, statusTone(job.status)]}>{job.status || 'Unknown status'}</Text>
         </View>
         <Text style={styles.jobTitle}>{job.title || 'Untitled job'}</Text>
-        <Text style={styles.address}>{job.address || 'Location not available'}</Text>
+        <View style={styles.iconLine}>
+          <Icon name="location-outline" size={15} color={color.secondaryLabel} />
+          <Text style={[styles.address, styles.iconLineText]}>{job.address || 'Location not available'}</Text>
+        </View>
         {jobPlanLine(job) ? <Text style={styles.planLine}>{jobPlanLine(job)}</Text> : null}
         <View style={styles.cardFooter}>
           <Text style={styles.jobId}>{job.id || 'JOB-—'}</Text>
-          <Text style={styles.meta}>{job.distance || 'Distance unknown'} · {job.customers ?? 0} customers</Text>
+          <View style={styles.metaGroup}>
+            <Icon name="navigate-outline" size={13} color={color.secondaryLabel} />
+            <Text style={styles.meta}>{job.distance || 'Distance unknown'}</Text>
+            <Icon name="people-outline" size={14} color={color.secondaryLabel} style={{ marginLeft: 8 }} />
+            <Text style={styles.meta}>{job.customers ?? 0} customers</Text>
+          </View>
         </View>
       </View>
-      <Text style={styles.cardChevron}>›</Text>
-    </Pressable>
+      <Icon name="chevron-forward" size={20} color={color.tertiaryLabel} style={styles.cardChevron} />
+    </PressableScale>
   );
 }
 
@@ -2413,6 +2456,19 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
   );
 }
 
+// One row of an iOS grouped list (look only).
+function ProfileRow({ icon, tint, label, value, last }) {
+  return (
+    <View style={styles.groupRow}>
+      <IconTile name={icon} tint={tint} size={28} />
+      <View style={[styles.groupRowBody, !last && styles.groupRowDivider]}>
+        <Text style={styles.groupRowLabel}>{label}</Text>
+        <Text style={styles.groupRowValue} numberOfLines={2}>{value}</Text>
+      </View>
+    </View>
+  );
+}
+
 function ProfileScreen({ crew, jobs, onLogout }) {
   const activeJobs = jobs.filter((job) => !isJobDone(job));
   return (
@@ -2421,38 +2477,42 @@ function ProfileScreen({ crew, jobs, onLogout }) {
       <Text style={styles.subtitle}>Crew identity and field assignment details.</Text>
       <View style={styles.profilePanel}>
         <View style={styles.profileAvatar}><Text style={styles.profileAvatarText}>{crew.name?.charAt(5) || 'C'}</Text></View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.profileName}>{crew.name}</Text>
-          <Text style={styles.profileRole}>{crew.role} · {crew.id}</Text>
-          <Text style={styles.profileLead}>Lead: {crew.lead || 'Assigned crew lead'}</Text>
-        </View>
+        <Text style={styles.profileName}>{crew.name}</Text>
+        <Text style={styles.profileRole}>{crew.role} · {crew.id}</Text>
+        <Text style={styles.profileLead}>Lead: {crew.lead || 'Assigned crew lead'}</Text>
       </View>
-      <View style={styles.profileGrid}>
-        <Stat value={crew.shift || 'Day shift'} label="Shift" />
-        <Stat value={String(activeJobs.length)} label="Active jobs" />
+      <Text style={styles.groupHeader}>ASSIGNMENT</Text>
+      <View style={styles.group}>
+        <ProfileRow icon="time" tint={color.orangeSystem} label="Shift" value={crew.shift || 'Day shift'} />
+        <ProfileRow icon="briefcase" tint={color.tint} label="Active jobs" value={String(activeJobs.length)} last />
       </View>
-      <View style={styles.profileDetails}>
-        <Text style={styles.sectionSmall}>CREW DETAILS</Text>
-        <Text style={styles.profileDetailLine}>Skills: {(crew.skills || ['Field operations']).join(', ')}</Text>
-        <Text style={styles.profileDetailLine}>Status: Ready for assignment</Text>
-        <Text style={styles.profileDetailLine}>Session: Offline capable</Text>
+      <Text style={styles.groupHeader}>CREW DETAILS</Text>
+      <View style={styles.group}>
+        <ProfileRow icon="construct" tint={color.purple} label="Skills" value={(crew.skills || ['Field operations']).join(', ')} />
+        <ProfileRow icon="checkmark-circle" tint={color.greenSystem} label="Status" value="Ready for assignment" />
+        <ProfileRow icon="cloud-offline" tint={color.secondaryLabel} label="Session" value="Offline capable" last />
       </View>
-      <Pressable style={styles.logoutBtn} onPress={onLogout}>
+      <PressableScale style={styles.logoutBtn} onPress={onLogout} accessibilityRole="button" accessibilityLabel="Sign out">
+        <Icon name="log-out-outline" size={18} color={color.red} style={{ marginRight: 6 }} />
         <Text style={styles.logoutBtnText}>Sign out</Text>
-      </Pressable>
+      </PressableScale>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  woCard: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 16, borderRadius: radius.card, backgroundColor: color.surface, marginBottom: 12, ...shadow.card },
-  woCardTodo: { borderWidth: 1, borderColor: color.orangeSystem, backgroundColor: '#FFF8EC' },
-  woCardTitle: { ...sectionHeader, fontSize: 12 },
-  woCardText: { fontSize: 16, fontWeight: '600', color: color.label, marginTop: 3 },
+  woCard: { padding: 16, borderRadius: radius.pill - 2, backgroundColor: color.tint, marginBottom: 14, ...shadow.floating },
+  woCardTodo: { backgroundColor: color.orange },
+  woCardTitle: { color: 'rgba(255,255,255,0.78)', fontSize: 12, fontWeight: '700', letterSpacing: 0.6 },
+  woCardText: { fontSize: 17, fontWeight: '700', color: '#fff', marginTop: 4, letterSpacing: -0.2 },
   woCardArrow: { fontSize: 26, color: color.tertiaryLabel, fontWeight: '400' },
-  woCal: { width: 50, height: 54, borderRadius: radius.button, backgroundColor: color.surface, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', ...shadow.card },
+  woCal: { width: 52, height: 56, borderRadius: 12, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
   woCalMonth: { color: color.redSystem, fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
   woCalDay: { color: color.label, fontSize: 24, fontWeight: '700', lineHeight: 28, ...tabular },
+  woRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  woCardDone: { backgroundColor: color.green },
+  woProgress: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.25)', marginTop: 14, overflow: 'hidden' },
+  woProgressFill: { height: 6, borderRadius: 3, backgroundColor: '#fff' },
   plannedGate: { color: color.orange, backgroundColor: color.orangeFill, borderRadius: radius.field, padding: 12, marginTop: 10, fontSize: 14, fontWeight: '600' },
   loginSafe: { flex: 1, backgroundColor: '#10201d' },
   login: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 48 },
@@ -2517,12 +2577,14 @@ const styles = StyleSheet.create({
   pendingText: { color: '#fff', fontSize: 10, fontWeight: '700', ...tabular },
   content: { padding: 16, paddingBottom: 100 },
   title: { color: color.label, fontSize: 32, fontWeight: '800', letterSpacing: -0.6 },
+  eyebrow: { color: color.secondaryLabel, fontSize: 13, fontWeight: '700', letterSpacing: 0.5, marginBottom: 2 },
   subtitle: { color: color.secondaryLabel, fontSize: 15, marginTop: 4, marginBottom: 20 },
   stats: { flexDirection: 'row', gap: 8, marginBottom: 24 },
-  stat: { flex: 1, backgroundColor: color.surface, borderRadius: radius.tile, padding: 14, ...shadow.card },
+  stat: { flex: 1, backgroundColor: color.surface, borderRadius: radius.tile + 4, padding: 14, ...shadow.card },
   statBar: { width: 22, height: 4, borderRadius: 2, marginBottom: 10 },
-  statValue: { color: color.label, fontSize: 30, fontWeight: '700', letterSpacing: -0.5, ...tabular },
-  statLabel: { color: color.secondaryLabel, fontSize: 12, marginTop: 2 },
+  statIcon: { marginBottom: 10 },
+  statValue: { color: color.label, fontSize: 28, fontWeight: '700', letterSpacing: -0.5, ...tabular },
+  statLabel: { color: color.secondaryLabel, fontSize: 12, fontWeight: '500', marginTop: 1 },
   statActive: { backgroundColor: color.tint },
   statValueActive: { color: '#fff' },
   statLabelActive: { color: 'rgba(255,255,255,0.8)' },
@@ -2541,7 +2603,7 @@ const styles = StyleSheet.create({
   card: { backgroundColor: color.surface, borderRadius: radius.tile, flexDirection: 'row', alignItems: 'center', marginBottom: 12, overflow: 'hidden', ...shadow.card },
   cardPressed: { backgroundColor: color.fill },
   cardFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
-  cardChevron: { color: color.tertiaryLabel, fontSize: 28, fontWeight: '400', paddingRight: 14 },
+  cardChevron: { paddingRight: 12 },
   severityDot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
   severity: { width: 5, alignSelf: 'stretch' },
   cardBody: { flex: 1, paddingVertical: 16, paddingLeft: 16, paddingRight: 8 },
@@ -2553,6 +2615,9 @@ const styles = StyleSheet.create({
   jobTitle: { color: color.label, fontSize: 17, fontWeight: '600', marginTop: 10 },
   address: { color: color.secondaryLabel, fontSize: 14, marginTop: 4 },
   meta: { color: color.secondaryLabel, fontSize: 13, fontWeight: '500', ...tabular },
+  iconLine: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 6 },
+  iconLineText: { flex: 1, marginTop: 0 },
+  metaGroup: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
   planLine: { color: color.label, fontSize: 13, fontWeight: '600', marginTop: 6 },
   glimpse: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#1f6feb', marginHorizontal: 16, marginTop: 10, borderRadius: radius.card, paddingHorizontal: 16, paddingVertical: 12, ...shadow.floating },
   glimpseJob: { backgroundColor: '#c2410c' },
@@ -2584,10 +2649,11 @@ const styles = StyleSheet.create({
   noticeText: { color: color.red, fontSize: 14, fontWeight: '600' },
   noticeDismiss: { color: color.red, fontSize: 12, fontWeight: '500', opacity: 0.8 },
   empty: { paddingTop: 40 },
-  nav: { position: 'absolute', bottom: 8, left: 12, right: 12, backgroundColor: 'rgba(255,255,255,0.97)', borderRadius: radius.pill, flexDirection: 'row', padding: 4, ...shadow.floating },
-  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 18, paddingVertical: 8, paddingHorizontal: 2 },
+  nav: { position: 'absolute', bottom: 8, left: 12, right: 12, borderRadius: 29, flexDirection: 'row', padding: 6, backgroundColor: 'rgba(255,255,255,0.55)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(0,0,0,0.08)', ...shadow.floating },
+  navGlass: { ...StyleSheet.absoluteFillObject, borderRadius: 29, overflow: 'hidden' },
+  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 23, paddingVertical: 4, paddingHorizontal: 2, gap: 2 },
   navItemActive: { backgroundColor: color.tintFill },
-  navText: { color: color.secondaryLabel, fontSize: 12, lineHeight: 16, fontWeight: '600' },
+  navText: { color: color.secondaryLabel, fontSize: 11, lineHeight: 14, fontWeight: '600' },
   navActive: { color: color.tint, fontWeight: '700' },
   detailSafe: { flex: 1, backgroundColor: color.background },
   detailHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: color.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
@@ -2649,15 +2715,22 @@ const styles = StyleSheet.create({
   mapOfflineNoteTitle: { color: color.orange, fontSize: 14, fontWeight: '600' },
   mapOfflineNoteText: { color: color.label, fontSize: 13 },
   mapEmpty: { color: color.secondaryLabel, fontSize: 14, marginTop: 16, textAlign: 'center' },
-  profilePanel: { flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: color.surface, borderRadius: radius.card, padding: 16, ...shadow.card },
-  profileAvatar: { width: 58, height: 58, borderRadius: 29, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center' },
-  profileAvatarText: { color: '#fff', fontSize: 24, fontWeight: '600' },
-  profileName: { color: color.label, fontSize: 20, fontWeight: '600', letterSpacing: -0.2 },
+  profilePanel: { alignItems: 'center', backgroundColor: color.surface, borderRadius: radius.tile + 4, paddingVertical: 22, paddingHorizontal: 16, ...shadow.card },
+  profileAvatar: { width: 76, height: 76, borderRadius: 38, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
+  profileAvatarText: { color: '#fff', fontSize: 32, fontWeight: '700' },
+  profileName: { color: color.label, fontSize: 24, fontWeight: '700', letterSpacing: -0.4 },
   profileRole: { color: color.tint, fontSize: 13, fontWeight: '600', marginTop: 3 },
   profileLead: { color: color.secondaryLabel, fontSize: 13, marginTop: 5 },
   profileGrid: { flexDirection: 'row', gap: 8, marginTop: 12 },
   profileDetails: { backgroundColor: color.surface, borderRadius: radius.card, padding: 16, marginTop: 12, gap: 10, ...shadow.card },
   profileDetailLine: { color: color.label, fontSize: 14 },
-  logoutBtn: { marginTop: 24, minHeight: 44, padding: 14, alignItems: 'center', justifyContent: 'center', borderRadius: radius.button, backgroundColor: color.surface, ...shadow.card },
+  groupHeader: { ...sectionHeader, fontSize: 12, marginTop: 24, marginBottom: 6, marginLeft: 16 },
+  group: { backgroundColor: color.surface, borderRadius: radius.tile, overflow: 'hidden', ...shadow.card },
+  groupRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 14 },
+  groupRowBody: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 13, paddingRight: 16 },
+  groupRowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
+  groupRowLabel: { color: color.label, fontSize: 16 },
+  groupRowValue: { color: color.secondaryLabel, fontSize: 15, flexShrink: 1, textAlign: 'right' },
+  logoutBtn: { marginTop: 24, minHeight: 48, padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderRadius: radius.tile, backgroundColor: color.surface, ...shadow.card },
   logoutBtnText: { color: color.red, fontSize: 16, fontWeight: '600' },
 });
