@@ -8,6 +8,7 @@
 // keeps its own red badge to stay visually distinct from High.)
 import { useState } from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
+import { color, radius, shadow } from "../ui/theme";
 
 export const SEVERITY_COLORS = {
   Critical: "#d7382a",
@@ -98,25 +99,26 @@ export default function PriorityChecklist({ severity = "Medium", onChange, initi
 const s = StyleSheet.create({
   card: {
     padding: 16,
-    backgroundColor: "#fff",
-    borderRadius: 12,
+    backgroundColor: color.surface,
+    borderRadius: radius.card,
     borderWidth: 1.5,
-    gap: 10,
+    gap: 12,
+    ...shadow.card,
   },
   headerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  title: { fontSize: 15, fontWeight: "700", color: "#0f1b2d" },
-  hint: { fontSize: 11, color: "#7c8da3" },
-  badge: { borderRadius: 12, paddingHorizontal: 9, paddingVertical: 4 },
-  badgeText: { color: "#fff", fontSize: 10, fontWeight: "800", letterSpacing: 0.5 },
-  row: { flexDirection: "row", alignItems: "center", gap: 10 },
+  title: { fontSize: 17, fontWeight: "600", color: color.label },
+  hint: { fontSize: 12, color: color.secondaryLabel },
+  badge: { borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 4 },
+  badgeText: { color: "#fff", fontSize: 11, fontWeight: "700", letterSpacing: 0.4 },
+  row: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44 },
   box: {
-    width: 20,
-    height: 20,
-    borderRadius: 5,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     borderWidth: 2,
     alignItems: "center",
     justifyContent: "center",
   },
-  tick: { color: "#fff", fontSize: 11, fontWeight: "800" },
-  label: { fontSize: 13, flex: 1, color: "#33465f" },
+  tick: { color: "#fff", fontSize: 12, fontWeight: "700" },
+  label: { fontSize: 15, flex: 1, color: color.label },
 });

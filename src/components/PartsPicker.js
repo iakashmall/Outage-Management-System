@@ -3,6 +3,7 @@
 // with a simple +/- quantity stepper per part.
 import { useState } from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
+import { color, radius, shadow, tabular } from "../ui/theme";
 
 const CATALOG = [
   { id: "fuse-11kv", name: "11kV fuse" },
@@ -53,17 +54,17 @@ export default function PartsPicker({ onComplete, onCancel }) {
 }
 
 const s = StyleSheet.create({
-  card: { padding: 16, backgroundColor: "#fff", borderRadius: 12, gap: 12, borderWidth: 1, borderColor: "#e6ecf3" },
-  title: { fontSize: 15, fontWeight: "700", color: "#0f1b2d" },
-  row: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  partName: { fontSize: 13, color: "#33465f", flex: 1, paddingRight: 10 },
-  stepper: { flexDirection: "row", alignItems: "center", gap: 10 },
-  stepBtn: { width: 28, height: 28, borderRadius: 6, borderWidth: 1, borderColor: "#1F3864", alignItems: "center", justifyContent: "center" },
-  stepBtnText: { color: "#1F3864", fontSize: 16, fontWeight: "800", lineHeight: 18 },
-  stepValue: { minWidth: 20, textAlign: "center", fontWeight: "700", color: "#0f1b2d" },
+  card: { padding: 16, backgroundColor: color.surface, borderRadius: radius.card, gap: 12, ...shadow.card },
+  title: { fontSize: 17, fontWeight: "600", color: color.label },
+  row: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", minHeight: 44 },
+  partName: { fontSize: 15, color: color.label, flex: 1, paddingRight: 10 },
+  stepper: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: color.fill, borderRadius: radius.button, padding: 2 },
+  stepBtn: { width: 36, height: 32, borderRadius: 8, backgroundColor: color.surface, alignItems: "center", justifyContent: "center" },
+  stepBtnText: { color: color.tint, fontSize: 18, fontWeight: "600", lineHeight: 20 },
+  stepValue: { minWidth: 22, textAlign: "center", fontSize: 15, fontWeight: "600", color: color.label, ...tabular },
   navRow: { flexDirection: "row", gap: 10, marginTop: 6 },
-  backBtn: { flex: 1, alignItems: "center", padding: 11, borderRadius: 8, borderWidth: 1, borderColor: "#c7d0dc" },
-  backBtnText: { color: "#7c8da3", fontWeight: "700" },
-  nextBtn: { flex: 2, alignItems: "center", padding: 11, borderRadius: 8, backgroundColor: "#1F3864" },
-  nextBtnText: { color: "#fff", fontWeight: "800" },
+  backBtn: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 50, padding: 12, borderRadius: radius.button, backgroundColor: color.fill },
+  backBtnText: { color: color.tint, fontSize: 16, fontWeight: "600" },
+  nextBtn: { flex: 2, alignItems: "center", justifyContent: "center", minHeight: 50, padding: 12, borderRadius: radius.button, backgroundColor: color.tint },
+  nextBtnText: { color: "#fff", fontSize: 17, fontWeight: "600" },
 });

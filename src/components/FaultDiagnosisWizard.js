@@ -7,6 +7,7 @@
 // symptomOther?, causeOther?, actionOther?, remarks? }.
 import { useState } from "react";
 import { View, Text, Pressable, TextInput, StyleSheet } from "react-native";
+import { color, radius, shadow, tabular, sectionHeader } from "../ui/theme";
 
 const OTHER = "Other";
 
@@ -143,22 +144,22 @@ export default function FaultDiagnosisWizard({ onComplete, onCancel }) {
 }
 
 const s = StyleSheet.create({
-  card: { padding: 16, backgroundColor: "#fff", borderRadius: 12, gap: 10, borderWidth: 1, borderColor: "#e6ecf3" },
+  card: { padding: 16, backgroundColor: color.surface, borderRadius: radius.card, gap: 12, ...shadow.card },
   headerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  title: { fontSize: 15, fontWeight: "700", color: "#0f1b2d" },
-  stepCount: { fontSize: 11, color: "#7c8da3", fontWeight: "700" },
-  question: { fontSize: 13, color: "#33465f", fontWeight: "600", marginBottom: 2 },
-  option: { borderWidth: 1.5, borderColor: "#e6ecf3", borderRadius: 8, padding: 10 },
-  optionOn: { borderColor: "#1F3864", backgroundColor: "#eef2f8" },
-  optionText: { fontSize: 13, color: "#33465f" },
-  optionTextOn: { color: "#1F3864", fontWeight: "700" },
-  label: { fontSize: 11, fontWeight: "800", color: "#7c8da3", letterSpacing: 0.5, marginTop: 4 },
-  input: { borderWidth: 1.5, borderColor: "#c7d0dc", borderRadius: 8, padding: 10, fontSize: 14, color: "#0f1b2d", minHeight: 44, textAlignVertical: "top" },
+  title: { fontSize: 17, fontWeight: "600", color: color.label },
+  stepCount: { fontSize: 13, color: color.secondaryLabel, fontWeight: "500", ...tabular },
+  question: { fontSize: 15, color: color.label, fontWeight: "600", marginBottom: 2 },
+  option: { borderWidth: 1.5, borderColor: "transparent", backgroundColor: color.fill, borderRadius: radius.button, minHeight: 44, justifyContent: "center", padding: 12 },
+  optionOn: { borderColor: color.tint, backgroundColor: color.tintFill },
+  optionText: { fontSize: 15, color: color.label },
+  optionTextOn: { color: color.tint, fontWeight: "600" },
+  label: { ...sectionHeader, fontSize: 12, marginTop: 4 },
+  input: { borderWidth: 1, borderColor: color.separator, borderRadius: radius.field, padding: 12, fontSize: 16, color: color.label, minHeight: 44, textAlignVertical: "top" },
   remarks: { minHeight: 70 },
   navRow: { flexDirection: "row", gap: 10, marginTop: 6 },
-  backBtn: { flex: 1, alignItems: "center", padding: 11, borderRadius: 8, borderWidth: 1, borderColor: "#c7d0dc" },
-  backBtnText: { color: "#7c8da3", fontWeight: "700" },
-  nextBtn: { flex: 2, alignItems: "center", padding: 11, borderRadius: 8, backgroundColor: "#1F3864" },
-  nextBtnOff: { backgroundColor: "#aab4c2" },
-  nextBtnText: { color: "#fff", fontWeight: "800" },
+  backBtn: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 50, padding: 12, borderRadius: radius.button, backgroundColor: color.fill },
+  backBtnText: { color: color.tint, fontSize: 16, fontWeight: "600" },
+  nextBtn: { flex: 2, alignItems: "center", justifyContent: "center", minHeight: 50, padding: 12, borderRadius: radius.button, backgroundColor: color.tint },
+  nextBtnOff: { backgroundColor: color.gray },
+  nextBtnText: { color: "#fff", fontSize: 17, fontWeight: "600" },
 });

@@ -3,6 +3,7 @@
 // item is ticked.
 import { useState } from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
+import { color, radius, shadow } from "../ui/theme";
 
 const ITEMS = [
   "Line confirmed de-energised",
@@ -49,30 +50,32 @@ export default function SafetyChecklist({ onPass, onCancel }) {
 }
 
 const s = StyleSheet.create({
-  card: { padding: 16, backgroundColor: "#fff", borderRadius: 12, gap: 10 },
-  title: { fontSize: 16, fontWeight: "700", color: "#1F3864" },
-  row: { flexDirection: "row", alignItems: "center", gap: 10 },
+  card: { padding: 16, backgroundColor: color.surface, borderRadius: radius.card, gap: 12, ...shadow.card },
+  title: { fontSize: 17, fontWeight: "600", color: color.label },
+  row: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 44 },
   box: {
-    width: 22,
-    height: 22,
-    borderRadius: 5,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
     borderWidth: 2,
-    borderColor: "#1F3864",
+    borderColor: color.tint,
     alignItems: "center",
     justifyContent: "center",
   },
-  boxOn: { backgroundColor: "#1F3864" },
-  tick: { color: "#fff", fontSize: 10, fontWeight: "700" },
-  label: { fontSize: 14, flex: 1 },
+  boxOn: { backgroundColor: color.tint },
+  tick: { color: "#fff", fontSize: 11, fontWeight: "700" },
+  label: { fontSize: 15, flex: 1, color: color.label },
   btn: {
     marginTop: 8,
-    backgroundColor: "#1F3864",
-    padding: 12,
-    borderRadius: 8,
+    backgroundColor: color.tint,
+    minHeight: 50,
+    padding: 14,
+    borderRadius: radius.button,
     alignItems: "center",
+    justifyContent: "center",
   },
-  btnOff: { backgroundColor: "#aaa" },
-  btnText: { color: "#fff", fontWeight: "700" },
-  cancelBtn: { alignItems: "center", paddingVertical: 6 },
-  cancelText: { color: "#7c8da3", fontWeight: "600", fontSize: 13 },
+  btnOff: { backgroundColor: color.gray },
+  btnText: { color: "#fff", fontSize: 17, fontWeight: "600" },
+  cancelBtn: { alignItems: "center", justifyContent: "center", minHeight: 44, paddingVertical: 6 },
+  cancelText: { color: color.tint, fontWeight: "600", fontSize: 15 },
 });
