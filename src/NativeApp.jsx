@@ -120,6 +120,7 @@ const JOB_FILTERS = {
 // Critical -> red. Kept local (not imported) so this file can never crash
 // due to a missing/misnamed export in another file.
 const severityColors = { Critical: '#d7382a', High: '#e08a1e', Medium: '#2f6fd6', Low: '#2a9d5c' };
+const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const MAX_JOB_PHOTOS = 25;
 
 // The offline map pack and GPS uploads need either a real login or the
@@ -992,7 +993,10 @@ function NativeAppScreen() {
       <View style={styles.header}>
         <View style={styles.headerTop}>
           <View style={styles.headerIdentity}>
-            <Text style={styles.crewName} numberOfLines={1}>{crew.name} <Text style={styles.role}>· {crew.id}</Text></Text>
+            <View style={styles.avatar}>
+              <Text style={styles.avatarText}>{String(crew.name || crew.id || '?').split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()}</Text>
+            </View>
+            <Text style={[styles.crewName, { flex: 1 }]} numberOfLines={1}>{crew.name} <Text style={styles.role}>· {crew.id}</Text></Text>
           </View>
           <View style={styles.headerRight}>
             <View style={styles.historyControls}>
@@ -1079,8 +1083,8 @@ function NativeAppScreen() {
       })()}
       <GlimpseBanner glimpse={glimpse} onPress={openGlimpse} onDismiss={() => setGlimpse(null)} />
       {tab === 'Map' ? (
-        // The map fills the screen between the header and the bottom bar.
-        <View style={{ flex: 1, paddingBottom: mapNavigating ? insets.bottom : 46 + insets.bottom }}>
+        // The map fills the screen between the header and the floating bottom bar (40 tall, 8 above the inset, 8 gap).
+        <View style={{ flex: 1, paddingBottom: mapNavigating ? insets.bottom : 56 + insets.bottom }}>
           {notice ? <View style={styles.mapNotice}><NoticeBanner notice={notice} onDismiss={() => setNotice('')} /></View> : null}
           <CrewMap jobs={liveJobs} crew={crew} navRequest={mapNav} focus={mapFocus} onMarkOnSite={markOnSiteFromMap} onNavigatingChange={setMapNavigating} />
         </View>
@@ -1178,7 +1182,7 @@ function NativeAppScreen() {
       )}
       {/* Navigating on the map: full screen, like Google Maps (End brings the bar back). */}
       {tab === 'Map' && mapNavigating ? null : (
-      <View style={[styles.nav, { paddingBottom: 12 + insets.bottom }]}>
+      <View style={[styles.nav, { bottom: 8 + insets.bottom }]}>
         {['Dashboard', 'Today', 'Jobs', 'Map', 'Profile'].map((item) => (
           <Pressable
             key={item}
@@ -1187,9 +1191,9 @@ function NativeAppScreen() {
               setMapFocus(null);
               openPage({ tab: item, jobId: null });
             }}
-            style={styles.navItem}
+            style={[styles.navItem, tab === item && styles.navItemActive]}
           >
-            <Text style={[styles.navText, tab === item && styles.navActive]}>
+            <Text style={[styles.navText, tab === item && styles.navActive]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
               {item}
             </Text>
           </Pressable>
@@ -1322,8 +1326,15 @@ function WorkOrderCard({ workOrder, jobs, date, onPress }) {
     : status === 'started'
       ? `${summary.done} of ${summary.total} jobs done today`
       : 'Day ended.';
+  // Calendar tile (look only), from the work date 'YYYY-MM-DD'.
+  const parsed = new Date(`${date}T00:00:00`);
+  const day = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
   return (
     <Pressable style={[styles.woCard, status === 'not_started' && styles.woCardTodo]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Today's work order. ${text}`}>
+      <View style={styles.woCal}>
+        <Text style={styles.woCalMonth}>{MONTHS[day.getMonth()]}</Text>
+        <Text style={styles.woCalDay}>{day.getDate()}</Text>
+      </View>
       <View style={{ flex: 1 }}>
         <Text style={styles.woCardTitle}>TODAY&apos;S WORK ORDER{workOrder?.pendingSync ? ' · WAITING TO SYNC' : ''}</Text>
         <Text style={styles.woCardText}>{text}</Text>
@@ -1337,9 +1348,9 @@ function JobStats({ jobs, active, onSelect }) {
   const count = (filter) => String(jobs.filter(JOB_FILTERS[filter].test).length);
   return (
     <View style={styles.stats}>
-      <Stat value={count('all')} label="Total jobs" active={active === 'all'} onPress={() => onSelect('all')} />
-      <Stat value={count('pending')} label="Pending jobs" active={active === 'pending'} onPress={() => onSelect('pending')} />
-      <Stat value={count('done')} label="Jobs done" active={active === 'done'} onPress={() => onSelect('done')} />
+      <Stat value={count('all')} label="Total jobs" tone={color.tint} active={active === 'all'} onPress={() => onSelect('all')} />
+      <Stat value={count('pending')} label="Pending jobs" tone={color.orange} active={active === 'pending'} onPress={() => onSelect('pending')} />
+      <Stat value={count('done')} label="Jobs done" tone={color.green} active={active === 'done'} onPress={() => onSelect('done')} />
     </View>
   );
 }
@@ -1567,10 +1578,11 @@ function HeaderAction({ label, on, count, danger, onPress, disabled, accessibili
   );
 }
 
-function Stat({ value, label, active, onPress }) {
+function Stat({ value, label, active, onPress, tone }) {
   const content = (
     <>
-      <Text style={[styles.statValue, active && styles.statValueActive]}>{value}</Text>
+      {tone ? <View style={[styles.statBar, { backgroundColor: active ? '#fff' : tone }]} /> : null}
+      <Text style={[styles.statValue, tone && { color: tone }, active && styles.statValueActive]}>{value}</Text>
       <Text style={[styles.statLabel, active && styles.statLabelActive]}>{label}</Text>
     </>
   );
@@ -1588,28 +1600,41 @@ function Stat({ value, label, active, onPress }) {
   );
 }
 
+// Look only: tinted capsule colours for a job's status.
+function statusTone(status) {
+  const s = String(status || '').toLowerCase();
+  if (DONE_STATUSES.includes(s)) return { backgroundColor: color.greenFill, color: color.green };
+  if (s === 'requires revisit') return { backgroundColor: color.redFill, color: color.red };
+  if (s === 'en route') return { backgroundColor: color.tintFill, color: color.tint };
+  if (s === 'on site' || s === 'work started') return { backgroundColor: color.orangeFill, color: color.orange };
+  return null;
+}
+
 function JobCard({ job, onPress }) {
   const severity = job.severity || 'Medium';
-  const color = (severityColors && severityColors[severity]) || '#2f6fd6';
+  // The server may send 'critical' or 'CRITICAL'; the colour table is keyed 'Critical'.
+  const severityKey = severity.charAt(0).toUpperCase() + severity.slice(1).toLowerCase();
+  const sevColor = (severityColors && severityColors[severityKey]) || '#2f6fd6';
   return (
-    <Pressable onPress={onPress} style={styles.card}>
-      <View style={[styles.severity, { backgroundColor: color }]} />
+    <Pressable onPress={onPress} style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}>
+      <View style={[styles.severity, { backgroundColor: sevColor }]} />
       <View style={styles.cardBody}>
         <View style={styles.row}>
-          <Text style={styles.jobId}>{job.id || 'JOB-—'}</Text>
-          <Text style={styles.status}>{job.status || 'Unknown status'}</Text>
-        </View>
-        <View style={[styles.severityBadge, { backgroundColor: color }]}>
-          <Text style={styles.severityBadgeText}>{severity.toUpperCase()}</Text>
+          <View style={[styles.severityBadge, { backgroundColor: `${sevColor}1F` }]}>
+            <View style={[styles.severityDot, { backgroundColor: sevColor }]} />
+            <Text style={[styles.severityBadgeText, { color: sevColor }]}>{severity.toUpperCase()}</Text>
+          </View>
+          <Text style={[styles.status, statusTone(job.status)]}>{job.status || 'Unknown status'}</Text>
         </View>
         <Text style={styles.jobTitle}>{job.title || 'Untitled job'}</Text>
         <Text style={styles.address}>{job.address || 'Location not available'}</Text>
         {jobPlanLine(job) ? <Text style={styles.planLine}>{jobPlanLine(job)}</Text> : null}
-        <View style={styles.row}>
-          <Text style={styles.meta}>{job.distance || 'Distance unknown'}</Text>
-          <Text style={styles.meta}>{job.customers ?? 0} customers</Text>
+        <View style={styles.cardFooter}>
+          <Text style={styles.jobId}>{job.id || 'JOB-—'}</Text>
+          <Text style={styles.meta}>{job.distance || 'Distance unknown'} · {job.customers ?? 0} customers</Text>
         </View>
       </View>
+      <Text style={styles.cardChevron}>›</Text>
     </Pressable>
   );
 }
@@ -2425,6 +2450,9 @@ const styles = StyleSheet.create({
   woCardTitle: { ...sectionHeader, fontSize: 12 },
   woCardText: { fontSize: 16, fontWeight: '600', color: color.label, marginTop: 3 },
   woCardArrow: { fontSize: 26, color: color.tertiaryLabel, fontWeight: '400' },
+  woCal: { width: 50, height: 54, borderRadius: radius.button, backgroundColor: color.surface, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', ...shadow.card },
+  woCalMonth: { color: color.redSystem, fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
+  woCalDay: { color: color.label, fontSize: 24, fontWeight: '700', lineHeight: 28, ...tabular },
   plannedGate: { color: color.orange, backgroundColor: color.orangeFill, borderRadius: radius.field, padding: 12, marginTop: 10, fontSize: 14, fontWeight: '600' },
   loginSafe: { flex: 1, backgroundColor: '#10201d' },
   login: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 48 },
@@ -2460,7 +2488,9 @@ const styles = StyleSheet.create({
   locationOffText: { color: '#FFFFFF', fontSize: 13, marginTop: 2 },
   header: { backgroundColor: color.background, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
   headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  headerIdentity: { flex: 1, marginRight: 12 },
+  headerIdentity: { flex: 1, marginRight: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: color.onTint, fontSize: 15, fontWeight: '700', letterSpacing: 0.3 },
   actionBar: { flexDirection: 'row', gap: 6, marginTop: 8 },
   action: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 30, paddingHorizontal: 6, borderRadius: radius.pill, backgroundColor: color.fill },
   actionOn: { backgroundColor: color.tintFill },
@@ -2481,16 +2511,17 @@ const styles = StyleSheet.create({
   demoBadge: { backgroundColor: color.purple, borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 4 },
   demoBadgeText: { color: '#fff', fontSize: 10, fontWeight: '700', letterSpacing: 0.4 },
   kicker: { color: color.secondaryLabel, fontSize: 12, fontWeight: '600', letterSpacing: 0.4 },
-  crewName: { color: color.label, fontSize: 17, fontWeight: '600', letterSpacing: -0.2 },
+  crewName: { color: color.label, fontSize: 20, fontWeight: '700', letterSpacing: -0.3 },
   role: { color: color.secondaryLabel, fontSize: 13, fontWeight: '500' },
   pendingBadge: { backgroundColor: color.orangeSystem, borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 4 },
   pendingText: { color: '#fff', fontSize: 10, fontWeight: '700', ...tabular },
   content: { padding: 16, paddingBottom: 100 },
-  title: { color: color.label, fontSize: 28, fontWeight: '700', letterSpacing: -0.4 },
+  title: { color: color.label, fontSize: 32, fontWeight: '800', letterSpacing: -0.6 },
   subtitle: { color: color.secondaryLabel, fontSize: 15, marginTop: 4, marginBottom: 20 },
   stats: { flexDirection: 'row', gap: 8, marginBottom: 24 },
-  stat: { flex: 1, backgroundColor: color.surface, borderRadius: radius.card, padding: 12, ...shadow.card },
-  statValue: { color: color.label, fontSize: 22, fontWeight: '600', letterSpacing: -0.2, ...tabular },
+  stat: { flex: 1, backgroundColor: color.surface, borderRadius: radius.tile, padding: 14, ...shadow.card },
+  statBar: { width: 22, height: 4, borderRadius: 2, marginBottom: 10 },
+  statValue: { color: color.label, fontSize: 30, fontWeight: '700', letterSpacing: -0.5, ...tabular },
   statLabel: { color: color.secondaryLabel, fontSize: 12, marginTop: 2 },
   statActive: { backgroundColor: color.tint },
   statValueActive: { color: '#fff' },
@@ -2507,17 +2538,21 @@ const styles = StyleSheet.create({
   pendingItemTitle: { color: color.label, fontSize: 14, fontWeight: '600' },
   pendingItemMeta: { color: color.secondaryLabel, fontSize: 12, marginTop: 1 },
   sectionSmall: { ...sectionHeader, fontSize: 12, marginBottom: 8 },
-  card: { backgroundColor: color.surface, borderRadius: radius.card, flexDirection: 'row', marginBottom: 12, overflow: 'hidden', ...shadow.card },
-  severity: { width: 5 },
-  cardBody: { flex: 1, padding: 16 },
+  card: { backgroundColor: color.surface, borderRadius: radius.tile, flexDirection: 'row', alignItems: 'center', marginBottom: 12, overflow: 'hidden', ...shadow.card },
+  cardPressed: { backgroundColor: color.fill },
+  cardFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
+  cardChevron: { color: color.tertiaryLabel, fontSize: 28, fontWeight: '400', paddingRight: 14 },
+  severityDot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
+  severity: { width: 5, alignSelf: 'stretch' },
+  cardBody: { flex: 1, paddingVertical: 16, paddingLeft: 16, paddingRight: 8 },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   jobId: { color: color.secondaryLabel, fontSize: 12, fontWeight: '600', ...tabular },
   status: { color: color.label, backgroundColor: color.fill, borderRadius: radius.pill, overflow: 'hidden', paddingHorizontal: 10, paddingVertical: 4, fontSize: 11, fontWeight: '600' },
-  severityBadge: { alignSelf: 'flex-start', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3, marginTop: 8 },
-  severityBadgeText: { color: '#fff', fontSize: 10, fontWeight: '700', letterSpacing: 0.4 },
+  severityBadge: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 4 },
+  severityBadgeText: { color: '#fff', fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
   jobTitle: { color: color.label, fontSize: 17, fontWeight: '600', marginTop: 10 },
   address: { color: color.secondaryLabel, fontSize: 14, marginTop: 4 },
-  meta: { color: color.secondaryLabel, fontSize: 13, fontWeight: '500', marginTop: 12, ...tabular },
+  meta: { color: color.secondaryLabel, fontSize: 13, fontWeight: '500', ...tabular },
   planLine: { color: color.label, fontSize: 13, fontWeight: '600', marginTop: 6 },
   glimpse: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#1f6feb', marginHorizontal: 16, marginTop: 10, borderRadius: radius.card, paddingHorizontal: 16, paddingVertical: 12, ...shadow.floating },
   glimpseJob: { backgroundColor: '#c2410c' },
@@ -2549,9 +2584,10 @@ const styles = StyleSheet.create({
   noticeText: { color: color.red, fontSize: 14, fontWeight: '600' },
   noticeDismiss: { color: color.red, fontSize: 12, fontWeight: '500', opacity: 0.8 },
   empty: { paddingTop: 40 },
-  nav: { position: 'absolute', bottom: 0, left: 0, right: 0, backgroundColor: 'rgba(255,255,255,0.97)', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator, flexDirection: 'row', paddingTop: 10, paddingBottom: 12 },
-  navItem: { flex: 1, alignItems: 'center' },
-  navText: { color: color.secondaryLabel, fontSize: 12, fontWeight: '500' },
+  nav: { position: 'absolute', bottom: 8, left: 12, right: 12, backgroundColor: 'rgba(255,255,255,0.97)', borderRadius: radius.pill, flexDirection: 'row', padding: 4, ...shadow.floating },
+  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 18, paddingVertical: 8, paddingHorizontal: 2 },
+  navItemActive: { backgroundColor: color.tintFill },
+  navText: { color: color.secondaryLabel, fontSize: 12, lineHeight: 16, fontWeight: '600' },
   navActive: { color: color.tint, fontWeight: '700' },
   detailSafe: { flex: 1, backgroundColor: color.background },
   detailHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: color.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
