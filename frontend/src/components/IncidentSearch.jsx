@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { api } from '../lib/api.js';
+import { useLiveIncidents } from '../lib/liveIncidents.js';
 import { useT, t as tr, tOr } from '../lib/i18n.js';
 
 // Reuses the exact .ms-box / .ms-results / .ms-item CSS already proven by
@@ -17,13 +18,22 @@ const SEV_COLOR = { critical: '#c73a3a', high: '#9a5f15', medium: '#2f6fd6', low
 
 export default function IncidentSearch({ onOpen }) {
   useT();
-  const [all, setAll] = useState([]);
+  const all = useLiveIncidents(); // shared live list
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const wrapRef = useRef(null);
 
-  useEffect(() => { api.incidents().then(setAll); }, []);
+  // No text: the live list (small). Text: search ALL incidents on the server, 250 ms after
+  // typing stops -- this box used to download every incident ever on each app load.
+  const [found, setFound] = useState(null);
+  useEffect(() => {
+    const term = q.trim();
+    if (!term) { setFound(null); return undefined; }
+    let alive = true;
+    const t = setTimeout(() => { api.searchIncidents(term).then((r) => alive && setFound(r)).catch(() => alive && setFound([])); }, 250);
+    return () => { alive = false; clearTimeout(t); };
+  }, [q]);
 
   // close on outside click
   useEffect(() => {
@@ -33,12 +43,13 @@ export default function IncidentSearch({ onOpen }) {
   }, []);
 
   const query = q.trim().toLowerCase();
+  // While the server search is on its way, filter what is already here.
   const results = (query
-    ? all.filter((i) =>
+    ? (found || all.filter((i) =>
         i.id.toLowerCase().includes(query) ||
         (i.zone || '').toLowerCase().includes(query) ||
         (i.feeder || '').toLowerCase().includes(query)
-      )
+      ))
     : all
   ).slice(0, 12);
 

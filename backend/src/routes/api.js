@@ -3,12 +3,16 @@ import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { repo } from '../infra/repo.js';
+import { sendCachedList, clearListCache } from '../infra/listCache.js';
 import { requireRole } from './auth.js';
 import { bus, TOPICS } from '../domain/bus.js';     
 import { canTransition, nextStates, LABELS } from '../domain/lifecycle.js';
 import { computeIndices, computePlannedIndices, computeMTTR, computeSLACompliance, computeCrewProductivity, computeOutageFrequency } from '../domain/indices.js';
 import { buildCsv, buildPdf } from '../domain/reports.js';
 import { REPORTS, buildStandardReport, standardReportCsv } from '../domain/standardReports.js';
+import { DAILY_REPORTS, buildDailyReport, istDay } from '../domain/dailyReports.js';
+import { registerRepo } from '../infra/feederRegister.js';
+import { dailyReportXlsx, dailyReportFileName } from '../infra/dailyReportXlsx.js';
 import { fieldList, OPS, runReport, reportCsv, feederSummaries, validateSpec } from '../domain/reportBuilder.js';
 import { smsFeederManager } from '../realtime/feederManagers.js';
 import { deepHealth, intervalS as uptimeIntervalS } from '../realtime/uptime.js';
@@ -24,26 +28,46 @@ import { cacheGet, cacheSet, cacheDel } from '../infra/redis.js';
 import { traceSection } from '../domain/sectionalize.js';
 import { traceUpstream, simulateOpen } from '../domain/supplyTrace.js';
 import { topologyGeoJSON } from '../domain/topology.js';
+import { sourceCandidates, energisedSets, dataQuality, pathToSource, setDesignation, setSourceEnabled, designationHistory, DesignationError } from '../domain/networkSource.js';
+import { regions as networkRegions, layerCounts, layerGeoJSON, search as networkSearch, isRegion, isGroup, GROUPS } from '../domain/networkLayers.js';
 import { decodePhotoDataUrl, compressPhoto, PHOTO_STAGES } from '../domain/photos.js';
 import { siteCheck, SITE_STATUSES } from '../domain/geofence.js';
 import { notifyCrew } from '../realtime/crewNotify.js';
+import { raiseScadaEvent, ScadaEventError } from '../realtime/scadaIngest.js';
+import { dnp3Status, dnp3TestTrigger } from '../realtime/dnp3Link.js';
 import { CALL_CATEGORIES, CALL_SEVERITY, cleanSubstation, deriveCallState } from '../domain/callState.js';
 import { nanoid } from 'nanoid';
 import { db } from '../infra/db.js';
-import { substationForFeeder } from '../domain/prediction.js';
+import { ncaTrace, ncaEnergised, ncaSwitches } from './ncaTrace.js';
+import { setSwitchDecision, clearSwitchDecision, switchDecisionHistory, SwitchDecisionError } from '../domain/ncaSwitchDecisions.js';
 import { plannedOutageRoutes } from './plannedOutages.js';
-import { plannedComplaintDecision } from '../domain/plannedComplaints.js';
+import { pickIncident } from '../realtime/complaintIntake.js';
+import { submitComplaint, enqueueScadaEvent } from '../realtime/intakeWorker.js';
 import { feederKpiRoutes } from './feederKpi.js';
 import { dispatchRoutes } from './dispatch.js';
 import { PRIORITY_CLASSES, isActive, isMovable, priorityInfo } from '../domain/rebalance.js';
 import { isOperator } from '../domain/plannedOutage.js';
 import { normalizeStatus, isCrewStatus, decideStatus, undoOpenUntil, isLocked, RESTORED } from '../domain/jobWorkflow.js';
+import { validate, validateComplaint, validateScadaEvent, validateCall, requireSimulators, intakeRateLimit, scadaRateLimit } from './intake.js';
 import { sendSmsVia, maskPhone, smsDriverName } from '../realtime/sms.js';
 import { listEscalations } from '../realtime/escalation.js';
 import { slaDueAt } from '../domain/sla.js';
 import * as wo from '../domain/workOrder.js';
 
 export const api = Router();
+
+// A change made by a person (ack an alarm, move an incident, assign a crew)
+// clears the shared screen lists at once, so the screen that made it reloads
+// the new state. High-volume machine traffic -- SCADA, complaint and call
+// intake, crew GPS -- does not: its bus events refresh the lists at most every
+// LIST_CACHE_MIN_MS instead (infra/listCache.js).
+const MACHINE_WRITES = /^\/(scada\/(fault|simulate)|complaints(\/simulate)?|calls|mobile\/crews\/[^/]+\/(location|locations|tracking))\/?$/;
+api.use((req, res, next) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && !MACHINE_WRITES.test(req.path)) {
+    res.on('finish', () => { if (res.statusCode < 400) clearListCache(); });
+  }
+  next();
+});
 
 // Every route below is an async handler with no try/catch. If the returned
 // promise rejects, Express never learns about it and the request just hangs
@@ -67,7 +91,10 @@ api.use(feederKpiRoutes);
 // OMS-03 workload balancing (/dispatch/*, POST /crews, PATCH /crews/:id).
 api.use(dispatchRoutes);
 
-const actor = (req) => req.header('x-user') || 'operator';
+// Who did it, for audit_log and the other "by" columns: the verified token's
+// username (requireAuth), never a client header -- x-user is ignored.
+// incident_events take req.user itself, so the role is recorded next to the login.
+const actor = (req) => req.user?.username || 'unknown';
 
 // ---------- crew ownership (OMS-03) ----------
 // A token with a crew_id may only read or write its own crew and that crew's
@@ -130,7 +157,7 @@ async function notApplied(res, job, { kind, status = '', clientTs, rawTs, reason
   const key = Number.isFinite(Date.parse(rawTs)) ? new Date(rawTs).toISOString() : at;
   if ((await repo.recordLateUpdate(job.id, kind, status, key, reason)) && job.incident_id) {
     const what = detail || `${kind}${status ? ' ' + status : ''}`;
-    await repo.addIncidentEvent(job.incident_id, 'Crew', 'field', `late update from crew not applied: ${reason} (job ${job.id}, ${what}, made ${at})`);
+    await repo.addIncidentEvent(job.incident_id, res.req.user, 'field', `late update from crew not applied: ${reason} (job ${job.id}, ${what}, made ${at})`);
     bus.publish(TOPICS.INCIDENT_UPDATED, await repo.incident(job.incident_id));
   }
   const current = await repo.job(job.id);
@@ -144,6 +171,132 @@ catch { NETWORK = { counts: {}, substations: [], feederLines: [] }; }
 api.get('/network', (req, res) => res.json(NETWORK));
 api.get('/network/meta', (req, res) => res.json({ counts: NETWORK.counts, bounds: NETWORK.bounds, feeders: NETWORK.feeders }));
 api.get('/network/topology', async (req, res) => res.json(await topologyGeoJSON()));
+// Maps tab: everything below reads the network.* tables only (see domain/networkLayers.js).
+api.get('/network/regions', async (req, res) => res.json({ regions: await networkRegions() }));
+// ?region=<id>            counts per toggle group + the region's feeders (no geometry)
+// ?region=<id>&group=<g>  GeoJSON for that one group (&feeder=<mRID> narrows 'feeders' to one feeder)
+api.get('/network/layers', async (req, res) => {
+  const { region, group, feeder } = req.query;
+  if (!isRegion(region)) return res.status(400).json({ error: 'bad_region', message: 'region must be dehradun or haridwar' });
+  if (group === undefined) return res.json(await layerCounts(region));
+  if (!isGroup(group)) return res.status(400).json({ error: 'bad_group', message: `group must be one of: ${Object.keys(GROUPS).join(', ')}` });
+  res.json(await layerGeoJSON(region, group, { feeder: feeder ? String(feeder) : null }));
+});
+// Phase 3: the virtual source (nearest busbar), the energisation walk from it, and the data-quality lists.
+const badRegion = (res) => res.status(400).json({ error: 'bad_region', message: 'region must be dehradun or haridwar' });
+api.get('/network/source', async (req, res) => {
+  if (!isRegion(req.query.region)) return badRegion(res);
+  res.json(await sourceCandidates(req.query.region));
+});
+// Which roles may do what with a substation's source (realm roles, infra/keycloak-realm.json):
+//   designate (confirm or change the busbar): system_admin, dms_operator
+//   switch the source on/off for everyone:    oms_operator and above (oms_operator, dms_operator, system_admin)
+export const SOURCE_DESIGNATE_ROLES = ['system_admin', 'dms_operator'];
+export const SOURCE_TOGGLE_ROLES = ['oms_operator', 'dms_operator', 'system_admin'];
+const designationFail = (res, e) => {
+  if (e instanceof DesignationError) return res.status(e.status).json({ error: e.code, message: e.message });
+  throw e;
+};
+// NCA traces on the derived (in-memory, cached per import) series topology. Read-only; ?open= is a what-if.
+api.get('/network/nca/trace', ncaTrace(db));
+// Energisation on the same topology (the map's colours), and the switches that need an operator's decision.
+api.get('/network/nca/energised', ncaEnergised(db));
+api.get('/network/nca/switches', ncaSwitches(db));
+// Decide which lines an ambiguous switch (or a tie) feeds, or clear that decision. Stored, with history, and audited.
+// Same weight as choosing a source busbar: it changes what every trace and the energised colouring show.
+export const SWITCH_DECIDE_ROLES = ['system_admin', 'dms_operator', 'configuration_engineer'];
+const switchFail = (res, e) => {
+  if (e instanceof SwitchDecisionError) return res.status(e.status).json({ error: e.code, message: e.message });
+  throw e;
+};
+api.put('/network/nca/switches/decision', requireRole(...SWITCH_DECIDE_ROLES), async (req, res) => {
+  const { region, switch: sw, downstream, reason } = req.body || {};
+  if (!isRegion(region)) return badRegion(res);
+  if (!sw || !Array.isArray(downstream)) return res.status(400).json({ error: 'bad_input', message: 'switch and downstream (a list of line mRIDs) are required' });
+  try {
+    const out = await setSwitchDecision(db, { region, switchMrid: String(sw), downstream, reason, by: actor(req) });
+    if (out.action !== 'unchanged') await repo.audit(actor(req), `network.switch.${out.action}`, `${region}:${out.switch}:${out.downstream.join('+')}`);
+    res.json(out);
+  } catch (e) { return switchFail(res, e); }
+});
+api.delete('/network/nca/switches/decision', requireRole(...SWITCH_DECIDE_ROLES), async (req, res) => {
+  const { region, switch: sw, reason } = { ...req.query, ...(req.body || {}) };
+  if (!isRegion(region)) return badRegion(res);
+  if (!sw) return res.status(400).json({ error: 'bad_input', message: 'switch is required' });
+  try {
+    const out = await clearSwitchDecision(db, { region, switchMrid: String(sw), reason, by: actor(req) });
+    await repo.audit(actor(req), 'network.switch.cleared', `${region}:${out.switch}`);
+    res.json(out);
+  } catch (e) { return switchFail(res, e); }
+});
+api.get('/network/nca/switches/history', async (req, res) => {
+  if (!req.query.switch) return res.status(400).json({ error: 'bad_input', message: 'switch is required' });
+  res.json({ history: await switchDecisionHistory(db, String(req.query.switch)) });
+});
+// Confirm a substation's source busbar or designate another one of that substation's busbars (a reason is required to
+// change it). Persisted in network.source_designations (origin 'operator'), each change in source_designation_history;
+// the importer keeps it on re-import while the busbar exists.
+api.put('/network/source/designation', requireRole(...SOURCE_DESIGNATE_ROLES), async (req, res) => {
+  const { region, substation, busbar, reason } = req.body || {};
+  if (!isRegion(region)) return badRegion(res);
+  if (!substation || !busbar) return res.status(400).json({ error: 'bad_input', message: 'substation and busbar are required' });
+  try {
+    const out = await setDesignation({ region, substation: String(substation), busbar: String(busbar), by: actor(req), reason: reason == null ? '' : String(reason) });
+    await repo.audit(actor(req), `network.source.${out.action}`, `${region}:${out.substation}:${out.busbar}`);
+    res.json(out);
+  } catch (e) { return designationFail(res, e); }
+});
+// Switch a substation's source on or off for every user (stored, audited). Off: its network is shown de-energised.
+api.put('/network/source/enabled', requireRole(...SOURCE_TOGGLE_ROLES), async (req, res) => {
+  const { region, substation, enabled, reason } = req.body || {};
+  if (!isRegion(region)) return badRegion(res);
+  if (!substation || typeof enabled !== 'boolean') return res.status(400).json({ error: 'bad_input', message: 'substation and enabled (true/false) are required' });
+  try {
+    const out = await setSourceEnabled({ region, substation: String(substation), enabled, by: actor(req), reason: reason == null ? '' : String(reason) });
+    if (out.action !== 'unchanged') await repo.audit(actor(req), `network.source.${out.action}`, `${region}:${out.substation}:${out.busbar ?? ''}`);
+    res.json(out);
+  } catch (e) { return designationFail(res, e); }
+});
+api.get('/network/source/history', async (req, res) => {
+  if (!req.query.substation) return res.status(400).json({ error: 'bad_input', message: 'substation is required' });
+  res.json({ history: await designationHistory(String(req.query.substation)) });
+});
+// ?region=&source=<busbar mRID> or &sources=<a,b> (several: energised from any). Neither: the designated sources of the
+// region's substations, else the nearest busbar. Cached by import run and sources.
+api.get('/network/energised', async (req, res) => {
+  const { region } = req.query;
+  if (!isRegion(region)) return badRegion(res);
+  let sources = String(req.query.sources || req.query.source || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (!sources.length) {
+    const c = await sourceCandidates(region);
+    sources = c.designatedSources?.length ? c.designatedSources : c.default ? [c.default.mrid] : [];
+    if (!sources.length) return res.status(422).json({ error: 'no_source', message: c.reason || 'this region has no source busbar' });
+  }
+  const out = await energisedSets(region, sources);
+  if (!out) return res.status(404).json({ error: 'bad_source', message: `${sources.join(', ')}: not all are busbars of region ${region}` });
+  res.json(out);
+});
+api.get('/network/data-quality', async (req, res) => {
+  if (!isRegion(req.query.region)) return badRegion(res);
+  res.json(await dataQuality(req.query.region));
+});
+// the path from a device to the chosen source busbar, same shape as /network/upstream (which has no source parameter);
+// source may list several busbars (a,b): the one that feeds the device is used (sourceChosen)
+api.get('/network/trace-to-source', async (req, res) => {
+  const { region, mrid, source } = req.query;
+  if (!isRegion(region)) return badRegion(res);
+  if (!mrid || !source) return res.status(400).json({ error: 'bad_input', message: 'mrid and source are required' });
+  const out = await pathToSource(region, String(mrid), String(source));
+  if (!out) return res.status(404).json({ error: 'bad_source', message: `${source} is not a busbar of region ${region}` });
+  if (out.found === false) return res.status(404).json(out);
+  res.json(out);
+});
+api.get('/network/search', async (req, res) => {
+  const { region } = req.query; const q = String(req.query.q || '').trim();
+  if (!isRegion(region)) return res.status(400).json({ error: 'bad_region', message: 'region must be dehradun or haridwar' });
+  if (q.length < 2) return res.json({ results: [] });
+  res.json({ results: await networkSearch(region, q) });
+});
 api.get('/network/section/:cimMrid', async (req, res) => {
   const result = await traceSection(req.params.cimMrid);
   if (!result.found) return res.status(404).json(result);
@@ -165,7 +318,21 @@ api.post('/network/whatif', async (req, res) => {
 });
 
 // ---------- incidents ----------
-api.get('/incidents', async (req, res) => res.json(await repo.incidents()));
+// Screen list. Default: the live view (not finished, or opened/resolved in the
+// last LIST_RECENT_HOURS, default 24) -- the full table grows forever and every
+// screen used to download all of it. ?q=text searches all incidents (newest 20,
+// ?limit up to 100). ?scope=all is the full history (Analytics, until it moves
+// to server-side figures).
+const listHours = () => Math.min(24 * 31, Math.max(1, Number(process.env.LIST_RECENT_HOURS) || 24));
+const intParam = (v, def, max) => Math.min(max, Math.max(1, Number.parseInt(v, 10) || def));
+api.get('/incidents', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (q) return res.json(await repo.searchIncidents(q.slice(0, 100), intParam(req.query.limit, 20, 100)));
+  if (req.query.scope === 'all') return res.json(await repo.incidents());
+  const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
+  // The live view is the same for every screen: built once and shared (infra/listCache.js).
+  return sendCachedList(req, res, `incidents:live:${hours}`, async () => ({ data: await repo.incidentsLive({ hours }) }));
+});
 
 api.get('/incidents/:id', async (req, res) => {
   const inc = await repo.incident(req.params.id);
@@ -238,13 +405,13 @@ api.post('/mobile/jobs/:id/messages', async (req, res) => {
   if (info.locked) {
     return notApplied(res, job, { kind: 'message', reason: lockReason(info), detail: `message "${String(body).trim().slice(0, 200)}"` });
   }
-  const sender = req.user?.username || 'crew';
+  const sender = actor(req);
   // sender_role 'field_crew' marks a message from the crew app (the dashboard
   // shows it as from the crew; the phone knows it is its own).
   const msg = await repo.addMessage(job.incident_id, sender, 'field_crew', String(body).trim());
   const crewId = job.crew_id;
   bus.publish(TOPICS.MESSAGE_POSTED, { ...msg, job_id: job.id, crew_id: crewId });
-  if (job.incident_id) await repo.addIncidentEvent(job.incident_id, sender, 'message', `Message from crew ${crewId || ''}: ${String(body).trim().slice(0, 120)}`);
+  if (job.incident_id) await repo.addIncidentEvent(job.incident_id, req.user, 'message', `Message from crew ${crewId || ''}: ${String(body).trim().slice(0, 120)}`);
   res.status(201).json({ ...msg, job_id: job.id });
 });
 
@@ -276,11 +443,11 @@ api.post('/mobile/jobs/:id/reassign-request', async (req, res) => {
   if (!isActive(job)) return res.status(409).json({ code: 'JOB_NOT_ACTIVE', message: `job is ${job.status}` });
   const open = await repo.openReassignRequestForJob(job.id);
   if (open) return res.json({ request: open, duplicate: true });
-  const who = req.user?.username || 'crew';
+  const who = actor(req);
   const request = await repo.addReassignRequest({ job_id: job.id, incident_id: job.incident_id, crew_id: job.crew_id, reason: reason.slice(0, 500) });
   await repo.addJobUpdate(job.id, job.status, null, null, `Crew asked for reassignment: ${reason.slice(0, 200)}`, null, 'crew');
   if (job.incident_id) {
-    await repo.addIncidentEvent(job.incident_id, who, 'reassign_request', `Crew ${job.crew_id} asked to be taken off job ${job.id}: ${reason.slice(0, 200)}`);
+    await repo.addIncidentEvent(job.incident_id, req.user, 'reassign_request', `Crew ${job.crew_id} asked to be taken off job ${job.id}: ${reason.slice(0, 200)}`);
     bus.publish(TOPICS.INCIDENT_UPDATED, await repo.incident(job.incident_id));
   }
   bus.publish(TOPICS.JOB_UPDATED, { ...job, reassignRequest: request });
@@ -298,12 +465,12 @@ api.get('/reassign-requests', requireRole('oms_operator', 'system_admin', 'field
 });
 
 api.post('/reassign-requests/:id/dismiss', requireRole('oms_operator', 'system_admin'), async (req, res) => {
-  const who = req.user?.username || 'Control room';
+  const who = actor(req);
   const note = String(req.body?.note || '').trim().slice(0, 300) || null;
   const request = await repo.resolveReassignRequest(req.params.id, 'dismissed', who, note);
   if (!request) return res.status(404).json({ error: 'no open request with that id' });
   if (request.incident_id) {
-    await repo.addIncidentEvent(request.incident_id, who, 'reassign_request', `Reassignment request for job ${request.job_id} declined${note ? ': ' + note : ''}`);
+    await repo.addIncidentEvent(request.incident_id, req.user, 'reassign_request', `Reassignment request for job ${request.job_id} declined${note ? ': ' + note : ''}`);
     bus.publish(TOPICS.INCIDENT_UPDATED, await repo.incident(request.incident_id));
   }
   // The crew reads the answer from its job thread.
@@ -329,8 +496,8 @@ api.post('/mobile/jobs/:id/seen', async (req, res) => {
   if (opened && !job.opened_at) patch.opened_at = at;
   if (!Object.keys(patch).length) return res.json({ job, changed: false });
   const updated = await repo.updateJob(job.id, patch);
-  if (job.incident_id && patch.opened_at) await repo.addIncidentEvent(job.incident_id, 'Crew', 'field', `Crew ${job.crew_id} opened job ${job.id}`, at);
-  else if (job.incident_id) await repo.addIncidentEvent(job.incident_id, 'Crew', 'field', `Job ${job.id} received on crew ${job.crew_id}'s phone`, at);
+  if (job.incident_id && patch.opened_at) await repo.addIncidentEvent(job.incident_id, req.user, 'field', `Crew ${job.crew_id} opened job ${job.id}`, at);
+  else if (job.incident_id) await repo.addIncidentEvent(job.incident_id, req.user, 'field', `Job ${job.id} received on crew ${job.crew_id}'s phone`, at);
   bus.publish(TOPICS.JOB_UPDATED, updated);
   if (job.incident_id) bus.publish(TOPICS.INCIDENT_UPDATED, await repo.incident(job.incident_id));
   res.json({ job: updated, changed: true });
@@ -347,7 +514,7 @@ api.post('/incidents', requireRole('oms_operator', 'system_admin'), async (req, 
     lat: b.lat ?? null, lon: b.lon ?? null, crew_id: null, opened_at: opened,
     ert: null, sla_due_at: slaDueAt(b.severity, opened), source: b.source || 'MANUAL',
   });
-  await repo.addIncidentEvent(id, actor(req), 'created', `Manually created - ${b.cause || 'Unknown'}`);
+  await repo.addIncidentEvent(id, req.user, 'created', `Manually created - ${b.cause || 'Unknown'}`);
   await repo.audit(actor(req), 'incident.create', id);
   bus.publish(TOPICS.INCIDENT_CREATED, inc);
   await cacheDel('indicators');
@@ -363,7 +530,7 @@ api.patch('/incidents/:id/status', requireRole('oms_operator', 'system_admin'), 
   const patch = { status: to };
   if (to === 'resolved') { patch.ert = null; patch.resolved_at = new Date().toISOString(); } // SAIDI uses the real restoration time
   const updated = await repo.updateIncident(inc.id, patch);
-  await repo.addIncidentEvent(inc.id, actor(req), 'status', `${LABELS[inc.status]} - ${LABELS[to]}${req.body?.note ? ' - ' + req.body.note : ''}`);
+  await repo.addIncidentEvent(inc.id, req.user, 'status', `${LABELS[inc.status]} - ${LABELS[to]}${req.body?.note ? ' - ' + req.body.note : ''}`);
   await repo.audit(actor(req), 'incident.status', `${inc.id}:${to}`);
   // Cancelled: the crew's unfinished job is cancelled too (the phone moves it
   // to Pending Sync and stops sending updates for it) and the crew is freed.
@@ -431,7 +598,7 @@ api.patch('/incidents/:id/ert', requireRole('oms_operator', 'system_admin'), asy
       bus.publish(TOPICS.ERT_CHANGED, { ...updated, previousErt: oldErt });
     }
   }
-  await repo.addIncidentEvent(inc.id, actor(req), 'ert', `Estimated restoration updated to ${new Date(newErt).toLocaleString()}`);
+  await repo.addIncidentEvent(inc.id, req.user, 'ert', `Estimated restoration updated to ${new Date(newErt).toLocaleString()}`);
   await repo.audit(actor(req), 'incident.ert', inc.id);
   bus.publish(TOPICS.INCIDENT_UPDATED, updated);
   res.json(updated);
@@ -504,7 +671,7 @@ api.post('/incidents/:id/assign', requireRole('oms_operator', 'system_admin'), a
     ({ job, fromCrew } = await repo.reassignJob(existing.id, crew.id, { ...fields, ...reset }, who));
     if (request && handover) {
       await repo.resolveReassignRequestsForJob(existing.id, 'reassigned', who, `to ${crew.id}`);
-      await repo.addIncidentEvent(inc.id, who, 'reassign_request', `Reassignment request granted: job ${existing.id} moved from ${existing.crew_id} to ${crew.id}`);
+      await repo.addIncidentEvent(inc.id, req.user, 'reassign_request', `Reassignment request granted: job ${existing.id} moved from ${existing.crew_id} to ${crew.id}`);
     }
   } else {
     // An id already taken (an earlier, finished job of this incident, or another
@@ -517,7 +684,7 @@ api.post('/incidents/:id/assign', requireRole('oms_operator', 'system_admin'), a
   await repo.addJobUpdate(job.id, job.status, null, null, existing ? `Assigned to ${crew.id}` : null, null, 'dispatch');
   if (busy) await repo.syncCrew(crew.id);
   if (fromCrew && fromCrew !== crew.id) bus.publish(TOPICS.CREW_UPDATED, await repo.crew(fromCrew));
-  await repo.addIncidentEvent(inc.id, who, 'assigned', `${crew.name} assigned`);
+  await repo.addIncidentEvent(inc.id, req.user, 'assigned', `${crew.name} assigned`);
   await repo.audit(who, 'dispatch.assign', `${inc.id}-${crew.id}`);
   const updated = await repo.incident(inc.id);
   const updatedCrew = await repo.crew(crew.id);
@@ -544,7 +711,36 @@ api.get('/incidents/:id/nearest-crews', async (req, res) => {
 });
 
 // ---------- alarms ----------
-api.get('/alarms', async (req, res) => res.json(await repo.alarms()));
+// Screen list: unacknowledged alarms first, then the last LIST_RECENT_HOURS
+// (default 24), newest first, at most ?limit (default 500, max 5000).
+// ?before=<ISO time> pages further back. Headers carry the true totals so the
+// screen can show counts even when the list is capped: X-Alarms-Unacked,
+// X-Alarms-Unacked-P1/P2/P3, and X-List-Truncated: true when the cap was hit.
+api.get('/alarms', async (req, res) => {
+  const limit = intParam(req.query.limit, 500, 5000);
+  const before = req.query.before && !Number.isNaN(Date.parse(req.query.before)) ? new Date(req.query.before).toISOString() : null;
+  const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
+  const produce = async () => {
+    const [rows, counts] = await Promise.all([repo.alarmsLive({ hours, limit, before }), repo.alarmCounts()]);
+    return {
+      data: rows,
+      headers: {
+        'X-Alarms-Unacked': String(counts.unacked), 'X-Alarms-Unacked-P1': String(counts.p1),
+        'X-Alarms-Unacked-P2': String(counts.p2), 'X-Alarms-Unacked-P3': String(counts.p3),
+        'X-List-Truncated': String(rows.length >= limit),
+        'Access-Control-Expose-Headers': 'X-Alarms-Unacked, X-Alarms-Unacked-P1, X-Alarms-Unacked-P2, X-Alarms-Unacked-P3, X-List-Truncated',
+      },
+    };
+  };
+  // The default page is the same for every screen: built once and shared (infra/listCache.js).
+  // Older pages (?before) are per user and rare: built per request.
+  if (before) {
+    const { data, headers } = await produce();
+    res.set(headers);
+    return res.json(data);
+  }
+  return sendCachedList(req, res, `alarms:${hours}:${limit}`, produce);
+});
 
 api.post('/alarms/:id/ack', async (req, res) => {
   const a = await repo.updateAlarm(req.params.id, { ack: 1 });
@@ -580,52 +776,53 @@ api.post('/dms/restore', async (req, res) => {
 // Shared by /scada/fault (ingestion) and /scada/simulate (FAT/test hook).
 // event 'trip' (default) or 'reclose' (the same tag's device closed again).
 async function ingestScadaEvent(req, res, auditAction) {
-  const { tag, event = 'trip', customers, lat, lon, cim_mrid } = req.body || {};
-  let { feeder, substation } = req.body || {};
-  if (!tag) return res.status(400).json({ error: 'tag is required' });
-  if (!['trip', 'reclose'].includes(event)) return res.status(400).json({ error: "event must be 'trip' or 'reclose'" });
-  const reclose = event === 'reclose';
-  const condition = req.body?.condition || (reclose ? 'NORMAL' : 'CRITICAL');
-  const limit_val = req.body?.limit_val || (reclose ? 'CLOSED' : 'TRIP');
-  // A network.json feeder code without a substation: fill in the substation's
-  // full name (the incidents.substation format) so dedup and grouping line up.
-  if (feeder && !substation && typeof lat !== 'number') substation = substationForFeeder(feeder) || undefined;
-  const evt = {
-    id: 'ALM-' + Math.random().toString(36).slice(2, 7),
-    tag, event, condition, limit_val,
-    priority: reclose ? 3 : condition === 'CRITICAL' ? 1 : condition === 'MAJOR' ? 2 : 3,
-    customers, feeder, substation, lat, lon, cim_mrid,
-    message: reclose ? `${tag} reclosed` : `${condition} injected on ${tag}`,
-    ts: new Date().toISOString(), ack: 0,
-  };
-  await repo.createAlarm({ id: evt.id, tag: evt.tag, condition: evt.condition, limit_val: evt.limit_val, priority: evt.priority, message: evt.message, ts: evt.ts, ack: reclose ? 1 : 0 });
-  bus.publish(TOPICS.ALARM_RAISED, evt);
-  await repo.audit(actor(req), auditAction, `${tag}:${event}`);
-  res.status(202).json({ accepted: true, event: evt });
+  const b = req.body || {};
+  const condition = b.condition || (b.event === 'reclose' ? 'NORMAL' : 'CRITICAL');
+  const message = b.event === 'reclose' ? undefined : `${condition} injected on ${b.tag}`;
+  try {
+    const r = await raiseScadaEvent({ ...b, ...(message ? { message } : {}) }, actor(req), auditAction);
+    if (r.duplicate) return res.status(200).json({ accepted: true, duplicate: true, alarmId: r.alarmId });
+    res.status(202).json({ accepted: true, event: r.event });
+  } catch (e) {
+    if (e instanceof ScadaEventError) return res.status(400).json({ error: e.message });
+    console.error("[scada] ingest failed", e); res.status(500).json({ error: "internal server error" });
+  }
 }
 
 // Ingestion route (stand-in for a live SCADA feed). Behaviour change: was open
 // to any signed-in user, now SCADA operators and admins only.
-api.post('/scada/fault', requireRole('scada_operator', 'system_admin'), (req, res) => ingestScadaEvent(req, res, 'scada.fault.inject'));
+api.post('/scada/fault', requireRole('scada_operator', 'system_admin'), scadaRateLimit, validate(validateScadaEvent), (req, res) => ingestScadaEvent(req, res, 'scada.fault.inject'));
 
 // FAT/test hook: trip or reclose a device without a real RTU. Admin only, and
-// only when ENABLE_SCADA_SIMULATION=true (off by default; never set it in production).
-api.post('/scada/simulate', requireRole('system_admin'), (req, res) => {
-  if (process.env.ENABLE_SCADA_SIMULATION !== 'true') {
-    return res.status(403).json({ error: 'SCADA simulation is disabled. Set ENABLE_SCADA_SIMULATION=true on the backend to enable it (test/FAT environments only).' });
-  }
-  return ingestScadaEvent(req, res, 'scada.simulate');
+// only when ENABLE_SIMULATORS=true (off by default; never set it in production):
+// otherwise 404, as if the route did not exist.
+api.post('/scada/simulate', requireSimulators, requireRole('system_admin'), scadaRateLimit, validate(validateScadaEvent),
+  (req, res) => ingestScadaEvent(req, res, 'scada.simulate'));
+
+// Live DNP3 feed: one row per configured RTU/gateway (connected, last poll and
+// response, last event, error). Any signed-in user: the header badge uses it.
+api.get('/scada/links', (req, res) => res.json(dnp3Status()));
+
+// Built-in test RTU (DNP3_TEST_OUTSTATION_PORT set): change one of its binary
+// inputs so the live DNP3 link sees a real trip/reclose over TCP. SCADA operators and admins.
+api.post('/scada/dnp3-test/:index/:action', requireRole('scada_operator', 'system_admin'), async (req, res) => {
+  const index = Number(req.params.index);
+  const action = req.params.action;
+  if (!Number.isInteger(index) || index < 0 || index > 255) return res.status(400).json({ error: 'index must be 0-255' });
+  if (!['trip', 'reclose'].includes(action)) return res.status(400).json({ error: "action must be 'trip' or 'reclose'" });
+  if (!dnp3TestTrigger(index, action)) return res.status(403).json({ error: 'The test RTU is off. Set DNP3_TEST_OUTSTATION_PORT on the backend (test environments only).' });
+  await repo.audit(actor(req), 'scada.dnp3.test', `${index}:${action}`);
+  res.status(202).json({ accepted: true, index, action, note: 'The DNP3 link picks this up on its next poll.' });
 });
 
 api.post('/alarms/ack-all', async (req, res) => {
   // NOTE: was `.forEach(async ...)` - that pattern doesn't await, so it's a
   // correctness bug once repo calls are async. Use a real loop instead.
-  const alarms = await repo.alarms();
-  for (const a of alarms.filter(a => !a.ack)) {
+  for (const a of await repo.unackedAlarms()) {
     await repo.updateAlarm(a.id, { ack: 1 });
     bus.publish(TOPICS.ALARM_ACKED, { ...a, ack: 1 });
   }
-  res.json(await repo.alarms());
+  res.json(await repo.alarmsLive({ hours: listHours() }));
 });
 
 // ---------- trouble calls ----------
@@ -636,8 +833,15 @@ const CALL_ROLES = ['call_centre_attendant', 'oms_operator', 'system_admin'];
 api.get('/calls/areas', (req, res) =>
   res.json(netSubstations.map((s) => ({ value: s.name, label: cleanSubstation(s.name) }))));
 
+// TCS list: the last LIST_RECENT_HOURS (24), every call still waiting for an incident however old, and every
+// call on an unfinished incident. It used to load every call, every incident and every notification ever, on
+// each TCS reload. Now only the incidents and callbacks of the listed calls are read.
 api.get('/calls', async (req, res) => {
-  const [calls, incidents, callbacks] = await Promise.all([repo.calls(), repo.incidents(), repo.callbacks()]);
+  const calls = await repo.callsLive({ hours: listHours() });
+  const [incidents, callbacks] = await Promise.all([
+    repo.incidentsByIds([...new Set(calls.map((c) => c.linked_id).filter(Boolean))]),
+    repo.callbacksFor(calls.map((c) => c.id)),
+  ]);
   const byId = new Map(incidents.map((i) => [i.id, i]));
   const sentAt = new Map(callbacks.filter((n) => ['logged', 'sent'].includes(n.status)).map((n) => [n.contact_ref, n.ts]));
   res.json(calls.map((c) => {
@@ -647,7 +851,7 @@ api.get('/calls', async (req, res) => {
   }));
 });
 
-api.post('/calls', requireRole(...CALL_ROLES), async (req, res) => {
+api.post('/calls', requireRole(...CALL_ROLES), intakeRateLimit, validate(validateCall), async (req, res) => {
   const b = req.body || {};
   const str = (v) => (typeof v === 'string' ? v.trim() : '');
   const customer = str(b.customer), phone = str(b.phone), address = str(b.address), category = str(b.category);
@@ -665,9 +869,9 @@ api.post('/calls', requireRole(...CALL_ROLES), async (req, res) => {
 });
 
 api.post('/calls/:id/reject', requireRole(...CALL_ROLES), async (req, res) => {
-  const call = (await repo.calls()).find((c) => c.id === req.params.id);
+  const call = await repo.call(req.params.id);
   if (!call) return res.status(404).json({ error: 'not found' });
-  const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  const reason =typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
   if (reason.length < 3 || reason.length > 500) return res.status(400).json({ error: 'reason is required (3-500 characters)' });
   if (call.linked_id) return res.status(409).json({ error: 'call is already linked to an incident' });
   if (call.status === 'rejected') return res.status(409).json({ error: 'call is already rejected' });
@@ -680,8 +884,7 @@ api.post('/calls/:id/reject', requireRole(...CALL_ROLES), async (req, res) => {
 });
 
 api.post('/calls/:id/to-incident', requireRole('oms_operator', 'system_admin'), async (req, res) => {
-  const calls = await repo.calls();
-  const call = calls.find(c => c.id === req.params.id);
+  const call = await repo.call(req.params.id);
   if (!call) return res.status(404).json({ error: 'not found' });
   const id = await repo.nextIncidentId();
   const opened = new Date().toISOString();
@@ -692,108 +895,38 @@ api.post('/calls/:id/to-incident', requireRole('oms_operator', 'system_admin'), 
     sla_due_at: new Date(Date.now() + 180 * 60000).toISOString(), source: 'TCS', substation: call.area || null,
   });
   await repo.updateCall(call.id, { status: 'incident', linked_id: id });
-  await repo.addIncidentEvent(id, actor(req), 'created', `From trouble call ${call.id} (${call.customer})`);
+  await repo.addIncidentEvent(id, req.user, 'created', `From trouble call ${call.id} (${call.customer})`);
   bus.publish(TOPICS.INCIDENT_CREATED, inc);
   await cacheDel('indicators');
   res.status(201).json(inc);
 });
 
 // ---------- complaints (external REST intake - dedup - merge - traceability) ----------
-const CATEGORY_TYPE = { 'No Supply': 'Power Outage', 'Partial Supply': 'Partial Power', 'Voltage': 'Power Quality', 'Wire Down': 'Safety Hazard', 'Meter': 'Metering', 'Other': 'Power Outage' };
-const CATEGORY_SEV = { 'Wire Down': 'critical', 'No Supply': 'high', 'Partial Supply': 'medium', 'Voltage': 'medium', 'Meter': 'low', 'Other': 'medium' };
+// The intake itself (burst-safe, idempotent, one transaction) is realtime/complaintIntake.js.
+export { pickIncident };
 
-const SUPPLY = ['No Supply', 'Partial Supply', 'Voltage'];      // symptoms of one outage
-const OUTAGE_TYPES = ['Power Outage', 'Partial Power', 'Power Quality'];
-// Decide whether a new complaint belongs to an already-open incident at the same substation. (pure)
-// A supply complaint also joins an outage SCADA opened: scada.js creates those with
-// type 'outage' and cause 'SCADA <condition> on <tag>', which neither list above matches.
-const isScadaOutage = (c) => c.source === 'SCADA' || c.type === 'outage';
-export function pickIncident(candidates, category) {
-  const supply = SUPPLY.includes(category);
-  return candidates.find((c) =>
-    supply ? (OUTAGE_TYPES.includes(c.type) || SUPPLY.includes(c.cause) || isScadaOutage(c)) : c.cause === category) || null;
-}
+// Complaints screen: the last LIST_RECENT_HOURS (24) plus every complaint on an unfinished incident, newest
+// first, at most ?limit (default 1000, max 5000); ?before=<ISO time> pages further back. The table only grows.
+api.get('/complaints', async (req, res) => {
+  const limit = intParam(req.query.limit, 1000, 5000);
+  const before = req.query.before && !Number.isNaN(Date.parse(req.query.before)) ? new Date(req.query.before).toISOString() : null;
+  const hours = req.query.hours ? intParam(req.query.hours, 24, 24 * 31) : listHours();
+  const rows = await repo.complaintsLive({ hours, limit, before });
+  res.set({ 'X-List-Truncated': String(rows.length >= limit), 'Access-Control-Expose-Headers': 'X-List-Truncated' });
+  res.json(rows);
+});
 
-// Core intake: takes an external complaint, mints our own query id, resolves the
-// affected substation, and either MERGES into an active matching incident or opens a new one.
-async function ingestComplaint(body, who) {
-  const qid = await repo.nextQueryId();
-  const ts = new Date().toISOString();
-  const category = body.category || 'No Supply';
-  const lat = typeof body.lat === 'number' ? body.lat : null;
-  const lon = typeof body.lon === 'number' ? body.lon : null;
-  const loc = resolveAsset(lat, lon);                       // - nearest DT, feeder, substation (in-memory, sync)
-
-  // OMS-01: a supply complaint inside an active planned outage's window (same
-  // feeder, or same substation when a feeder is unknown) belongs to that
-  // planned outage, not to a new fault incident. A different feeder of the
-  // same substation still opens a fault incident, noted below.
-  const plannedDecision = loc.substation
-    ? plannedComplaintDecision({ category, feeder: loc.feeder, substation: loc.substation }, await repo.plannedOutagesForComplaint(loc.substation))
-    : { action: 'none' };
-  const planned = plannedDecision.action === 'attach' ? plannedDecision.outage : null;
-
-  const candidates = loc.substation && !planned ? await repo.activeIncidentsAtSubstation(loc.substation) : [];
-  const match = pickIncident(candidates, category);
-  let incidentId, action, plannedOutage = null;
-
-  if (planned) {                                            // PLANNED OUTAGE
-    // action stays 'merged' (an existing incident) so the response values API
-    // consumers know are unchanged; the new plannedOutage field marks it.
-    incidentId = planned.incident_id; action = 'merged';
-    await repo.addIncidentEvent(incidentId, who, 'complaint',
-      `Customer complaint during planned outage: ${qid}${body.externalId ? ' (ext ' + body.externalId + ')' : ''} - ${category}, ${body.customer || 'customer'}`);
-    const end = new Date(planned.window_end);
-    plannedOutage = {
-      incidentId, plannedOutageId: planned.id, windowEnd: end.toISOString(),
-      message: `Planned maintenance is in progress in your area. Supply is expected to be restored by ${end.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })}. Ref: ${incidentId}.`,
-    };
-    bus.publish(TOPICS.PLANNED_OUTAGE_UPDATED, { id: planned.id, incidentId, status: planned.status, complaint: qid });
-  } else if (match) {                                       // MERGE
-    incidentId = match.id; action = 'merged';
-    await repo.updateIncident(match.id, { customers: (match.customers || 0) + 1 });
-    await repo.addIncidentEvent(match.id, who, 'complaint', `Merged complaint ${qid}${body.externalId ? ' (ext ' + body.externalId + ')' : ''} - ${category}, ${body.customer || 'customer'}`);
-    bus.publish(TOPICS.INCIDENT_UPDATED, await repo.incident(match.id));
-  } else {                                                  // NEW
-    incidentId = await repo.nextIncidentId(); action = 'created';
-    const inc = await repo.createIncident({
-      id: incidentId, type: CATEGORY_TYPE[category] || 'Power Outage', severity: CATEGORY_SEV[category] || 'medium',
-      status: 'open', zone: loc.substation ? loc.substation.replace(/33\/11 kV/i, '').replace(/S\/s/i, '').trim() : (body.address || 'Unknown'),
-      feeder: loc.feeder, customers: 1, cause: category, lat: lat, lon: lon, crew_id: null,
-      opened_at: ts, ert: null, sla_due_at: new Date(Date.now() + 180 * 60000).toISOString(),
-      source: 'Customer', substation: loc.substation,
-    });
-    await repo.addIncidentEvent(incidentId, who, 'created', `Opened from complaint ${qid} - ${category} near ${loc.substation || 'unknown'}`);
-    bus.publish(TOPICS.INCIDENT_CREATED, inc);
-  }
-  if (plannedDecision.action === 'note') {
-    const po = plannedDecision.outage;
-    await repo.addIncidentEvent(incidentId, who, 'complaint',
-      `Planned outage ${po.incident_id} is active at this substation on feeder ${po.feeder} (this complaint resolved to feeder ${loc.feeder || 'unknown'})`);
-  }
-  await cacheDel('indicators');
-
-  const complaint = await repo.addComplaint({
-    qid, external_id: body.externalId || null, customer: body.customer || null, phone: body.phone || null,
-    address: body.address || null, category, lat, lon, dt_id: loc.dt_id, feeder: loc.feeder,
-    substation: loc.substation, incident_id: incidentId, action, ts,
-  });
-  return { complaint, action, incidentId, resolved: loc, plannedOutage };
-}
-
-api.get('/complaints', async (req, res) => res.json(await repo.complaints()));
-
-// REST intake used by the external complaint service
-api.post('/complaints', async (req, res) => {
-  const r = await ingestComplaint(req.body || {}, actor(req));
-  res.status(201).json({
-    queryId: r.complaint.qid, externalId: r.complaint.external_id, action: r.action,
-    incidentId: r.incidentId, feeder: r.resolved.feeder, substation: r.resolved.substation,
-    complaint: r.complaint,
-    // OMS-01, additive: present only when the complaint was linked to a
-    // planned outage; `message` is what to tell the customer.
-    ...(r.plannedOutage ? { plannedOutage: r.plannedOutage } : {}),
-  });
+// REST intake used by the external complaint service. Call-centre, operator
+// or admin role (an external service needs a service account with one of them).
+// Role check, rate limit and validation (routes/intake.js) run first: a
+// rejected request is answered 403/429/400 and never reaches the queue.
+api.post('/complaints', requireRole(...CALL_ROLES), intakeRateLimit, validate(validateComplaint), async (req, res) => {
+  // Queued durably, then answered once processed (realtime/intakeWorker.js):
+  // 201 as before; 200 + duplicate: true for an externalId already stored
+  // (nothing new is created); 202 + status: 'queued' if it is still waiting
+  // after INTAKE_SYNC_WAIT_MS.
+  const r = await submitComplaint(req.body || {}, req.user);
+  res.status(r.status).json(r.body);
 });
 
 // Full traceback: complaint - query - incident/problem - feeder - substation
@@ -805,27 +938,32 @@ api.get('/complaints/:qid/trace', async (req, res) => {
   res.json({
     complaint: { qid: c.qid, externalId: c.external_id, customer: c.customer, category: c.category, address: c.address, ts: c.ts, action: c.action },
     incident: inc ? { id: inc.id, type: inc.type, severity: inc.severity, status: inc.status, customers: inc.customers } : null,
-    feeder: c.feeder, substation: c.substation, dt: c.dt_id,
+    feeder: c.feeder, substation: c.substation, dt: c.dt_id, locationSource: c.location_source ?? null,
     grouped: siblings.length, groupedIds: siblings.map((s) => s.qid),
   });
 });
 
-// Demo helper: generate a realistic incoming complaint near a random substation
-api.post('/complaints/simulate', async (req, res) => {
+// Demo helper: generate a realistic incoming complaint near a random substation.
+// 404 unless ENABLE_SIMULATORS=true.
+api.post('/complaints/simulate', requireSimulators, async (req, res) => {
   const cats = ['No Supply', 'No Supply', 'Partial Supply', 'Voltage', 'Wire Down', 'Meter'];
   const names = ['Rakesh Verma', 'Sunita Devi', 'Imran Khan', 'Pooja Sharma', 'Deepak Rana', 'Anjali Bisht', 'Mohit Saini', 'Kavita Joshi'];
   const s = netSubstations[Math.floor(Math.random() * netSubstations.length)] || { lat: 29.95, lon: 78.13 };
   const body = {
-    externalId: 'EXT-' + Math.floor(100000 + Math.random() * 899999),
+    // nanoid, not a 6-digit random number: externalId is unique now, and a
+    // collision would turn a demo complaint into a "duplicate".
+    externalId: 'EXT-SIM-' + nanoid(10),
     customer: names[Math.floor(Math.random() * names.length)],
     phone: '9' + Math.floor(100000000 + Math.random() * 899999999),
     category: cats[Math.floor(Math.random() * cats.length)],
     address: 'Near ' + (s.name || '').replace(/33\/11 kV/i, '').replace(/S\/s/i, '').trim(),
     lat: s.lat + (Math.random() - 0.5) * 0.006, lon: s.lon + (Math.random() - 0.5) * 0.006,
   };
-  const r = await ingestComplaint(body, 'complaint-api');
-  res.status(201).json({ queryId: r.complaint.qid, action: r.action, incidentId: r.incidentId, substation: r.resolved.substation, feeder: r.resolved.feeder, category: body.category, customer: body.customer,
-    ...(r.plannedOutage ? { plannedOutage: r.plannedOutage } : {}) });
+  const r = await submitComplaint(body, req.user);
+  const b = r.body;
+  res.status(r.status).json({ queryId: b.queryId, action: b.action, incidentId: b.incidentId, substation: b.substation, feeder: b.feeder, category: body.category, customer: body.customer,
+    ...(b.status ? { status: b.status } : {}),
+    ...(b.plannedOutage ? { plannedOutage: b.plannedOutage } : {}) });
 });
 
 // ---------- indicators / analytics ----------
@@ -834,14 +972,29 @@ api.post('/complaints/simulate', async (req, res) => {
 // short TTL cache takes the repeat load off Postgres without risking a
 // stale value for more than a few seconds. Cache is invalidated explicitly
 // wherever an incident is created/updated (see invalidateIndicators below).
-api.get('/indicators', async (req, res) => {
+// The indices read the WHOLE incident history. The Redis copy is deleted on
+// every new or changed incident, so in a storm every dashboard's refresh
+// recomputed them -- many at once -- on the same CPU that accepts SCADA trips
+// (storm test, 3 Dec 2026: 50 screens, 100 trips/s). Now one computation at a
+// time is shared by every request, and it runs at most every
+// INDICATORS_MIN_MS (default 5 s) however often the cache is deleted.
+const indicatorsMinMs = () => Math.max(0, Number(process.env.INDICATORS_MIN_MS ?? 5000));
+let indicatorsMemo = { at: 0, value: null, pending: null };
+async function currentIndicators() {
+  if (indicatorsMemo.value && Date.now() - indicatorsMemo.at < indicatorsMinMs()) return indicatorsMemo.value;
   const cached = await cacheGet('indicators');
-  if (cached) return res.json(cached);
-  // `planned` (OMS-01) is additive: planned outages, reported separately.
-  const fresh = { ...computeIndices(await repo.incidents()), planned: computePlannedIndices(await repo.plannedOutagesForIndices()) };
-  await cacheSet('indicators', fresh, 15);
-  res.json(fresh);
-});
+  if (cached) return cached;
+  if (indicatorsMemo.pending) return indicatorsMemo.pending;
+  indicatorsMemo.pending = (async () => {
+    // `planned` (OMS-01) is additive: planned outages, reported separately.
+    const fresh = { ...computeIndices(await repo.incidents()), planned: computePlannedIndices(await repo.plannedOutagesForIndices()) };
+    await cacheSet('indicators', fresh, 15);
+    indicatorsMemo = { at: Date.now(), value: fresh, pending: null };
+    return fresh;
+  })();
+  try { return await indicatorsMemo.pending; } finally { indicatorsMemo.pending = null; }
+}
+api.get('/indicators', async (req, res) => res.json(await currentIndicators()));
 api.get('/analytics/monthly', async (req, res) => {
   // Real, stored monthly snapshots -- see POST /analytics/snapshot below for
   // how these get captured. Falls back to the live current-month figure only
@@ -915,7 +1068,7 @@ api.post('/sms', requireRole('oms_operator', 'system_admin'), async (req, res) =
      VALUES ($/id/, $/incidentId/, 'sms', $/label/, NULL, $/message/, $/status/, $/error/, now(), $/feeder/, 'officer', $/by/)
      RETURNING id, ts, status`,
     { id: 'NOT' + nanoid(8), incidentId, label, message, status: r.status, error: r.error || null, feeder, by: actor(req) });
-  if (incidentId) await repo.addIncidentEvent(incidentId, actor(req), 'sms', `SMS to ${label}: ${message}`);
+  if (incidentId) await repo.addIncidentEvent(incidentId, req.user, 'sms', `SMS to ${label}: ${message}`);
   bus.publish(TOPICS.SMS_LOGGED, { id: row.id, incidentId, kind: 'officer' });
   res.status(201).json({ ...row, recipient: label, driver: smsDriverName() });
 });
@@ -945,6 +1098,29 @@ api.get('/analytics/outage-frequency', async (req, res) => {
 // Outage History, Cause Analysis, Recurring Trouble, Worst-Performing Feeders/Devices,
 // Closed Cases. Query: from, to, zone (+ windowDays/minCount for recurring, limit for worst);
 // format=csv downloads the same report.
+// ---------- daily reports in the client's formats (SAIFI/SAIDI, supply hours) ----------
+// One row per feeder of the feeder register (imported from the client's sheet: npm run import:feeder-register),
+// for one IST day. ?format=xlsx downloads the client's layout (infra/dailyReportXlsx.js).
+api.get('/reports/daily', async (req, res) => {
+  const info = await registerRepo.info();
+  res.json({ kinds: Object.entries(DAILY_REPORTS).map(([kind, title]) => ({ kind, title })), register: info });
+});
+api.get('/reports/daily/:kind', async (req, res) => {
+  if (!DAILY_REPORTS[req.params.kind]) return res.status(404).json({ error: `unknown report "${req.params.kind}"` });
+  let day;
+  try { day = istDay(req.query.date); } catch { return res.status(400).json({ error: 'date must be YYYY-MM-DD' }); }
+  const register = await registerRepo.all();
+  if (!register.length) return res.status(409).json({ error: 'The feeder register is empty: import the client sheet first (npm run import:feeder-register).', code: 'NO_REGISTER' });
+  const report = buildDailyReport(req.params.kind, register, await repo.incidentsOverlapping(day.start, day.end), req.query.date);
+  if (req.query.format === 'xlsx') {
+    const buf = await dailyReportXlsx(report);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${dailyReportFileName(report)}"`);
+    return res.send(Buffer.from(buf));
+  }
+  res.json(report);
+});
+
 api.get('/reports/standard', (req, res) => res.json(Object.entries(REPORTS).map(([kind, title]) => ({ kind, title }))));
 api.get('/reports/standard/:kind', async (req, res) => {
   const { from, to, zone, windowDays, minCount, limit, format } = req.query;
@@ -1478,7 +1654,7 @@ api.patch('/mobile/jobs/:id/status', async (req, res) => {
     const away = siteCheck({ status: checkAs, site: inc, lat, lon });
     if (away) {
       if (job.incident_id) {
-        await repo.addIncidentEvent(job.incident_id, 'Crew', 'field', `${status} refused for job ${job.id}: ${away.message}`, ts);
+        await repo.addIncidentEvent(job.incident_id, req.user, 'field', `${status} refused for job ${job.id}: ${away.message}`, ts);
         await notifyCrew(job.incident_id, `${status} was not accepted for job ${job.id}: ${away.message}. Go to the site first.`);
       }
       return res.status(409).json(away);
@@ -1509,7 +1685,7 @@ api.patch('/mobile/jobs/:id/status', async (req, res) => {
 
   const skipped = decision.skipped.length ? ` (skipped ${decision.skipped.join(', ')})` : '';
   await repo.addJobUpdate(job.id, status, lat ?? null, lon ?? null, [note, skipped.trim()].filter(Boolean).join(' ') || null, ts, source);
-  if (job.incident_id) await repo.addIncidentEvent(job.incident_id, operator ? (who.username || 'Control room') : 'Crew', 'field', 'Status: ' + status + skipped, ts);
+  if (job.incident_id) await repo.addIncidentEvent(job.incident_id, req.user, 'field', 'Status: ' + status + skipped, ts);
   // reflect crew status + incident progress back to control room (an
   // off-shift crew stays off_shift: availability is the dispatcher's call)
   // A fault job's Work Complete keeps the crew in_service at the site: the job
@@ -1529,7 +1705,7 @@ api.patch('/mobile/jobs/:id/status', async (req, res) => {
   }
   if (status === 'Work Complete' && job.incident_id) {
     await repo.updateIncident(job.incident_id, { status: 'pending' });
-    await repo.addIncidentEvent(job.incident_id, 'Crew', 'field', 'Work complete - awaiting verification', ts);
+    await repo.addIncidentEvent(job.incident_id, req.user, 'field', 'Work complete - awaiting verification', ts);
     await notifyCrew(job.incident_id, `Job ${job.id}: work complete received. Stay at the site until the control room verifies it; you will get a message here.`);
   }
   if (job.incident_id) await cacheDel('indicators');
@@ -1581,7 +1757,7 @@ api.post('/mobile/jobs/:id/completion', async (req, res) => {
   });
   if (created && job.incident_id) {
     const restored = row.restored ? `, supply restored: ${row.restored}` : '';
-    await repo.addIncidentEvent(job.incident_id, req.user?.username || 'Crew', 'field', `Field completion report submitted for job ${job.id}${restored}`, submittedAt);
+    await repo.addIncidentEvent(job.incident_id, req.user, 'field', `Field completion report submitted for job ${job.id}${restored}`, submittedAt);
     bus.publish(TOPICS.INCIDENT_UPDATED, await repo.incident(job.incident_id));
   }
   bus.publish(TOPICS.JOB_UPDATED, await repo.job(job.id));
@@ -1613,7 +1789,7 @@ api.post('/mobile/jobs/:id/checklist', async (req, res) => {
     event = (await repo.incidentEvents(job.incident_id)).find((e) => e.kind === 'checklist' && e.note === note) || null;
     duplicate = !!event;
     if (!event) {
-      event = await repo.addIncidentEvent(job.incident_id, req.user?.username || 'Crew', 'checklist', note, passedAt);
+      event = await repo.addIncidentEvent(job.incident_id, req.user, 'checklist', note, passedAt);
       bus.publish(TOPICS.INCIDENT_UPDATED, await repo.incident(job.incident_id));
     }
   }
@@ -1633,13 +1809,13 @@ api.post('/mobile/jobs/:id/reopen', async (req, res) => {
   if (!info.undoUntil) return notApplied(res, job, { kind: 'reopen', clientTs: now, reason: 'job locked' });
   const written = await repo.updateJobIf(job.id, job.crew_id, 'Work Complete', { status: 'Work Started', completed_at: null, updated_at: now });
   if (!written) return notApplied(res, job, { kind: 'reopen', clientTs: now, reason: 'job changed meanwhile' });
-  const by = who.username || 'Crew';
+  const by = actor(req);
   await repo.addJobUpdate(job.id, 'Work Started', null, null, `Reopened by ${by} (undo of Work Complete)`, now, isOperator(who) ? 'dispatch' : 'crew');
   if ((await repo.crew(job.crew_id))?.on_shift !== false) await repo.updateCrew(job.crew_id, { status: 'in_service' });
   await repo.syncCrew(job.crew_id);
   if (job.incident_id) {
     await repo.updateIncident(job.incident_id, { status: 'in_progress' });
-    await repo.addIncidentEvent(job.incident_id, by, 'field', `Crew reopened job ${job.id} (undo of Work Complete); back to In Progress`, now);
+    await repo.addIncidentEvent(job.incident_id, req.user, 'field', `Crew reopened job ${job.id} (undo of Work Complete); back to In Progress`, now);
     await cacheDel('indicators');
   }
   await repo.audit(by, 'job.reopen', job.id);
@@ -1662,7 +1838,7 @@ api.post('/incidents/:id/return-for-correction', requireRole('oms_operator', 'sy
   if (inc.status !== 'pending') return res.status(409).json({ code: 'NOT_PENDING', message: 'only a Pending Verification incident can be returned for correction' });
   const job = (await repo.jobsForIncident(inc.id)).find((j) => j.status === 'Work Complete' && j.crew_id);
   if (!job) return res.status(409).json({ code: 'NO_COMPLETED_JOB', message: 'this incident has no completed crew job to return' });
-  const by = req.user?.username || actor(req);
+  const by = actor(req);
   const now = new Date().toISOString();
   const written = await repo.updateJobIf(job.id, job.crew_id, 'Work Complete', { status: 'Requires Revisit', completed_at: null, updated_at: now });
   if (!written) return res.status(409).json({ code: 'JOB_CHANGED', message: 'the job changed meanwhile; reload and try again' });
@@ -1670,7 +1846,7 @@ api.post('/incidents/:id/return-for-correction', requireRole('oms_operator', 'sy
   if ((await repo.crew(job.crew_id))?.on_shift !== false) await repo.updateCrew(job.crew_id, { status: 'in_service' });
   await repo.syncCrew(job.crew_id);
   await repo.updateIncident(inc.id, { status: 'in_progress' });
-  await repo.addIncidentEvent(inc.id, by, 'status', `Returned for correction (job ${job.id}): ${reason}`, now);
+  await repo.addIncidentEvent(inc.id, req.user, 'status', `Returned for correction (job ${job.id}): ${reason}`, now);
   await notifyCrew(inc.id, `Job ${job.id} was RETURNED by the control room: ${reason}. Go back to the job and redo it.`);
   await repo.audit(by, 'incident.return_for_correction', inc.id);
   await cacheDel('indicators');
@@ -1760,7 +1936,7 @@ api.post('/mobile/crews/:id/work-order/start', async (req, res) => {
     if (row?.start_client_id === clientRequestId) return answer(200, { applied: true, duplicate: true });
     return answer(200, { applied: false, reason: row?.status === 'closed' ? 'day already ended' : 'day already started' });
   }
-  await repo.audit(req.user?.username || 'Crew', 'work_order.start', row.id);
+  await repo.audit(actor(req), 'work_order.start', row.id);
   bus.publish(TOPICS.CREW_UPDATED, await repo.crew(crewId));
   answer(201, { applied: true });
 });
@@ -1789,7 +1965,7 @@ api.post('/mobile/crews/:id/work-order/close', async (req, res) => {
     close_sign_off: form.signOff, close_snapshot: wo.closeSnapshot(day, form.carryOver), close_client_id: clientRequestId,
   });
   if (!closed) return answer(200, { applied: false, reason: 'day already ended' });
-  await repo.audit(req.user?.username || 'Crew', 'work_order.close', closed.id);
+  await repo.audit(actor(req), 'work_order.close', closed.id);
   bus.publish(TOPICS.CREW_UPDATED, await repo.crew(crewId));
   answer(200, { applied: true });
 });

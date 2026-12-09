@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { useT, t as tr, tOr } from './i18n.js';
 import { socket } from './api.js';
+import { makeThrottle } from './liveCore.js';
 
 // Text alternative for a chart (WCAG 1.1.1 / 1.3.1): the same numbers as a
 // table that only assistive technology sees. The SVG itself stays role="img".
@@ -86,6 +87,8 @@ export const Icon = ({ name, size = 20 }) => {
     chart: <><path d="M4 20V4M4 20h16" {...P} /><rect x="7" y="12" width="3" height="5" {...P} /><rect x="12" y="8" width="3" height="9" {...P} /><rect x="17" y="5" width="3" height="12" {...P} /></>,
     gear: <><circle cx="12" cy="12" r="3" {...P} /><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" {...P} /></>,
     x: <path d="M6 6l12 12M18 6 6 18" {...P} />,
+    search: <><circle cx="11" cy="11" r="6.5" {...P} /><path d="m16 16 4.5 4.5" {...P} /></>,
+    arrowLeft: <path d="M19 12H5M11 6l-6 6 6 6" {...P} />,
     check: <path d="M4 12l5 5L20 6" {...P} />,
     plus: <path d="M12 5v14M5 12h14" {...P} />,
     arrow: <path d="M5 12h14M13 6l6 6-6 6" {...P} />,
@@ -135,13 +138,19 @@ export const timeAgo = (iso) => {
 };
 export const hhmm = (iso) => iso ? new Date(iso).toTimeString().slice(0, 5) : '—';
 
-// subscribe to one or more socket topics; re-runs cb on any of them
-export function useLiveRefresh(topics, cb) {
+// Subscribe to one or more socket topics; re-runs cb on any of them, at most
+// once per `throttleMs` (default 2 s). The first event runs cb at once; events
+// inside the window are folded into one run at its end, so the last change is
+// never missed. Without the limit a storm (hundreds of events a second) made
+// every open screen reload its lists hundreds of times a second.
+export function useLiveRefresh(topics, cb, { throttleMs = 2000 } = {}) {
+  const cbRef = useRef(cb);
+  cbRef.current = cb;
   useEffect(() => {
-    const h = () => cb();
+    const h = makeThrottle(() => cbRef.current(), throttleMs);
     topics.forEach((t) => socket.on(t, h));
-    return () => topics.forEach((t) => socket.off(t, h));
-  }, topics); // eslint-disable-line
+    return () => { h.cancel(); topics.forEach((t) => socket.off(t, h)); };
+  }, [...topics, throttleMs]); // eslint-disable-line
 }
 
 export function useConnection() {
