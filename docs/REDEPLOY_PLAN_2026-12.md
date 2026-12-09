@@ -66,12 +66,33 @@ O=~/Desktop/OMS-deploy
 for f in .env backend/.env.deploy infra/keycloak-realm.deploy.json backend/config/dnp3.json; do
   [ -f "$O/$f" ] && { mkdir -p "$(dirname "$f")"; cp -p "$O/$f" "$f"; echo "copied $f"; }
 done
-for d in backend/tiles backend/data/cim; do [ -d "$O/$d" ] && { mkdir -p "$(dirname "$d")"; cp -rp "$O/$d" "$d"; echo "copied $d/"; }; done
+for d in backend/tiles backend/data/cim deploy/map-tunnel/keys; do [ -d "$O/$d" ] && { mkdir -p "$(dirname "$d")"; cp -rp "$O/$d" "$d"; echo "copied $d/"; }; done
+echo "ENCRYPTION_KEY=$(cat ~/oms-encryption-key.txt)" >> backend/.env.deploy   # only if step 1 found no ENCRYPTION_KEY: create it first (below)
+chmod 600 backend/.env.deploy
+ls -la deploy/map-tunnel/keys/                                         # id_ed25519 owned by you, not root
 grep -n '^name:' docker-compose.deploy.yml                             # must print: name: oms
 diff <(grep -oE '^[A-Z_]+=' "$O/backend/.env.deploy" | sort) <(grep -oE '^[A-Z_]+=' backend/.env.deploy | sort) && echo "same settings keys"
 ```
 
+- **No `ENCRYPTION_KEY` yet** (step 1 printed 0 and the running backend has none): create one *before* this step with `umask 077; openssl rand -hex 32 > ~/oms-encryption-key.txt`, and keep a second copy off the server. Without it the phones can never be read again.
+- **The map key folder must exist before the first `up`.** If it is missing, Docker creates `deploy/map-tunnel/keys` as an empty root-owned folder and the map shows nothing (`map-tunnel: no key`). Fix: stop `map-tunnel`, `rmdir` the folder, copy the keys, `up -d --force-recreate map-tunnel`.
+
 Read `deploy/ubuntu/DEPLOY.md` in **this** folder for any setting added since 4 Nov ("Required settings" and "Optional settings").
+
+## 3b. Network migrations, if the server has the network schema (before the switch; old OMS keeps running)
+
+A server whose `network.*` tables predate the CIM import (the 4 Nov build) must get these first. Without them the new
+build's map endpoints fail (`is_superseded`, `source_designations`), and builds before the `fix/nca-parts-needs-region` fix
+did not start at all (`column "region" does not exist`). Back up first (step 2). All are idempotent and additive:
+
+```bash
+PG=$(docker compose -f docker-compose.deploy.yml ps -q postgres)
+docker exec "$PG" psql -U oms -d oms -Atc "select to_regclass('network.terminals') is not null"   # f: skip this step
+for m in network_cim_import network_haridwar_cim network_dehradun_scoped network_nca_parts; do
+  docker exec -i "$PG" psql -U oms -d oms -v ON_ERROR_STOP=1 < db/migrations/$m.sql > /dev/null && echo "applied $m"
+done
+```
+**Never apply `network_haridwar_cim.sql` again after a rollback** (it hides the survey data again).
 
 ## 4. Build the new images while the old OMS still runs (about 5–10 min, CPU heavy)
 
@@ -156,3 +177,9 @@ Anything received between step 2 and the rollback is lost, so export it first if
 - [ ] Keep `~/Desktop/OMS-deploy` and the `pre-update` images for a week, then remove them.
 - [ ] Note the deployed commit and the date in `docs/SERVICES.md`, or wherever the team tracks deployments.
 - [ ] **From now on, deploy from git, not from zips** (a checkout of `master` in `OMS-deploy-…`), so `git log` on the server shows what runs.
+
+## Deployment log
+
+| Date | Server | Commit | Notes |
+|---|---|---|---|
+| 9 Dec 2026 | 122.184.90.67 | `cb4f1b1` | Split mode. Downtime about 15 min (12:02 to ~12:17 IST): startup failed on `column "region"` until `network_cim_import.sql` was applied, now step 3b. Map key folder copied afterwards. CIM: Dehradun (IIP Harrawala, Ring Road, Bindal, Govindgarh) and Haridwar (Jagjeetpur, Gauri Shanker). Crew APK rebuilt (EAS `test` profile). Pending: busbar confirmation (6), switch decisions (8), feeder register. |

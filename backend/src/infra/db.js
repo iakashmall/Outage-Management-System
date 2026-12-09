@@ -898,7 +898,8 @@ export async function expectedSchemaVersion(cx = db) {
       EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') AS postgis,
       EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') AS timescaledb`);
   // network: the network schema is applied by hand; its arrival must re-run the migrations that build on it (ncaPartsSchema)
-  const net = (await cx.one("SELECT to_regclass('network.terminals') IS NOT NULL AS ok")).ok;
+  const { NCA_PARTS_READY_SQL } = await import('./ncaPartsSchema.js');
+  const net = (await cx.one(NCA_PARTS_READY_SQL)).ok;
   const inputs = `postgis=${ext.postgis};timescaledb=${ext.timescaledb};enc=${!!process.env.ENCRYPTION_KEY};network=${net}`;
   return createHash('sha256').update(await migrationSources()).update(inputs).digest('hex').slice(0, 24);
 }
