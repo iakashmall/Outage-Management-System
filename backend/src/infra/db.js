@@ -800,6 +800,9 @@ async function runMigrations(cx) {
   await migrateIntake(cx);
   const { migrateFeederKpi } = await import('./feederKpiSchema.js');
   await migrateFeederKpi(cx);
+  // survey parts + NCA switch decisions, once network.* exists (network_topology_schema.sql is applied by hand)
+  const { migrateNcaParts } = await import('./ncaPartsSchema.js');
+  await migrateNcaParts(cx);
 }
 
 // Burst-safe intake (runbook v2 WP1). Idempotent: safe on every boot.
@@ -882,18 +885,21 @@ async function migrateIntake(cx) {
 // refreshNetworkIdentity() (data, not schema: it rebuilds feeder_identity
 // under its own lock) still runs on every start, as before.
 async function migrationSources() {
-  const mods = await Promise.all(['./feederKpiSchema.js', './networkIdentity.js', './complaintPhones.js', './intakeQueue.js', './busRelay.js', './feederRegister.js']
+  const mods = await Promise.all(['./feederKpiSchema.js', './networkIdentity.js', './complaintPhones.js', './intakeQueue.js', './busRelay.js', './feederRegister.js', './ncaPartsSchema.js']
     .map((m) => import(m)));
-  const [kpi, net, phones, queue, relay, register] = mods;
+  const [kpi, net, phones, queue, relay, register, ncaParts] = mods;
   return [runMigrations, migrateIntake, syncIdSequences, kpi.migrateFeederKpi, net.migrateNetworkIdentity,
-    phones.migrateComplaintPhones, queue.migrateIntakeQueue, relay.migrateBusRelay, register.migrateFeederRegister].map((f) => f.toString()).join('\n');
+    phones.migrateComplaintPhones, queue.migrateIntakeQueue, relay.migrateBusRelay, register.migrateFeederRegister, ncaParts.migrateNcaParts]
+    .map((f) => f.toString()).join('\n') + ncaParts.NCA_PARTS_SQL;
 }
 
 export async function expectedSchemaVersion(cx = db) {
   const ext = await cx.one(`SELECT
       EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') AS postgis,
       EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') AS timescaledb`);
-  const inputs = `postgis=${ext.postgis};timescaledb=${ext.timescaledb};enc=${!!process.env.ENCRYPTION_KEY}`;
+  // network: the network schema is applied by hand; its arrival must re-run the migrations that build on it (ncaPartsSchema)
+  const net = (await cx.one("SELECT to_regclass('network.terminals') IS NOT NULL AS ok")).ok;
+  const inputs = `postgis=${ext.postgis};timescaledb=${ext.timescaledb};enc=${!!process.env.ENCRYPTION_KEY};network=${net}`;
   return createHash('sha256').update(await migrationSources()).update(inputs).digest('hex').slice(0, 24);
 }
 

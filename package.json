@@ -21,6 +21,7 @@
     "import:cim:latest": "npm --workspace backend run import:cim:latest --",
     "import:cim:haridwar": "npm --workspace backend run import:cim:haridwar --",
     "import:cim:dehradun": "npm --workspace backend run import:cim:haridwar -- --region dehradun",
+    "network:remove": "npm --workspace backend run network:remove --",
     "dev:backend": "npm --workspace backend start",
     "dev:web": "npm --workspace frontend run dev",
     "dev:mobile": "expo start --web --port 5174",

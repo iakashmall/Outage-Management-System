@@ -37,6 +37,7 @@
     "test:network-source": "node src/selftest-network-source.js",
     "import:cim:latest": "node src/infra/importCimLatest.js",
     "import:cim:haridwar": "node src/infra/importCimHaridwar.js",
+    "network:remove": "node src/infra/removeNetworkRows.js",
     "test:pool": "node src/selftest-pool.js",
     "test:intake": "node src/selftest-intake.js",
     "test:queue": "node src/selftest-queue.js",
@@ -57,7 +58,9 @@
     "test-jobs:remove": "node scripts/test-jobs.mjs --remove",
     "test:lists": "node src/selftest-lists.js",
     "import:feeder-register": "node src/infra/feederRegister.js",
-    "test:daily-reports": "node src/selftest-daily-reports.js"
+    "test:daily-reports": "node src/selftest-daily-reports.js",
+    "test:nca": "node src/infra/selftest-nca.js",
+    "test:cim-parts": "node src/selftest-cim-parts.js"
   },
   "dependencies": {
     "compression": "^1.8.2",

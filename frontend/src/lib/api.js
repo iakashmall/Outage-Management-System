@@ -182,6 +182,13 @@ export const api = {
   networkSection: (mrid) => req('GET', `/network/section/${encodeURIComponent(mrid)}`),
   networkUpstream: (mrid) => req('GET', `/network/upstream/${encodeURIComponent(mrid)}`), // OMS-05: path to the nearest substation
   networkWhatIf: (body) => req('POST', '/network/whatif', body),                               // OMS-05: { assumedOpen, sourceMrid? }
+  // NCA (derived series topology): traces, energisation on the same topology, and switches needing a decision.
+  // open: switch mRIDs assumed open (what-if); geometry: the traced elements come back as GeoJSON to draw.
+  ncaTrace: ({ region, type, from, to, open = [] }) => req('GET', `/network/nca/trace?${new URLSearchParams({ region, type, from, ...(to ? { to } : {}), ...(open.length ? { open: open.join(',') } : {}), geometry: '1' })}`),
+  ncaEnergised: (region, sources = [], open = []) => req('GET', `/network/nca/energised?${new URLSearchParams({ region, ...(sources.length ? { sources: sources.join(',') } : {}), ...(open.length ? { open: open.join(',') } : {}) })}`),
+  ncaSwitches: (region) => req('GET', `/network/nca/switches?region=${encodeURIComponent(region)}`),
+  ncaDecide: (body) => req('PUT', '/network/nca/switches/decision', body),           // { region, switch, downstream: [line mRID], reason }
+  ncaClearDecision: (body) => req('DELETE', '/network/nca/switches/decision', body), // { region, switch, reason }
   
   network: () => req('GET', '/network'),
   // The last 24 h plus every complaint on an open incident (the server's default view).
