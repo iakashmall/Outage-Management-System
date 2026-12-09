@@ -37,7 +37,17 @@ CREATE TABLE IF NOT EXISTS network.switch_decision_history (
 CREATE INDEX IF NOT EXISTS idx_switch_decision_history_switch ON network.switch_decision_history (switch_mrid, changed_at DESC);
 `;
 
+// Ready = network_topology_schema.sql AND network_cim_import.sql are applied (the latter adds terminals.region, which
+// these statements index). A server whose network schema predates the CIM import (the 4 Nov deploy) has
+// network.terminals without region: running then failed every start with 'column "region" does not exist'.
+// expectedSchemaVersion() hashes this same check, so applying network_cim_import.sql later re-runs the migration.
+export const NCA_PARTS_READY_SQL = `SELECT EXISTS (SELECT 1 FROM information_schema.columns
+  WHERE table_schema = 'network' AND table_name = 'terminals' AND column_name = 'region') AS ok`;
+
 export async function migrateNcaParts(cx) {
-  const { ok } = await cx.one("SELECT to_regclass('network.terminals') IS NOT NULL AS ok");
+  const { ok } = await cx.one(NCA_PARTS_READY_SQL);
   if (ok) await cx.none(NCA_PARTS_SQL);
+  else if ((await cx.one("SELECT to_regclass('network.terminals') IS NOT NULL AS t")).t) {
+    console.warn('[migrate] network schema without region: apply db/migrations/network_cim_import.sql, then restart (NCA parts and switch decisions wait for it)');
+  }
 }
