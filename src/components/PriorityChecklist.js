@@ -8,6 +8,8 @@
 // keeps its own red badge to stay visually distinct from High.)
 import { useState } from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
+import { color as theme, radius, shadow, tabular } from "../ui/theme";
+import { CardHeader, CheckCircle, SegmentBar, Capsule } from "../ui/kit";
 
 export const SEVERITY_COLORS = {
   Critical: "#d7382a",
@@ -68,55 +70,47 @@ export default function PriorityChecklist({ severity = "Medium", onChange, initi
     );
   };
 
+  const doneCount = items.filter((_, i) => checked[i]).length;
+  const allDone = doneCount === items.length;
+
   return (
-    <View style={[s.card, { borderColor: color }]}>
-      <View style={s.headerRow}>
-        <Text style={s.title}>Priority checklist</Text>
-        <View style={[s.badge, { backgroundColor: color }]}>
-          <Text style={s.badgeText}>{severity?.toUpperCase()}</Text>
-        </View>
+    <View style={s.card}>
+      <CardHeader
+        icon={allDone ? "checkmark-done" : "list"}
+        tint={allDone ? theme.greenSystem : color}
+        title="Priority checklist"
+        subtitle={allDone ? "All checks done. The job is unlocked." : "Complete every item before you can proceed with this job."}
+        right={<Capsule text={severity?.toUpperCase()} tint={color} />}
+      />
+      <View style={s.progressRow}>
+        <View style={{ flex: 1 }}><SegmentBar count={items.length} done={doneCount} tint={allDone ? theme.greenSystem : color} /></View>
+        <Text style={s.progressText}>{doneCount}/{items.length}</Text>
       </View>
-      <Text style={s.hint}>Complete every item before you can proceed with this job.</Text>
-      {items.map((item, i) => (
-        <Pressable
-          key={i}
-          style={s.row}
-          onPress={() => toggle(i)}
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: !!checked[i] }}
-        >
-          <View style={[s.box, { borderColor: color }, checked[i] && { backgroundColor: color }]}>
-            {checked[i] && <Text style={s.tick}>✓</Text>}
-          </View>
-          <Text style={s.label}>{item}</Text>
-        </Pressable>
-      ))}
+      <View style={s.list}>
+        {items.map((item, i) => (
+          <Pressable
+            key={i}
+            style={({ pressed }) => [s.row, i < items.length - 1 && s.rowDivider, pressed && { opacity: 0.6 }]}
+            onPress={() => toggle(i)}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: !!checked[i] }}
+          >
+            <CheckCircle on={!!checked[i]} tint={color} />
+            <Text style={[s.label, checked[i] && s.labelDone]}>{item}</Text>
+          </Pressable>
+        ))}
+      </View>
     </View>
   );
 }
 
 const s = StyleSheet.create({
-  card: {
-    padding: 16,
-    backgroundColor: "#fff",
-    borderRadius: 12,
-    borderWidth: 1.5,
-    gap: 10,
-  },
-  headerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  title: { fontSize: 15, fontWeight: "700", color: "#0f1b2d" },
-  hint: { fontSize: 11, color: "#7c8da3" },
-  badge: { borderRadius: 12, paddingHorizontal: 9, paddingVertical: 4 },
-  badgeText: { color: "#fff", fontSize: 10, fontWeight: "800", letterSpacing: 0.5 },
-  row: { flexDirection: "row", alignItems: "center", gap: 10 },
-  box: {
-    width: 20,
-    height: 20,
-    borderRadius: 5,
-    borderWidth: 2,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  tick: { color: "#fff", fontSize: 11, fontWeight: "800" },
-  label: { fontSize: 13, flex: 1, color: "#33465f" },
+  card: { padding: 16, backgroundColor: theme.surface, borderRadius: radius.tile + 4, gap: 14, ...shadow.card },
+  progressRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  progressText: { fontSize: 13, fontWeight: "600", color: theme.secondaryLabel, ...tabular },
+  list: { backgroundColor: theme.background, borderRadius: radius.card, paddingHorizontal: 12 },
+  row: { flexDirection: "row", alignItems: "center", gap: 12, minHeight: 50, paddingVertical: 8 },
+  rowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.separator },
+  label: { fontSize: 15, flex: 1, color: theme.label, lineHeight: 20 },
+  labelDone: { color: theme.secondaryLabel },
 });

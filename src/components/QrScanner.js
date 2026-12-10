@@ -2,6 +2,7 @@
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { useState, useEffect, useRef } from "react";
 import { View, Text, Pressable, TextInput, StyleSheet } from "react-native";
+import { color, radius } from "../ui/theme";
 
 export default function QrScanner({ onScan, onClose, visible = true }) {
   const [perm, requestPerm] = useCameraPermissions();
@@ -43,6 +44,7 @@ export default function QrScanner({ onScan, onClose, visible = true }) {
 
   return (
     <View style={s.wrap}>
+      <View>
       <CameraView
         style={s.camera}
         facing="back"
@@ -67,6 +69,14 @@ export default function QrScanner({ onScan, onClose, visible = true }) {
               }
         }
       />
+      <View pointerEvents="none" style={s.finder}>
+        <View style={[s.corner, s.cTL]} />
+        <View style={[s.corner, s.cTR]} />
+        <View style={[s.corner, s.cBL]} />
+        <View style={[s.corner, s.cBR]} />
+      </View>
+      <Text pointerEvents="none" style={s.finderHint}>{done ? "QR captured" : "Point at the asset QR tag"}</Text>
+      </View>
 
       {detectedValue ? <Text style={s.detected}>QR detected: {detectedValue}</Text> : null}
       {error ? <Text style={s.error}>{error}</Text> : null}
@@ -137,37 +147,46 @@ export default function QrScanner({ onScan, onClose, visible = true }) {
 }
 
 const s = StyleSheet.create({
-  wrap: { minHeight: 460, borderRadius: 12, overflow: "hidden", backgroundColor: "#0f1b2d" },
+  finder: { position: "absolute", top: 50, alignSelf: "center", width: 210, height: 210 },
+  corner: { position: "absolute", width: 34, height: 34, borderColor: "#fff" },
+  cTL: { top: 0, left: 0, borderTopWidth: 4, borderLeftWidth: 4, borderTopLeftRadius: 14 },
+  cTR: { top: 0, right: 0, borderTopWidth: 4, borderRightWidth: 4, borderTopRightRadius: 14 },
+  cBL: { bottom: 0, left: 0, borderBottomWidth: 4, borderLeftWidth: 4, borderBottomLeftRadius: 14 },
+  cBR: { bottom: 0, right: 0, borderBottomWidth: 4, borderRightWidth: 4, borderBottomRightRadius: 14 },
+  finderHint: { position: "absolute", bottom: 14, alignSelf: "center", color: "#fff", fontSize: 13, fontWeight: "600", backgroundColor: "rgba(0,0,0,0.45)", overflow: "hidden", borderRadius: 12, paddingHorizontal: 12, paddingVertical: 5 },
+  wrap: { minHeight: 460, borderRadius: radius.tile + 4, overflow: "hidden", backgroundColor: "#000" },
   camera: { height: 320, width: "100%" },
   center: { padding: 24, alignItems: "center", gap: 12 },
-  msg: { textAlign: "center", color: "#33465f" },
-  btn: { backgroundColor: "#1F3864", paddingVertical: 10, paddingHorizontal: 18, borderRadius: 8 },
-  btnText: { color: "#fff", fontWeight: "700" },
+  msg: { textAlign: "center", fontSize: 15, color: color.secondaryLabel },
+  btn: { backgroundColor: color.tint, minHeight: 44, justifyContent: "center", paddingVertical: 10, paddingHorizontal: 20, borderRadius: radius.button },
+  btnText: { color: "#fff", fontSize: 16, fontWeight: "600" },
   btnOff: { opacity: 0.45 },
-  error: { color: "#ffb5a8", padding: 10, fontSize: 12 },
-  detected: { color: "#b9fff3", paddingHorizontal: 10, paddingTop: 8, fontSize: 11 },
+  error: { color: "#ffb5a8", padding: 10, fontSize: 13 },
+  detected: { color: "#b9fff3", paddingHorizontal: 10, paddingTop: 8, fontSize: 12 },
   rescanBtn: {
     marginHorizontal: 10,
     marginTop: 8,
-    backgroundColor: "#274a78",
+    backgroundColor: "rgba(255,255,255,0.18)",
+    minHeight: 44,
+    justifyContent: "center",
     paddingVertical: 9,
-    borderRadius: 8,
+    borderRadius: radius.button,
     alignItems: "center",
   },
-  rescanText: { color: "#fff", fontWeight: "700", fontSize: 12 },
+  rescanText: { color: "#fff", fontWeight: "600", fontSize: 15 },
   manual: { padding: 10, gap: 8 },
-  manualLabel: { color: "#d8e7e2", fontSize: 12, fontWeight: "700" },
-  input: { backgroundColor: "#fff", borderRadius: 8, paddingHorizontal: 10, paddingVertical: 9, color: "#1c2e43" },
+  manualLabel: { color: "rgba(255,255,255,0.75)", fontSize: 13, fontWeight: "600" },
+  input: { backgroundColor: "#fff", borderRadius: radius.field, minHeight: 44, paddingHorizontal: 12, paddingVertical: 9, fontSize: 16, color: color.label },
   testBtn: { alignItems: "center", paddingVertical: 9 },
-  testBtnText: { color: "#b9fff3", fontSize: 12, fontWeight: "700", textDecorationLine: "underline" },
+  testBtnText: { color: "#b9fff3", fontSize: 13, fontWeight: "600", textDecorationLine: "underline" },
   closeBtn: {
     position: "absolute",
     top: 12,
     right: 12,
     backgroundColor: "rgba(0,0,0,.55)",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: radius.pill,
   },
-  closeText: { color: "#fff", fontWeight: "700" },
+  closeText: { color: "#fff", fontWeight: "600" },
 });

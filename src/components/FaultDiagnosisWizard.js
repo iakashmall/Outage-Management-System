@@ -7,6 +7,10 @@
 // symptomOther?, causeOther?, actionOther?, remarks? }.
 import { useState } from "react";
 import { View, Text, Pressable, TextInput, StyleSheet } from "react-native";
+import { color, radius, shadow, sectionHeader } from "../ui/theme";
+import { Icon, CardHeader, Capsule, SegmentBar } from "../ui/kit";
+
+const STEP_ICONS = { symptom: "pulse", cause: "search", action: "build" };
 
 const OTHER = "Other";
 
@@ -90,20 +94,22 @@ export default function FaultDiagnosisWizard({ onComplete, onCancel }) {
 
   return (
     <View style={s.card}>
-      <View style={s.headerRow}>
-        <Text style={s.title}>Fault diagnosis</Text>
-        <Text style={s.stepCount}>{stepIndex + 1} / {STEPS.length}</Text>
+      <CardHeader icon={STEP_ICONS[step.key]} tint={color.redSystem} title="Fault diagnosis" subtitle={step.question} right={<Capsule text={`${stepIndex + 1} of ${STEPS.length}`} />} />
+      <SegmentBar count={STEPS.length} done={stepIndex + 1} />
+      <View style={s.list}>
+        {step.options.map((option, i) => (
+          <Pressable
+            key={option}
+            style={({ pressed }) => [s.option, i < step.options.length - 1 && s.optionDivider, pressed && { backgroundColor: color.fill }]}
+            onPress={() => choose(option)}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: selected === option }}
+          >
+            <Text style={[s.optionText, selected === option && s.optionTextOn]}>{option}</Text>
+            {selected === option ? <Icon name="checkmark" size={22} color={color.tint} /> : null}
+          </Pressable>
+        ))}
       </View>
-      <Text style={s.question}>{step.question}</Text>
-      {step.options.map((option) => (
-        <Pressable
-          key={option}
-          style={[s.option, selected === option && s.optionOn]}
-          onPress={() => choose(option)}
-        >
-          <Text style={[s.optionText, selected === option && s.optionTextOn]}>{option}</Text>
-        </Pressable>
-      ))}
       {needsReason && (
         <TextInput
           style={s.input}
@@ -136,6 +142,7 @@ export default function FaultDiagnosisWizard({ onComplete, onCancel }) {
         </Pressable>
         <Pressable style={[s.nextBtn, !canNext && s.nextBtnOff]} disabled={!canNext} onPress={next}>
           <Text style={s.nextBtnText}>{isLast ? "Confirm diagnosis" : "Next"}</Text>
+          <Icon name={isLast ? "checkmark" : "chevron-forward"} size={18} color="#fff" style={{ marginLeft: 4 }} />
         </Pressable>
       </View>
     </View>
@@ -143,22 +150,19 @@ export default function FaultDiagnosisWizard({ onComplete, onCancel }) {
 }
 
 const s = StyleSheet.create({
-  card: { padding: 16, backgroundColor: "#fff", borderRadius: 12, gap: 10, borderWidth: 1, borderColor: "#e6ecf3" },
-  headerRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  title: { fontSize: 15, fontWeight: "700", color: "#0f1b2d" },
-  stepCount: { fontSize: 11, color: "#7c8da3", fontWeight: "700" },
-  question: { fontSize: 13, color: "#33465f", fontWeight: "600", marginBottom: 2 },
-  option: { borderWidth: 1.5, borderColor: "#e6ecf3", borderRadius: 8, padding: 10 },
-  optionOn: { borderColor: "#1F3864", backgroundColor: "#eef2f8" },
-  optionText: { fontSize: 13, color: "#33465f" },
-  optionTextOn: { color: "#1F3864", fontWeight: "700" },
-  label: { fontSize: 11, fontWeight: "800", color: "#7c8da3", letterSpacing: 0.5, marginTop: 4 },
-  input: { borderWidth: 1.5, borderColor: "#c7d0dc", borderRadius: 8, padding: 10, fontSize: 14, color: "#0f1b2d", minHeight: 44, textAlignVertical: "top" },
+  card: { padding: 16, backgroundColor: color.surface, borderRadius: radius.tile + 4, gap: 14, ...shadow.card },
+  list: { backgroundColor: color.background, borderRadius: radius.card, overflow: "hidden" },
+  option: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, minHeight: 50, paddingHorizontal: 14, paddingVertical: 10 },
+  optionDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
+  optionText: { fontSize: 16, color: color.label, flex: 1 },
+  optionTextOn: { color: color.tint, fontWeight: "600" },
+  label: { ...sectionHeader, fontSize: 12, marginTop: 4 },
+  input: { backgroundColor: color.background, borderWidth: 1, borderColor: color.separator, borderRadius: radius.field, padding: 12, fontSize: 16, color: color.label, minHeight: 44, textAlignVertical: "top" },
   remarks: { minHeight: 70 },
-  navRow: { flexDirection: "row", gap: 10, marginTop: 6 },
-  backBtn: { flex: 1, alignItems: "center", padding: 11, borderRadius: 8, borderWidth: 1, borderColor: "#c7d0dc" },
-  backBtnText: { color: "#7c8da3", fontWeight: "700" },
-  nextBtn: { flex: 2, alignItems: "center", padding: 11, borderRadius: 8, backgroundColor: "#1F3864" },
-  nextBtnOff: { backgroundColor: "#aab4c2" },
-  nextBtnText: { color: "#fff", fontWeight: "800" },
+  navRow: { flexDirection: "row", gap: 10, marginTop: 2 },
+  backBtn: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 52, padding: 12, borderRadius: radius.tile, backgroundColor: color.fill },
+  backBtnText: { color: color.tint, fontSize: 16, fontWeight: "600" },
+  nextBtn: { flex: 2, flexDirection: "row", alignItems: "center", justifyContent: "center", minHeight: 52, padding: 12, borderRadius: radius.tile, backgroundColor: color.tint, ...shadow.floating },
+  nextBtnOff: { backgroundColor: color.gray, boxShadow: "none" },
+  nextBtnText: { color: "#fff", fontSize: 17, fontWeight: "600" },
 });

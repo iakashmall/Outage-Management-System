@@ -13,6 +13,7 @@ import { getPlannedOutage, requestPermit, withdrawPermit, returnPermit, sendCrew
 import { recordConfirmation, pendingConfirmations, flushSafety, discardRejected } from '../lib/safetyStore';
 import { stepUiState, isUnreachable } from '../lib/plannedOutage';
 import { getLocation } from '../lib/location';
+import { color, radius, shadow, tabular, sectionHeader } from '../ui/theme';
 
 const POLL_MS = 10000;
 const ACTION_TEXT = {
@@ -316,10 +317,10 @@ function ReturnForm({ busy, onCancel, onSubmit }) {
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: '#FFFFFF', borderRadius: 14, padding: 14, marginTop: 14, borderWidth: 1, borderColor: '#D5DCE5' },
-  title: { color: '#1F3864', fontWeight: '800', fontSize: 13, letterSpacing: 0.5 },
-  meta: { color: '#47566B', fontSize: 13, marginTop: 3 },
-  section: { color: '#6B7A90', fontWeight: '700', fontSize: 11, letterSpacing: 0.8, marginBottom: 5 },
+  card: { backgroundColor: color.surface, borderRadius: radius.tile + 4, padding: 16, ...shadow.card },
+  title: { ...sectionHeader, color: color.tint },
+  meta: { color: color.secondaryLabel, fontSize: 14, marginTop: 3 },
+  section: { ...sectionHeader, fontSize: 12, marginBottom: 6 },
   warn: { color: '#8A4B00', backgroundColor: '#FFF4E5', borderRadius: 8, padding: 8, marginTop: 8, fontSize: 13 },
   unsyncedBanner: { backgroundColor: '#B42318', borderRadius: 10, padding: 10, marginTop: 10 },
   rejectedBanner: { backgroundColor: '#7A1A12', borderRadius: 10, padding: 10, marginTop: 10 },
@@ -332,24 +333,24 @@ const styles = StyleSheet.create({
   step_actionable: { backgroundColor: '#FFFFFF', borderColor: '#1F3864', borderWidth: 2 },
   step_control_room: { backgroundColor: '#F2F4F7', borderColor: '#E1E5EB' },
   step_pending: { backgroundColor: '#FFFFFF', borderColor: '#E1E5EB' },
-  stepSeq: { width: 22, color: '#6B7A90', fontWeight: '700' },
-  stepText: { color: '#1D2939', fontSize: 14 },
-  stepSub: { color: '#6B7A90', fontSize: 12, marginTop: 2 },
+  stepSeq: { width: 22, color: color.secondaryLabel, fontWeight: '600', ...tabular },
+  stepText: { color: color.label, fontSize: 15 },
+  stepSub: { color: color.secondaryLabel, fontSize: 13, marginTop: 2 },
   okText: { color: '#1E7B46', fontSize: 12.5, marginTop: 3, fontWeight: '600' },
   badText: { color: '#B42318', fontSize: 12.5, marginTop: 3, fontWeight: '800' },
-  confirmBtn: { backgroundColor: '#1F3864', borderRadius: 9, paddingHorizontal: 12, paddingVertical: 9, marginLeft: 8 },
-  confirmText: { color: '#FFFFFF', fontWeight: '800' },
-  primary: { backgroundColor: '#1F3864', borderRadius: 10, paddingVertical: 12, alignItems: 'center', marginTop: 8 },
-  primaryText: { color: '#FFFFFF', fontWeight: '800', fontSize: 15 },
+  confirmBtn: { backgroundColor: color.tint, borderRadius: radius.button, minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 9, marginLeft: 8 },
+  confirmText: { color: '#FFFFFF', fontWeight: '600', fontSize: 15 },
+  primary: { backgroundColor: color.tint, borderRadius: radius.button, minHeight: 50, paddingVertical: 14, alignItems: 'center', justifyContent: 'center', marginTop: 8 },
+  primaryText: { color: '#FFFFFF', fontWeight: '600', fontSize: 17 },
   disabled: { opacity: 0.45 },
-  smallBtn: { paddingVertical: 8, alignItems: 'center', marginTop: 6, borderRadius: 8, borderWidth: 1, borderColor: '#D5DCE5', backgroundColor: '#FFFFFF' },
-  smallBtnText: { color: '#1F3864', fontWeight: '700' },
-  waiting: { flexDirection: 'row', alignItems: 'center', padding: 10, backgroundColor: '#EEF2F7', borderRadius: 10 },
+  smallBtn: { minHeight: 44, paddingVertical: 10, alignItems: 'center', justifyContent: 'center', marginTop: 6, borderRadius: radius.button, backgroundColor: color.tintFill },
+  smallBtnText: { color: color.tint, fontWeight: '600', fontSize: 15 },
+  waiting: { flexDirection: 'row', alignItems: 'center', padding: 12, backgroundColor: color.fill, borderRadius: radius.field },
   permitCard: { backgroundColor: '#EEF6FF', borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#9DB8DB' },
   permitNo: { color: '#1F3864', fontWeight: '800', fontSize: 15 },
   declRow: { flexDirection: 'row', alignItems: 'center', marginTop: 6 },
-  input: { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#D5DCE5', borderRadius: 8, padding: 8, marginTop: 8, minHeight: 60, textAlignVertical: 'top', color: '#1D2939' },
-  chip: { borderWidth: 1, borderColor: '#1F3864', borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5 },
-  chipOn: { backgroundColor: '#1F3864' },
-  chipText: { color: '#1F3864', fontWeight: '700', fontSize: 13 },
+  input: { backgroundColor: color.surface, borderWidth: 1, borderColor: color.separator, borderRadius: radius.field, padding: 12, marginTop: 8, minHeight: 60, fontSize: 16, textAlignVertical: 'top', color: color.label },
+  chip: { borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 7, backgroundColor: color.fill },
+  chipOn: { backgroundColor: color.tint },
+  chipText: { color: color.tint, fontWeight: '600', fontSize: 13 },
 });
