@@ -317,7 +317,7 @@ function ReturnForm({ busy, onCancel, onSubmit }) {
 }
 
 const styles = StyleSheet.create({
-  card: { backgroundColor: color.surface, borderRadius: radius.card, padding: 16, marginTop: 14, ...shadow.card },
+  card: { backgroundColor: color.surface, borderRadius: radius.tile + 4, padding: 16, ...shadow.card },
   title: { ...sectionHeader, color: color.tint },
   meta: { color: color.secondaryLabel, fontSize: 14, marginTop: 3 },
   section: { ...sectionHeader, fontSize: 12, marginBottom: 6 },

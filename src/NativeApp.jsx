@@ -62,7 +62,7 @@ import PlannedOutagePanel from './components/PlannedOutagePanel';
 import { getPlannedOutage, updatePlannedJobStatus } from './lib/api.js';
 import { gateFor } from './lib/plannedOutage';
 import { color, radius, shadow, tabular, sectionHeader } from './ui/theme';
-import { Icon, PressableScale, IconTile, IconCircle } from './ui/kit';
+import { Icon, PressableScale, IconTile, IconCircle, NavBar, CardHeader, SegmentBar, Capsule, StatusTracker, ListRow, Callout } from './ui/kit';
 import { BlurView, BlurTargetView } from 'expo-blur';
 
 WebBrowser.maybeCompleteAuthSession();
@@ -126,6 +126,16 @@ const WEEKDAYS = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDA
 const TAB_ICONS = { Dashboard: 'home', Today: 'calendar', Jobs: 'briefcase', Map: 'map', Profile: 'person-circle' };
 const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const MAX_JOB_PHOTOS = 25;
+// Job status tracker on the incident screen (look only; the order mirrors
+// NEXT_STATUS). NEXT_ICON = glyph on the big status button.
+const JOB_TRACKER = [
+  { key: 'Acknowledged', label: 'Accepted', icon: 'checkmark' },
+  { key: 'En Route', label: 'En Route', icon: 'car' },
+  { key: 'On Site', label: 'On Site', icon: 'location' },
+  { key: 'Work Started', label: 'Working', icon: 'construct' },
+  { key: 'Work Finished', label: 'Finished', icon: 'flag' },
+];
+const NEXT_ICON = { Acknowledged: 'checkmark-circle', 'En Route': 'car', 'On Site': 'location', 'Work Started': 'construct', 'Work Finished': 'flag' };
 
 // The offline map pack and GPS uploads need either a real login or the
 // no-auth map test server (MAP_TEST_SERVER in config.js).
@@ -1253,19 +1263,21 @@ function NativeAppScreen() {
       </Modal>
       <Modal visible={messagesVisible} animationType="slide" onRequestClose={() => setMessagesVisible(false)}>
         <SafeAreaView style={styles.detailSafe}>
-          <View style={styles.detailHeader}>
-            <Text style={styles.detailId}>OMS messages</Text>
-            <Pressable onPress={() => setMessagesVisible(false)}>
-              <Text style={styles.detailBack}>Close</Text>
-            </Pressable>
-          </View>
+          <NavBar
+            title="Messages"
+            right={(
+              <Pressable onPress={() => setMessagesVisible(false)} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.navDone}>Done</Text>
+              </Pressable>
+            )}
+          />
           <ScrollView contentContainerStyle={styles.detailContent} keyboardShouldPersistTaps="handled">
             <Text style={styles.subtitle}>Messages for {crew.name}&apos;s assigned jobs.</Text>
             {!crewMessages.length ? <Text style={styles.mapEmpty}>No OMS messages yet.</Text> : null}
             {crewMessages.map((item) => (
-              <View key={item.id} style={[styles.messageRow, isOwnMessage(item) && styles.messageRowOwn]}>
-                <Text style={styles.messageBody}>{item.body}</Text>
-                <Text style={styles.messageMeta}>{isOwnMessage(item) ? 'You' : item.sender} · {item.job_id} · {new Date(item.ts).toLocaleString()}</Text>
+              <View key={item.id} style={[styles.bubble, isOwnMessage(item) ? styles.bubbleOwn : styles.bubbleThem]}>
+                <Text style={[styles.messageBody, isOwnMessage(item) && styles.bubbleOwnText]}>{item.body}</Text>
+                <Text style={[styles.messageMeta, isOwnMessage(item) && styles.bubbleOwnMeta]}>{isOwnMessage(item) ? 'You' : item.sender} · {item.job_id} · {new Date(item.ts).toLocaleString()}</Text>
               </View>
             ))}
             {isAuthenticated() && <MessageComposer jobs={liveJobs.filter((j) => !isJobDone(j))} onSent={reloadMessages} />}
@@ -1321,18 +1333,26 @@ function MessageComposer({ jobs, jobId: fixedJobId, onSent }) {
         </View>
       )}
       {!fixedJobId && jobs.length === 1 && <Text style={styles.messageMeta}>About {jobs[0].id} · {jobs[0].title}</Text>}
-      <TextInput
-        style={styles.composerInput}
-        value={text}
-        onChangeText={setText}
-        placeholder="Type a message to the OMS operator"
-        placeholderTextColor="#9aa8bb"
-        multiline
-        maxLength={1000}
-      />
-      <Pressable style={[styles.primaryBtn, (!text.trim() || busy) && { opacity: 0.5 }]} onPress={send} disabled={!text.trim() || busy}>
-        <Text style={styles.primaryBtnText}>{busy ? 'Sending…' : 'Send message'}</Text>
-      </Pressable>
+      <View style={styles.composerRow}>
+        <TextInput
+          style={styles.composerField}
+          value={text}
+          onChangeText={setText}
+          placeholder="Message the OMS operator"
+          placeholderTextColor={color.tertiaryLabel}
+          multiline
+          maxLength={1000}
+        />
+        <Pressable
+          style={[styles.composerSend, (!text.trim() || busy) && { backgroundColor: color.gray }]}
+          onPress={send}
+          disabled={!text.trim() || busy}
+          accessibilityRole="button"
+          accessibilityLabel={busy ? 'Sending' : 'Send message'}
+        >
+          {busy ? <ActivityIndicator color="#fff" size="small" /> : <Icon name="arrow-up" size={20} color="#fff" />}
+        </Pressable>
+      </View>
       {status ? <Text style={styles.assetValue}>{status}</Text> : null}
     </View>
   );
@@ -1727,12 +1747,16 @@ function PhotoCamera({ tag, onCapture, onClose }) {
       </View>
       {error ? <Text style={styles.photoCameraError}>{error}</Text> : null}
       <View style={styles.photoCameraActions}>
-        <Pressable style={styles.secondaryBtn} onPress={onClose} disabled={busy}>
-          <Text style={styles.secondaryBtnText}>Cancel</Text>
+        <Pressable style={styles.photoCameraSide} onPress={onClose} disabled={busy} accessibilityRole="button">
+          <Text style={styles.photoCameraCancel}>Cancel</Text>
         </Pressable>
-        <Pressable style={styles.primaryBtn} onPress={capture} disabled={busy}>
-          <Text style={styles.primaryBtnText}>{busy ? 'Saving…' : 'Capture photo'}</Text>
+        <Pressable onPress={capture} disabled={busy} accessibilityRole="button" accessibilityLabel={busy ? 'Saving photo' : 'Capture photo'}
+          style={({ pressed }) => [styles.shutterRing, pressed && { transform: [{ scale: 0.94 }] }]}>
+          <View style={[styles.shutter, busy && { backgroundColor: 'rgba(255,255,255,0.5)' }]}>
+            {busy ? <ActivityIndicator color={color.tint} /> : null}
+          </View>
         </Pressable>
+        <View style={styles.photoCameraSide} />
       </View>
     </View>
   );
@@ -2141,14 +2165,18 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
     }
   };
 
+  const severity = job.severity || 'Medium';
+  const severityKey = severity.charAt(0).toUpperCase() + severity.slice(1).toLowerCase();
+  const sevColor = severityColors[severityKey] || severityColors.Medium;
+  const trackerAt = DONE_STATUSES.includes(String(job.status || '').toLowerCase())
+    ? JOB_TRACKER.length
+    : JOB_TRACKER.findIndex((st) => st.key === job.status);
+  const showFooter = checklistDone && next && !completionStep && !readOnly;
+  const canReassign = checklistDone && isAuthenticated() && !readOnly && !isJobDone(job);
+
   return (
     <SafeAreaView style={styles.detailSafe}>
-      <View style={styles.detailHeader}>
-        <Pressable onPress={onClose}>
-          <Text style={styles.detailBack}>← Back</Text>
-        </Pressable>
-        <Text style={styles.detailId}>{job.id}</Text>
-      </View>
+      <NavBar title={job.id} backLabel="Jobs" onBack={onClose} />
       <ScrollView
         ref={scrollRef}
         contentContainerStyle={styles.detailContent}
@@ -2157,35 +2185,53 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
       >
         <GlimpseBanner glimpse={glimpse} onPress={onGlimpse} onDismiss={onDismissGlimpse} />
         <NoticeBanner notice={notice} onDismiss={onDismissNotice} />
-        <Text style={[styles.jobTitle, { fontSize: 22 }]}>{job.title}</Text>
-        <Text style={styles.address}>📍 {job.address}</Text>
-        {jobPlanLine(job) ? <Text style={styles.planLine}>{jobPlanLine(job)}</Text> : null}
-        <View style={styles.detailStats}>
-          <View>
-            <Text style={styles.statLabel}>Feeder</Text>
-            <Text style={styles.statValue}>{job.feeder ?? '—'}</Text>
+
+        <View style={styles.heroCard}>
+          <View style={[styles.heroStripe, { backgroundColor: sevColor }]} />
+          <View style={styles.row}>
+            <View style={[styles.severityBadge, { backgroundColor: `${sevColor}1F` }]}>
+              <View style={[styles.severityDot, { backgroundColor: sevColor }]} />
+              <Text style={[styles.severityBadgeText, { color: sevColor }]}>{severity.toUpperCase()}</Text>
+            </View>
+            <Text style={[styles.status, statusTone(job.status)]}>{job.status || 'Unknown status'}</Text>
           </View>
-          <View>
-            <Text style={styles.statLabel}>Customers</Text>
-            <Text style={styles.statValue}>{job.customers ?? '—'}</Text>
+          <Text style={styles.heroTitle}>{job.title}</Text>
+          <View style={styles.iconLine}>
+            <Icon name="location" size={15} color={color.redSystem} />
+            <Text style={[styles.address, styles.iconLineText]}>{job.address}</Text>
           </View>
-          <View>
-            <Text style={styles.statLabel}>Status</Text>
-            <Text style={styles.statValue}>{job.status}</Text>
+          {jobPlanLine(job) ? <Text style={styles.planLine}>{jobPlanLine(job)}</Text> : null}
+          <View style={styles.heroStats}>
+            <View style={styles.heroStat}>
+              <IconCircle name="git-network-outline" size={30} />
+              <Text style={styles.heroStatValue} numberOfLines={1}>{job.feeder ?? '—'}</Text>
+              <Text style={styles.heroStatLabel}>Feeder</Text>
+            </View>
+            <View style={styles.heroStatDivider} />
+            <View style={styles.heroStat}>
+              <IconCircle name="people-outline" size={30} tint={color.orangeSystem} />
+              <Text style={styles.heroStatValue} numberOfLines={1}>{job.customers ?? '—'}</Text>
+              <Text style={styles.heroStatLabel}>Customers</Text>
+            </View>
+            <View style={styles.heroStatDivider} />
+            <View style={styles.heroStat}>
+              <IconCircle name="camera-outline" size={30} tint={color.purple} />
+              <Text style={styles.heroStatValue} numberOfLines={1}>{photoCount}/{MAX_JOB_PHOTOS}</Text>
+              <Text style={styles.heroStatLabel}>Photos</Text>
+            </View>
+          </View>
+          <View style={styles.heroTracker}>
+            <StatusTracker steps={JOB_TRACKER} current={trackerAt} />
           </View>
         </View>
 
         {draft ? <PriorityChecklist key={job.id} severity={job.severity} initial={priorityItems} onChange={onPriorityChecklist} /> : null}
 
         {!checklistDone && (
-          <View style={styles.checklistLock}>
-            <Text style={styles.checklistLockText}>
-              Complete the priority checklist above to unlock the rest of this job.
-            </Text>
-          </View>
+          <Callout tone="warning">Complete the priority checklist above to unlock the rest of this job.</Callout>
         )}
 
-        <View onLayout={(e) => { flowY.current = e.nativeEvent.layout.y; }}>
+        <View onLayout={(e) => { flowY.current = e.nativeEvent.layout.y; }} style={{ gap: 14 }}>
         {checklistDone && showSafety && (
           <SafetyChecklist
             onPass={(items) => {
@@ -2196,6 +2242,18 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
             }}
             onCancel={() => setShowSafety(false)}
           />
+        )}
+
+        {checklistDone && completionStep && (
+          <View style={styles.flowSteps}>
+            <Text style={styles.flowStepsTitle}>Close out the job</Text>
+            <SegmentBar count={3} done={{ diagnosis: 1, parts: 2, signoff: 3 }[completionStep] || 0} />
+            <View style={styles.flowStepsLabels}>
+              {['Diagnosis', 'Parts', 'Sign-off'].map((l, i) => (
+                <Text key={l} style={[styles.flowStepsLabel, i < ({ diagnosis: 1, parts: 2, signoff: 3 }[completionStep] || 0) && styles.flowStepsLabelOn]}>{l}</Text>
+              ))}
+            </View>
+          </View>
         )}
 
         {checklistDone && completionStep === 'diagnosis' && (
@@ -2219,14 +2277,15 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
         )}
 
         {checklistDone && completionStep === 'signoff' && !job.planned && (
-          <View style={styles.restoredBox}>
-            <Text style={styles.sectionSmall}>SUPPLY RESTORED?</Text>
-            <View style={styles.restoredRow}>
+          <View style={styles.flowCard}>
+            <CardHeader icon="bulb" tint={color.orangeSystem} title="Supply restored?" subtitle="Tell the control room the state you left it in." />
+            <View style={styles.segmented}>
               {RESTORED_CHOICES.map((c) => (
                 <Pressable key={c.value} onPress={() => setRestored(c.value)}
-                  style={[styles.restoredChoice, restored === c.value && styles.restoredChoiceOn]}
+                  style={[styles.segment, restored === c.value && styles.segmentOn]}
+                  accessibilityRole="radio"
                   accessibilityState={{ selected: restored === c.value }}>
-                  <Text style={[styles.restoredChoiceText, restored === c.value && styles.restoredChoiceTextOn]}>{c.label}</Text>
+                  <Text style={[styles.segmentText, restored === c.value && styles.segmentTextOn]}>{c.label}</Text>
                 </Pressable>
               ))}
             </View>
@@ -2241,51 +2300,47 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
         </View>
 
         {undelivered && !job.planned && (
-          <View style={styles.checklistLock}>
-            <Text style={styles.checklistLockText}>
-              Completion form not delivered: {undelivered.reason}. It is kept on this phone.
-            </Text>
+          <Callout tone="error" title="Completion form not delivered">
+            <Text style={styles.calloutText}>{undelivered.reason}. It is kept on this phone.</Text>
             {canResendCompletion(job) ? (
               <Pressable style={styles.secondaryBtn} onPress={resendCompletion} disabled={advancing}>
                 <Text style={styles.secondaryBtnText}>Send completion form again</Text>
               </Pressable>
             ) : (
-              <Text style={styles.checklistLockText}>
+              <Text style={styles.calloutText}>
                 {job.locked ? 'The job is locked; tell the control room.' : 'It can be sent again once the job is Work Started.'}
               </Text>
             )}
-          </View>
+          </Callout>
         )}
 
         {(checklistDone || readOnly) && (signOff || (isCompleted(job) && !job.planned)) && (
-          <View style={styles.completionSummary}>
-            <Text style={styles.completionSummaryTitle}>{readOnly ? `${SUBMITTED_LABEL} (locked)` : SUBMITTED_LABEL}</Text>
-            {readOnly && (
-              <Text style={styles.completionSummaryLine}>
-                The job is locked. Anything else goes through the control room (they can return it for correction).
-              </Text>
-            )}
-            {diagnosis && (
-              <Text style={styles.completionSummaryLine}>
-                Symptom: {diagText(diagnosis, 'symptom')} · Cause: {diagText(diagnosis, 'cause')} · Action: {diagText(diagnosis, 'action')}
-              </Text>
-            )}
-            {diagnosis?.remarks ? <Text style={styles.completionSummaryLine}>Remarks: {diagnosis.remarks}</Text> : null}
-            {partsUsed && partsUsed.length > 0 && (
-              <Text style={styles.completionSummaryLine}>
-                Parts: {partsUsed.map((p) => `${p.name} ×${p.qty}`).join(', ')}
-              </Text>
-            )}
-            {restored && (
-              <Text style={styles.completionSummaryLine}>
-                Supply restored: {RESTORED_CHOICES.find((c) => c.value === restored)?.label}
-              </Text>
-            )}
-            {signOff && (
-              <Text style={styles.completionSummaryLine}>
-                Signed off by {signOff.name} at {new Date(signOff.signedAt).toLocaleTimeString()}
-              </Text>
-            )}
+          <View style={styles.flowCard}>
+            <CardHeader
+              icon={readOnly ? 'lock-closed' : 'checkmark-done'}
+              tint={color.greenSystem}
+              title={readOnly ? `${SUBMITTED_LABEL} (locked)` : SUBMITTED_LABEL}
+              subtitle={readOnly ? 'The job is locked. Anything else goes through the control room (they can return it for correction).' : undefined}
+            />
+            <View style={styles.summaryList}>
+              {diagnosis && (
+                <>
+                  <SummaryLine label="Symptom" value={diagText(diagnosis, 'symptom')} />
+                  <SummaryLine label="Cause" value={diagText(diagnosis, 'cause')} />
+                  <SummaryLine label="Action" value={diagText(diagnosis, 'action')} />
+                </>
+              )}
+              {diagnosis?.remarks ? <SummaryLine label="Remarks" value={diagnosis.remarks} /> : null}
+              {partsUsed && partsUsed.length > 0 && (
+                <SummaryLine label="Parts" value={partsUsed.map((p) => `${p.name} ×${p.qty}`).join(', ')} />
+              )}
+              {restored && (
+                <SummaryLine label="Supply restored" value={RESTORED_CHOICES.find((c) => c.value === restored)?.label} />
+              )}
+              {signOff && (
+                <SummaryLine label="Signed off" value={`${signOff.name} at ${new Date(signOff.signedAt).toLocaleTimeString()}`} />
+              )}
+            </View>
             {canReopen(job) && (
               <Pressable style={styles.secondaryBtn} onPress={reopen} disabled={reopening}>
                 <Text style={styles.secondaryBtnText}>
@@ -2296,110 +2351,44 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
           </View>
         )}
 
-        {/* Only once the crew has marked En Route, so the control room knows
-            they left before they navigate. (A blocked On Site check has its
-            own Navigate button below.) */}
-        {checklistDone && job.status === 'En Route' && (
-        <Pressable style={styles.secondaryBtn} onPress={() => {
-          onNavigate(job);
-        }}>
-          <Text style={styles.secondaryBtnText}>Navigate to site</Text>
-        </Pressable>
-        )}
         {checklistDone && (
-        <Pressable style={styles.secondaryBtn} onPress={loadMessages}>
-          <Text style={styles.secondaryBtnText}>Messages with the control room</Text>
-        </Pressable>
-        )}
-        {checklistDone && messagesOpen && (
-          <View style={styles.messagesPanel}>
-            <View style={styles.messagesHeader}>
-              <Text style={styles.sectionSmall}>OMS JOB MESSAGES</Text>
-              <Pressable onPress={() => setMessagesOpen(false)}>
-                <Text style={styles.messagesClose}>Close</Text>
-              </Pressable>
+          <View>
+            <Text style={styles.groupHeaderTight}>ON THIS JOB</Text>
+            <View style={styles.group}>
+              {/* Navigate only once the crew has marked En Route, so the control
+                  room knows they left. (A blocked On Site check has its own
+                  Navigate button below.) */}
+              {job.status === 'En Route' && (
+                <ListRow icon="navigate" tint={color.tint} label="Navigate to site" detail={job.distance || undefined} onPress={() => onNavigate(job)} />
+              )}
+              <ListRow icon="chatbubbles" tint={color.greenSystem} label="Messages with the control room" onPress={loadMessages} />
+              {canReassign && reassign?.status !== 'open' && !reassignOpen && (
+                <ListRow icon="swap-horizontal" tint={color.orangeSystem} label="Request reassignment" onPress={() => setReassignOpen(true)} />
+              )}
+              <ListRow
+                icon="qr-code"
+                tint="#5856D6"
+                label="Scan QR asset tag"
+                detail={assetScans.length ? `${assetScans.length} saved scan${assetScans.length > 1 ? 's' : ''}` : 'Optional'}
+                onPress={() => setShowScanner(true)}
+                disabled={assetScanSaving || readOnly}
+              />
+              <ListRow
+                icon="camera"
+                tint={color.purple}
+                label={uploading ? 'Compressing and storing…' : 'Open camera'}
+                detail={PHOTO_STAGE_LABEL[stage]}
+                accessory={<Capsule text={`${photoCount}/${MAX_JOB_PHOTOS}`} tint={photoCount ? color.green : color.secondaryLabel} />}
+                onPress={takePhoto}
+                disabled={uploading || photoCount >= MAX_JOB_PHOTOS || readOnly}
+                last
+              />
             </View>
-            {messagesLoading ? <Text style={styles.assetValue}>Fetching messages…</Text> : null}
-            {!messagesLoading && !omsMessages.length ? <Text style={styles.assetValue}>No messages from OMS yet.</Text> : null}
-            {omsMessages.map((item) => (
-              <View key={item.id} style={[styles.messageRow, isOwnMessage(item) && styles.messageRowOwn]}>
-                <Text style={styles.messageBody}>{item.body}</Text>
-                <Text style={styles.messageMeta}>{isOwnMessage(item) ? 'You' : item.sender} · {new Date(item.ts).toLocaleString()}</Text>
-              </View>
-            ))}
-            {isAuthenticated() && !readOnly && (
-              <MessageComposer jobs={[job]} jobId={job.id} onSent={() => { loadMessages(); onMessageSent?.(); }} />
-            )}
           </View>
         )}
 
-        {checklistDone && isAuthenticated() && !readOnly && !isJobDone(job) && (
-          <View style={styles.reassignBox}>
-            {reassign?.status === 'open' ? (
-              <Text style={styles.assetValue}>
-                Reassignment requested {new Date(reassign.created_at).toLocaleTimeString()}: "{reassign.reason}". Waiting for the control room; keep working on the job until it is moved.
-              </Text>
-            ) : reassign?.status === 'dismissed' && !reassignOpen ? (
-              <Text style={styles.assetValue}>Your last reassignment request was declined{reassign.resolution ? `: ${reassign.resolution}` : ''}.</Text>
-            ) : null}
-            {reassign?.status !== 'open' && !reassignOpen && (
-              <Pressable style={styles.secondaryBtn} onPress={() => setReassignOpen(true)}>
-                <Text style={styles.secondaryBtnText}>Request reassignment</Text>
-              </Pressable>
-            )}
-            {reassignOpen && (
-              <>
-                <Text style={styles.sectionSmall}>ASK THE CONTROL ROOM TO GIVE THIS JOB TO ANOTHER CREW</Text>
-                <TextInput
-                  style={styles.composerInput}
-                  value={reassignReason}
-                  onChangeText={setReassignReason}
-                  placeholder="Reason (e.g. no ladder for this pole, vehicle breakdown)"
-                  placeholderTextColor="#9aa8bb"
-                  multiline
-                  maxLength={500}
-                />
-                <View style={styles.reassignRow}>
-                  <Pressable style={[styles.secondaryBtn, { flex: 1 }]} onPress={() => setReassignOpen(false)} disabled={reassignBusy}>
-                    <Text style={styles.secondaryBtnText}>Cancel</Text>
-                  </Pressable>
-                  <Pressable style={[styles.primaryBtn, { flex: 2 }, (reassignReason.trim().length < 3 || reassignBusy) && { opacity: 0.5 }]} onPress={sendReassign} disabled={reassignReason.trim().length < 3 || reassignBusy}>
-                    <Text style={styles.primaryBtnText}>{reassignBusy ? 'Sending…' : 'Send request'}</Text>
-                  </Pressable>
-                </View>
-              </>
-            )}
-          </View>
-        )}
-
-        {checklistDone && (
-        <View style={styles.assetRow}>
-          <Text style={styles.sectionSmall}>ASSET SCAN</Text>
-          {assetId ? <Text style={styles.assetValue}>Attached asset: {assetId}</Text> : null}
-          {assetDetails ? <Text style={styles.assetValue}>QR details: {JSON.stringify(assetDetails)}</Text> : null}
-          <Text style={styles.assetValue}>Saved scans: {assetScans.length}</Text>
-          {assetScans.map((scan) => {
-            const where = fmtLatLon({ lat: Number(scan.lat), lon: Number(scan.lon) });
-            return (
-              <View key={scan.id} style={styles.scanRow}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.scanTitle}>{scan.asset_id || scan.assetId}{scan.pending ? ' · waiting to sync' : ''}</Text>
-                  <Text style={styles.messageMeta}>{where ? `Lat/Long ${where}` : 'No position'}{scan.scanned_at ? ` · ${new Date(scan.scanned_at).toLocaleString()}` : ''}</Text>
-                </View>
-                {where && onShowOnMap ? (
-                  <Pressable style={styles.scanMapBtn} onPress={() => onShowOnMap({ lat: Number(scan.lat), lon: Number(scan.lon), title: `Asset ${scan.asset_id || scan.assetId}`, lines: [`Scanned for ${job.id}`] })}>
-                    <Text style={styles.scanMapBtnText}>Show on map</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-            );
-          })}
-          <Pressable style={[styles.secondaryBtn, readOnly && { opacity: 0.5 }]} onPress={() => setShowScanner(true)} disabled={assetScanSaving || readOnly}>
-            <Text style={styles.secondaryBtnText}>Scan QR asset tag</Text>
-          </Pressable>
-        </View>
-        )}
-
+        {message ? <Callout tone="info">{message}</Callout> : null}
+        {checklistDone && showPhotoCamera && <PhotoCamera tag={PHOTO_STAGE_LABEL[stage]} onCapture={saveCapturedPhoto} onClose={() => setShowPhotoCamera(false)} />}
         {checklistDone && showScanner && (
           <View style={styles.scannerWrap}>
             <QrScanner
@@ -2409,50 +2398,147 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
           </View>
         )}
 
-        {checklistDone && (
-        <Pressable style={[styles.secondaryBtn, readOnly && { opacity: 0.5 }]} onPress={takePhoto} disabled={uploading || photoCount >= MAX_JOB_PHOTOS || readOnly}>
-          <Text style={styles.secondaryBtnText}>{uploading ? 'Compressing and storing…' : `Open camera · ${PHOTO_STAGE_LABEL[stage]} (${photoCount}/${MAX_JOB_PHOTOS})`}</Text>
-        </Pressable>
+        {checklistDone && messagesOpen && (
+          <View style={styles.flowCard}>
+            <CardHeader
+              icon="chatbubbles"
+              tint={color.greenSystem}
+              title="Job messages"
+              subtitle="With the control room"
+              right={(
+                <Pressable onPress={() => setMessagesOpen(false)} hitSlop={8} accessibilityRole="button" accessibilityLabel="Close messages">
+                  <Icon name="close-circle" size={26} color={color.tertiaryLabel} />
+                </Pressable>
+              )}
+            />
+            {messagesLoading ? <Text style={styles.mutedText}>Fetching messages…</Text> : null}
+            {!messagesLoading && !omsMessages.length ? <Text style={styles.mutedText}>No messages from OMS yet.</Text> : null}
+            {omsMessages.map((item) => (
+              <View key={item.id} style={[styles.bubble, isOwnMessage(item) ? styles.bubbleOwn : styles.bubbleThem]}>
+                <Text style={[styles.messageBody, isOwnMessage(item) && styles.bubbleOwnText]}>{item.body}</Text>
+                <Text style={[styles.messageMeta, isOwnMessage(item) && styles.bubbleOwnMeta]}>{isOwnMessage(item) ? 'You' : item.sender} · {new Date(item.ts).toLocaleString()}</Text>
+              </View>
+            ))}
+            {isAuthenticated() && !readOnly && (
+              <MessageComposer jobs={[job]} jobId={job.id} onSent={() => { loadMessages(); onMessageSent?.(); }} />
+            )}
+          </View>
         )}
-        {checklistDone && showPhotoCamera && <PhotoCamera tag={PHOTO_STAGE_LABEL[stage]} onCapture={saveCapturedPhoto} onClose={() => setShowPhotoCamera(false)} />}
-        {message ? <Text style={styles.assetValue}>{message}</Text> : null}
+
+        {canReassign && (reassign?.status === 'open' || (reassign?.status === 'dismissed' && !reassignOpen)) && (
+          reassign?.status === 'open' ? (
+            <Callout tone="info" title="Reassignment requested">
+              {`${new Date(reassign.created_at).toLocaleTimeString()}: "${reassign.reason}". Waiting for the control room; keep working on the job until it is moved.`}
+            </Callout>
+          ) : (
+            <Callout tone="warning">{`Your last reassignment request was declined${reassign.resolution ? `: ${reassign.resolution}` : ''}.`}</Callout>
+          )
+        )}
+        {canReassign && reassignOpen && (
+          <View style={styles.flowCard}>
+            <CardHeader icon="swap-horizontal" tint={color.orangeSystem} title="Request reassignment" subtitle="Ask the control room to give this job to another crew." />
+            <TextInput
+              style={styles.composerInput}
+              value={reassignReason}
+              onChangeText={setReassignReason}
+              placeholder="Reason (e.g. no ladder for this pole, vehicle breakdown)"
+              placeholderTextColor={color.tertiaryLabel}
+              multiline
+              maxLength={500}
+            />
+            <View style={styles.reassignRow}>
+              <Pressable style={[styles.quietBtn, { flex: 1 }]} onPress={() => setReassignOpen(false)} disabled={reassignBusy}>
+                <Text style={styles.secondaryBtnText}>Cancel</Text>
+              </Pressable>
+              <Pressable style={[styles.primaryBtn, { flex: 2 }, (reassignReason.trim().length < 3 || reassignBusy) && { opacity: 0.5 }]} onPress={sendReassign} disabled={reassignReason.trim().length < 3 || reassignBusy}>
+                <Text style={styles.primaryBtnText}>{reassignBusy ? 'Sending…' : 'Send request'}</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
+        {checklistDone && (assetId || assetScans.length > 0) && (
+          <View>
+            <Text style={styles.groupHeaderTight}>ASSET SCANS</Text>
+            <View style={styles.group}>
+              {assetId ? <SummaryRow label="Attached asset" value={assetId} /> : null}
+              {assetDetails ? <SummaryRow label="QR details" value={JSON.stringify(assetDetails)} /> : null}
+              {assetScans.map((scan, i) => {
+                const where = fmtLatLon({ lat: Number(scan.lat), lon: Number(scan.lon) });
+                return (
+                  <View key={scan.id} style={[styles.scanRow, i < assetScans.length - 1 && styles.groupRowDivider]}>
+                    <IconTile name="hardware-chip" tint={scan.pending ? color.orangeSystem : '#5856D6'} size={30} />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.scanTitle}>{scan.asset_id || scan.assetId}{scan.pending ? ' · waiting to sync' : ''}</Text>
+                      <Text style={styles.messageMeta}>{where ? `Lat/Long ${where}` : 'No position'}{scan.scanned_at ? ` · ${new Date(scan.scanned_at).toLocaleString()}` : ''}</Text>
+                    </View>
+                    {where && onShowOnMap ? (
+                      <Pressable style={styles.scanMapBtn} onPress={() => onShowOnMap({ lat: Number(scan.lat), lon: Number(scan.lon), title: `Asset ${scan.asset_id || scan.assetId}`, lines: [`Scanned for ${job.id}`] })}>
+                        <Icon name="map" size={13} color={color.tint} />
+                        <Text style={styles.scanMapBtnText}>Map</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </View>
+          </View>
+        )}
 
         {checklistDone && job.planned && <PlannedOutagePanel job={job} />}
-        {plannedMessage ? <Text style={styles.plannedGate}>{plannedMessage}</Text> : null}
-        {awaitingVerification(job) ? (
-          <View style={styles.siteBlock}>
-            <Text style={styles.siteBlockText}>{VERIFY_WAIT_LABEL}</Text>
-          </View>
-        ) : null}
+        {plannedMessage ? <Callout tone="warning">{plannedMessage}</Callout> : null}
+        {awaitingVerification(job) ? <Callout tone="info">{VERIFY_WAIT_LABEL}</Callout> : null}
         {siteMessage ? (
-          <View style={styles.siteBlock}>
-            <Text style={styles.siteBlockText}>{siteMessage}</Text>
+          <Callout tone="error" title="Not at the site yet">
+            <Text style={styles.calloutText}>{siteMessage}</Text>
             <Pressable style={styles.secondaryBtn} onPress={() => onNavigate(job)}>
               <Text style={styles.secondaryBtnText}>Navigate to site</Text>
             </Pressable>
-          </View>
+          </Callout>
         ) : null}
         {checklistDone && job.status === 'On Site' && photoCount < 1 && (
-          <View style={styles.checklistLock}>
-            <Text style={styles.checklistLockText}>
-              Photo required: take at least one site photo to start work. Scanning the asset QR is optional.
-            </Text>
-          </View>
-        )}
-
-        {checklistDone && next && !completionStep && !readOnly && (
-          <Pressable
-            style={[styles.primaryBtn, job.status === 'On Site' && photoCount < 1 && { opacity: 0.5 }]}
-            onPress={requestAdvance}
-            disabled={advancing}
-          >
-            <Text style={styles.primaryBtnText}>
-              {advancing ? 'Updating status…' : job.status === 'Pending Acceptance' ? 'Accept task' : `${next} →`}
-            </Text>
-          </Pressable>
+          <Callout tone="warning" title="Photo required">Take at least one site photo to start work. Scanning the asset QR is optional.</Callout>
         )}
       </ScrollView>
+
+      {showFooter && (
+        <View style={styles.detailFooter}>
+          <PressableScale
+            style={[styles.primaryBtn, styles.primaryBtnRow, job.status === 'On Site' && photoCount < 1 && { opacity: 0.5 }]}
+            onPress={requestAdvance}
+            disabled={advancing}
+            accessibilityRole="button"
+          >
+            {advancing ? <ActivityIndicator color="#fff" style={{ marginRight: 8 }} /> : (
+              <Icon name={job.status === 'Pending Acceptance' ? 'checkmark-circle' : NEXT_ICON[next] || 'arrow-forward-circle'} size={22} color="#fff" style={{ marginRight: 8 }} />
+            )}
+            <Text style={styles.primaryBtnText}>
+              {advancing ? 'Updating status…' : job.status === 'Pending Acceptance' ? 'Accept task' : next}
+            </Text>
+          </PressableScale>
+        </View>
+      )}
     </SafeAreaView>
+  );
+}
+
+// Label / value line in the completion summary (look only).
+function SummaryLine({ label, value }) {
+  return (
+    <View style={styles.summaryLine}>
+      <Text style={styles.summaryLabel}>{label}</Text>
+      <Text style={styles.summaryValue}>{value}</Text>
+    </View>
+  );
+}
+
+// Label / value row inside an inset grouped list.
+function SummaryRow({ label, value }) {
+  return (
+    <View style={[styles.scanRow, styles.groupRowDivider]}>
+      <Text style={[styles.summaryLabel, { width: 110 }]}>{label}</Text>
+      <Text style={[styles.summaryValue, { flex: 1 }]} selectable>{value}</Text>
+    </View>
   );
 }
 
@@ -2501,6 +2587,45 @@ function ProfileScreen({ crew, jobs, onLogout }) {
 }
 
 const styles = StyleSheet.create({
+  heroCard: { backgroundColor: color.surface, borderRadius: radius.tile + 6, padding: 18, paddingTop: 20, overflow: 'hidden', ...shadow.card },
+  heroStripe: { position: 'absolute', top: 0, left: 0, right: 0, height: 4 },
+  heroTitle: { color: color.label, fontSize: 24, fontWeight: '700', letterSpacing: -0.5, marginTop: 12, lineHeight: 29 },
+  heroStats: { flexDirection: 'row', alignItems: 'center', marginTop: 16, paddingTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
+  heroStat: { flex: 1, alignItems: 'center', gap: 4 },
+  heroStatDivider: { width: StyleSheet.hairlineWidth, alignSelf: 'stretch', backgroundColor: color.separator },
+  heroStatValue: { color: color.label, fontSize: 17, fontWeight: '700', ...tabular },
+  heroStatLabel: { color: color.secondaryLabel, fontSize: 12, fontWeight: '500', marginTop: -3 },
+  heroTracker: { marginTop: 16, paddingTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
+  flowCard: { backgroundColor: color.surface, borderRadius: radius.tile + 4, padding: 16, gap: 14, ...shadow.card },
+  flowSteps: { backgroundColor: color.surface, borderRadius: radius.tile + 4, padding: 14, gap: 8, ...shadow.card },
+  flowStepsTitle: { color: color.label, fontSize: 15, fontWeight: '700' },
+  flowStepsLabels: { flexDirection: 'row' },
+  flowStepsLabel: { flex: 1, color: color.secondaryLabel, fontSize: 12, fontWeight: '500' },
+  flowStepsLabelOn: { color: color.tint, fontWeight: '700' },
+  segmented: { flexDirection: 'row', backgroundColor: color.fill, borderRadius: 10, padding: 3, gap: 3 },
+  segment: { flex: 1, minHeight: 40, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
+  segmentOn: { backgroundColor: color.tint, ...shadow.card },
+  segmentText: { color: color.label, fontSize: 14, fontWeight: '600', textAlign: 'center' },
+  segmentTextOn: { color: '#fff' },
+  summaryList: { gap: 10 },
+  summaryLine: { gap: 1 },
+  summaryLabel: { color: color.secondaryLabel, fontSize: 12, fontWeight: '600' },
+  summaryValue: { color: color.label, fontSize: 15 },
+  calloutText: { color: color.label, fontSize: 14, lineHeight: 19 },
+  mutedText: { color: color.secondaryLabel, fontSize: 14 },
+  groupHeaderTight: { ...sectionHeader, fontSize: 12, marginBottom: 6, marginLeft: 16 },
+  quietBtn: { backgroundColor: color.fill, borderRadius: radius.button, minHeight: 50, padding: 12, alignItems: 'center', justifyContent: 'center' },
+  bubble: { maxWidth: '86%', borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9 },
+  bubbleThem: { alignSelf: 'flex-start', backgroundColor: color.fill, borderBottomLeftRadius: 5 },
+  bubbleOwn: { alignSelf: 'flex-end', backgroundColor: color.tint, borderBottomRightRadius: 5 },
+  bubbleOwnText: { color: '#fff' },
+  bubbleOwnMeta: { color: 'rgba(255,255,255,0.75)' },
+  composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  composerField: { flex: 1, backgroundColor: color.surface, borderWidth: 1, borderColor: color.separator, borderRadius: 20, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10, fontSize: 16, color: color.label, minHeight: 40, maxHeight: 120 },
+  composerSend: { width: 40, height: 40, borderRadius: 20, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center' },
+  navDone: { color: color.tint, fontSize: 17, fontWeight: '600' },
+  detailFooter: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 12, backgroundColor: 'rgba(242,242,247,0.96)', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
+  primaryBtnRow: { flexDirection: 'row', borderRadius: radius.tile, minHeight: 54, ...shadow.floating },
   woCard: { padding: 16, borderRadius: radius.pill - 2, backgroundColor: color.tint, marginBottom: 14, ...shadow.floating },
   woCardTodo: { backgroundColor: color.orange },
   woCardTitle: { color: 'rgba(255,255,255,0.78)', fontSize: 12, fontWeight: '700', letterSpacing: 0.6 },
@@ -2640,9 +2765,9 @@ const styles = StyleSheet.create({
   reassignRow: { flexDirection: 'row', gap: 8 },
   siteBlock: { backgroundColor: color.redFill, borderRadius: radius.card, padding: 12, gap: 8 },
   siteBlockText: { color: color.red, fontSize: 14, fontWeight: '600' },
-  scanRow: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: color.surface, borderRadius: radius.field, padding: 12, ...shadow.card },
+  scanRow: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: color.surface, paddingHorizontal: 14, paddingVertical: 11 },
   scanTitle: { color: color.label, fontSize: 14, fontWeight: '600' },
-  scanMapBtn: { backgroundColor: color.tintFill, borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 6 },
+  scanMapBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: color.tintFill, borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 6 },
   scanMapBtnText: { color: color.tint, fontSize: 13, fontWeight: '600' },
   photoCameraTag: { position: 'absolute', left: 10, bottom: 10, color: 'rgba(255,255,255,0.7)', fontSize: 12, fontWeight: '700', textShadowColor: 'rgba(0,0,0,0.35)', textShadowRadius: 2 },
   noticeBanner: { backgroundColor: color.redFill, borderRadius: radius.card, padding: 16, marginBottom: 16, gap: 6 },
@@ -2659,7 +2784,7 @@ const styles = StyleSheet.create({
   detailHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: color.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
   detailBack: { color: color.tint, fontSize: 16, fontWeight: '600' },
   detailId: { color: color.label, fontSize: 16, fontWeight: '600', ...tabular },
-  detailContent: { padding: 16, gap: 14, paddingBottom: 80 },
+  detailContent: { padding: 16, gap: 14, paddingBottom: 32 },
   detailStats: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: color.surface, borderRadius: radius.card, padding: 16, ...shadow.card },
   checklistLock: { backgroundColor: color.orangeFill, borderRadius: radius.card, padding: 12 },
   checklistLockText: { color: color.orange, fontSize: 13, fontWeight: '600', textAlign: 'center' },
@@ -2674,10 +2799,14 @@ const styles = StyleSheet.create({
   assetRow: { gap: 8 },
   assetValue: { color: color.label, fontSize: 14, fontWeight: '500' },
   scannerWrap: { minHeight: 560, marginBottom: 12, borderRadius: radius.card, overflow: 'hidden' },
-  photoCamera: { backgroundColor: '#000', borderRadius: radius.card, overflow: 'hidden', padding: 10, gap: 10 },
-  photoCameraPreview: { height: 360, borderRadius: 8, overflow: 'hidden' },
+  photoCamera: { backgroundColor: '#000', borderRadius: radius.tile + 4, overflow: 'hidden', padding: 10, gap: 10 },
+  photoCameraPreview: { height: 400, borderRadius: 12, overflow: 'hidden' },
   photoCameraError: { color: '#ffb5a8', fontSize: 12, paddingHorizontal: 4 },
-  photoCameraActions: { flexDirection: 'row', gap: 9 },
+  photoCameraActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6 },
+  photoCameraSide: { flex: 1, minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
+  photoCameraCancel: { color: '#fff', fontSize: 17 },
+  shutterRing: { width: 72, height: 72, borderRadius: 36, borderWidth: 4, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  shutter: { width: 58, height: 58, borderRadius: 29, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   photoCameraPermission: { backgroundColor: color.surface, borderRadius: radius.card, padding: 16, gap: 10, ...shadow.card },
   primaryBtn: { backgroundColor: color.tint, borderRadius: radius.button, minHeight: 50, padding: 14, alignItems: 'center', justifyContent: 'center' },
   completionSummary: { backgroundColor: color.greenFill, borderRadius: radius.card, padding: 16, gap: 4 },

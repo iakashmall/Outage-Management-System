@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { View, Text, TextInput, Pressable, StyleSheet } from "react-native";
 import { color, radius, shadow, sectionHeader } from "../ui/theme";
+import { Icon, CardHeader, CheckCircle } from "../ui/kit";
 
 // confirmText / submitLabel let the end-of-day report (DailyWorkOrder.js) reuse it.
 export default function CrewLeadSignOff({
@@ -20,20 +21,18 @@ export default function CrewLeadSignOff({
 
   return (
     <View style={s.card}>
-      <Text style={s.title}>Crew sign-off</Text>
+      <CardHeader icon="create" tint={color.greenSystem} title="Crew sign-off" subtitle="Last step. Type your name and confirm." />
       <Text style={s.label}>Crew member name</Text>
       <TextInput
         style={s.input}
         value={name}
         onChangeText={setName}
         placeholder="Enter full name"
-        placeholderTextColor="#9aa8bb"
+        placeholderTextColor={color.tertiaryLabel}
       />
 
-      <Pressable style={s.checkRow} onPress={() => setConfirmed((v) => !v)}>
-        <View style={[s.checkbox, confirmed && s.checkboxOn]}>
-          {confirmed && <Text style={s.checkTick}>✓</Text>}
-        </View>
+      <Pressable style={[s.checkRow, confirmed && s.checkRowOn]} onPress={() => setConfirmed((v) => !v)} accessibilityRole="checkbox" accessibilityState={{ checked: confirmed }}>
+        <CheckCircle on={confirmed} tint={color.greenSystem} />
         <Text style={s.checkLabel}>{confirmText}</Text>
       </Pressable>
 
@@ -46,7 +45,8 @@ export default function CrewLeadSignOff({
           disabled={!canSubmit}
           onPress={() => onComplete({ name: name.trim(), signedAt: new Date().toISOString() })}
         >
-          <Text style={s.nextBtnText}>{submitLabel}</Text>
+          <Icon name="checkmark-circle" size={20} color="#fff" style={{ marginRight: 6 }} />
+          <Text style={s.nextBtnText} numberOfLines={2}>{submitLabel}</Text>
         </Pressable>
       </View>
     </View>
@@ -54,10 +54,10 @@ export default function CrewLeadSignOff({
 }
 
 const s = StyleSheet.create({
-  card: { padding: 16, backgroundColor: color.surface, borderRadius: radius.card, gap: 12, ...shadow.card },
-  title: { fontSize: 17, fontWeight: "600", color: color.label },
+  card: { padding: 16, backgroundColor: color.surface, borderRadius: radius.tile + 4, gap: 12, ...shadow.card },
   label: { ...sectionHeader, fontSize: 12 },
   input: {
+    backgroundColor: color.background,
     borderWidth: 1,
     borderColor: color.separator,
     borderRadius: radius.field,
@@ -66,7 +66,8 @@ const s = StyleSheet.create({
     fontSize: 16,
     color: color.label,
   },
-  checkRow: { flexDirection: "row", gap: 12, alignItems: "flex-start" },
+  checkRow: { flexDirection: "row", gap: 12, alignItems: "flex-start", backgroundColor: color.background, borderRadius: radius.card, padding: 12 },
+  checkRowOn: { backgroundColor: color.greenFill },
   checkbox: {
     width: 24,
     height: 24,
@@ -80,10 +81,10 @@ const s = StyleSheet.create({
   checkboxOn: { backgroundColor: color.tint },
   checkTick: { color: "#fff", fontSize: 12, fontWeight: "700" },
   checkLabel: { flex: 1, fontSize: 14, color: color.label, lineHeight: 20 },
-  navRow: { flexDirection: "row", gap: 10, marginTop: 6 },
-  backBtn: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 50, padding: 12, borderRadius: radius.button, backgroundColor: color.fill },
+  navRow: { flexDirection: "row", gap: 10, marginTop: 2 },
+  backBtn: { flex: 1, alignItems: "center", justifyContent: "center", minHeight: 52, padding: 12, borderRadius: radius.tile, backgroundColor: color.fill },
   backBtnText: { color: color.tint, fontSize: 16, fontWeight: "600" },
-  nextBtn: { flex: 2, alignItems: "center", justifyContent: "center", minHeight: 50, padding: 12, borderRadius: radius.button, backgroundColor: color.tint },
-  nextBtnOff: { backgroundColor: color.gray },
-  nextBtnText: { color: "#fff", fontSize: 17, fontWeight: "600" },
+  nextBtn: { flex: 2, flexDirection: "row", alignItems: "center", justifyContent: "center", minHeight: 52, padding: 12, borderRadius: radius.tile, backgroundColor: color.tint, ...shadow.floating },
+  nextBtnOff: { backgroundColor: color.gray, boxShadow: "none" },
+  nextBtnText: { color: "#fff", fontSize: 16, fontWeight: "600", flexShrink: 1, textAlign: "center" },
 });
