@@ -160,3 +160,52 @@ test("API requests (freshAuthHeader) refresh an expired token first", async () =
   assert.deepEqual(await session.freshAuthHeader(), { Authorization: "Bearer " + fresh });
   assert.equal(tokenRequests.length, 1);
 });
+
+// Review of #59: a rejection that arrives after restoreSession stopped waiting must still end the session.
+test("a refresh rejected after the restore wait tells the app to sign out", async () => {
+  secure.set("oms_token", jwt(-60));
+  secure.set("oms_refresh_token", "dead");
+  let reject;
+  fakeKeycloak(() => new Promise((resolve) => { reject = () => resolve(answer(400, { error: "invalid_grant" })); }));
+  const auth = await freshAuth();
+  let ended = 0;
+  auth.onSessionEnded(() => { ended += 1; });
+
+  const restoring = auth.restoreSession();
+  for (let i = 0; i < 20 && !reject; i++) await new Promise((r) => setImmediate(r));
+  mock.timers.tick(3000); // restoreSession gives up waiting: no answer yet
+  assert.equal(await restoring, true);
+  assert.equal(ended, 0);
+
+  reject(); // Keycloak answers late: the refresh token is dead
+  for (let i = 0; i < 20 && !ended; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(ended, 1, "the app is told to sign the crew out");
+});
+
+// Review of #59: the headless background instance refreshes once and starts no timer loop of its own.
+test("a headless refresh schedules no refresh timers", async () => {
+  secure.set("oms_token", jwt(-60));
+  secure.set("oms_refresh_token", "refresh-1");
+  fakeKeycloak(() => answer(200, { access_token: jwt(300), refresh_token: "refresh-2" }));
+  const auth = await freshAuth();
+
+  assert.ok(await auth.getFreshAccessToken());
+  assert.equal(tokenRequests.length, 1);
+  mock.timers.tick(60 * 60 * 1000); // an hour: a foreground session would have refreshed many times
+  await new Promise((r) => setImmediate(r));
+  assert.equal(tokenRequests.length, 1, "no second request from a background timer");
+});
+
+// A foreground session still refreshes by itself before the token expires.
+test("a signed-in session refreshes before expiry", async () => {
+  secure.set("oms_token", jwt(120));
+  secure.set("oms_refresh_token", "refresh-1");
+  fakeKeycloak(() => answer(200, { access_token: jwt(300), refresh_token: "refresh-2" }));
+  const auth = await freshAuth();
+
+  assert.equal(await auth.restoreSession(), true);
+  assert.equal(tokenRequests.length, 0);
+  mock.timers.tick(61 * 1000); // 60 s before expiry
+  for (let i = 0; i < 20 && tokenRequests.length === 0; i++) await new Promise((r) => setImmediate(r));
+  assert.equal(tokenRequests.length, 1);
+});

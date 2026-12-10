@@ -114,6 +114,17 @@ let lastUnreachableAt = 0;
 // Bumped on login and logout, so a refresh that finishes after the crew
 // signed out (or in as someone else) does not bring the old session back.
 let sessionGeneration = 0;
+// True only in the app's own (foreground) session: set by login and restoreSession, cleared by logout.
+// A headless background instance (getFreshAccessToken from the GPS task) refreshes once when asked and
+// never runs the refresh timers: two timer loops on one stored refresh token race when Keycloak rotates it.
+let foregroundSession = false;
+// Told when Keycloak rejects the refresh token of a foreground session, so the app can sign the crew out
+// (a rejection can arrive after restoreSession has stopped waiting for it).
+const sessionEndedListeners = new Set();
+export function onSessionEnded(cb) {
+  sessionEndedListeners.add(cb);
+  return () => sessionEndedListeners.delete(cb);
+}
 
 const REFRESH_TIMEOUT_MS = 10000;
 const REFRESH_RETRY_MS = 30000;
@@ -128,6 +139,7 @@ const RESTORE_REFRESH_WAIT_MS = 3000;
 // the failure instead of surfacing it.
 function scheduleTokenRefresh() {
   if (refreshTimer) clearTimeout(refreshTimer);
+  if (!foregroundSession) return;
   if (!tokenParsed?.exp || !refreshToken) return;
   const msUntilExpiry = tokenParsed.exp * 1000 - Date.now();
   const delay = Math.max(msUntilExpiry - 60000, 5000); // refresh 60s before expiry
@@ -139,6 +151,7 @@ function scheduleTokenRefresh() {
 // No signal: try again every 30 s while the crew is still signed in.
 function scheduleRetry() {
   if (refreshTimer) clearTimeout(refreshTimer);
+  if (!foregroundSession) return;
   refreshTimer = setTimeout(() => {
     refreshOnce({ force: true }).catch(() => {});
   }, REFRESH_RETRY_MS);
@@ -197,6 +210,9 @@ function refreshOnce({ force = false } = {}) {
       .then((outcome) => {
         lastUnreachableAt = outcome === "unreachable" ? Date.now() : 0;
         if (outcome === "unreachable" && accessToken) scheduleRetry();
+        if (outcome === "rejected" && foregroundSession && accessToken) {
+          sessionEndedListeners.forEach((cb) => { try { cb(); } catch { /* a listener's own problem */ } });
+        }
         return outcome;
       })
       .finally(() => {
@@ -227,6 +243,7 @@ export async function login(promptAsync, request) {
 
   sessionGeneration += 1;
   lastUnreachableAt = 0;
+  foregroundSession = true;
   accessToken = data.access_token;
   refreshToken = data.refresh_token ?? null;
   tokenParsed = parseJwt(accessToken);
@@ -250,6 +267,7 @@ export async function restoreSession() {
     const stored = await SafeStore.getItemAsync("oms_token");
     if (!stored) return false;
     const parsed = parseJwt(stored);
+    foregroundSession = true;
     accessToken = stored;
     tokenParsed = parsed;
     refreshToken = (await SafeStore.getItemAsync("oms_refresh_token")) ?? null;
@@ -324,6 +342,7 @@ export function currentUsername() {
 export async function logout() {
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = null;
+  foregroundSession = false;
   sessionGeneration += 1;
   lastUnreachableAt = 0;
   // End the Keycloak session too. Clearing only our tokens leaves Keycloak's

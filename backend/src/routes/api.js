@@ -1494,7 +1494,9 @@ api.get('/route', (req, res) => {
 const crewRoutes = createCrewRoutes({ getRouter: getRoadRouter });
 api.get('/crew-routes', async (req, res) => {
   try {
-    const [crews, incidents] = await Promise.all([repo.crews(), repo.incidents()]);
+    // only the crews' own jobs: repo.incidents() reads the whole history, which a storm makes large (bounded lists, #64)
+    const crews = await repo.crews();
+    const incidents = await repo.incidentsByIds([...new Set(crews.map((c) => c.job_id).filter(Boolean))]);
     res.json({ routes: crewRoutes.compute(crews, incidents) });
   } catch (e) {
     console.error('[crew-routes]', e);

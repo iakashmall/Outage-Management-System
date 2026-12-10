@@ -24,6 +24,7 @@ import {
   redirectUri,
   login,
   restoreSession,
+  onSessionEnded,
   logout as authLogout,
   isAuthenticated,
   myCrewId,
@@ -547,6 +548,10 @@ function NativeAppScreen() {
     setNotice('');
     setAuthenticated(false);
   }, [applyTracking]);
+
+  // Keycloak rejected the refresh token (expired or revoked), possibly after restoreSession stopped waiting:
+  // back to the sign-in screen, instead of a job list whose every request fails with 401.
+  useEffect(() => onSessionEnded(() => { signOut().catch(() => {}); }), [signOut]);
 
   // OMS-03: today's work order. The date is the phone's, so the screen moves
   // to the new day by itself after midnight. Offline, the last answer stays.
@@ -1955,9 +1960,13 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
       setMessage(`Photo limit reached: ${MAX_JOB_PHOTOS} photos for this job.`);
       return;
     }
-    // Checked before the camera opens, so no photo is taken and then lost.
+    // Checked before the camera opens, so no photo is taken and then lost. Only offline: with signal the photo
+    // uploads directly and never enters the queue, so a full queue (e.g. stuck behind an item the server keeps
+    // failing) must not block the camera.
     const room = await pendingPhotoRoom().catch(() => null);
-    if (room?.full) {
+    const net = room?.full ? await Network.getNetworkStateAsync().catch(() => null) : null;
+    const online = Boolean(net?.isConnected) && net?.isInternetReachable !== false;
+    if (room?.full && !online) {
       setMessage(`Phone storage for unsent photos is full (${room.count} waiting). Get signal so they upload, then take more.`);
       return;
     }
