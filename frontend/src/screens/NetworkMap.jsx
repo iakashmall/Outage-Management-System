@@ -873,13 +873,13 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
       if (!e) {
         const casing = L.polyline(path, { color: '#ffffff', weight: 8, opacity: 0.85, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(g);
         const line = L.polyline(path, { color: col, weight: 4.5, opacity: 1, dashArray: '1 8', lineCap: 'round', lineJoin: 'round' })
-          .bindTooltip(`${text} to ${r.incidentId}`, { sticky: true }).addTo(g);
+          .bindTooltip(esc(`${text} to ${r.incidentId}`), { sticky: true }).addTo(g); // Leaflet tooltips are HTML: crew names are data
         const label = L.marker(mid, { icon: routeIcon(text, col), interactive: false, zIndexOffset: 700 }).addTo(g);
         live.set(r.crewId, { casing, line, label, text });
         return;
       }
       e.casing.setLatLngs(path); e.line.setLatLngs(path); e.label.setLatLng(mid);
-      if (e.text !== text) { e.text = text; e.label.setIcon(routeIcon(text, col)); e.line.setTooltipContent(`${text} to ${r.incidentId}`); }
+      if (e.text !== text) { e.text = text; e.label.setIcon(routeIcon(text, col)); e.line.setTooltipContent(esc(`${text} to ${r.incidentId}`)); }
     });
     live.forEach((e, id) => { if (!seen.has(id)) { g.removeLayer(e.casing); g.removeLayer(e.line); g.removeLayer(e.label); live.delete(id); } });
   }, [routes, crews, ready]);
@@ -889,7 +889,12 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
     if (e && mapRef.current) mapRef.current.flyToBounds(e.line.getBounds().pad(0.2), { duration: 0.5, maxZoom: 17 });
     if (c) select('crew', c, c.name);
   }
-  const routeOf = (id) => { const r = routes.find((x) => x.crewId === id); return r ? `${routeText(r)} → ${r.incidentId}` : 'no job assigned'; };
+  // "no job assigned" only from the crew's own job_id: the routes list is empty while the layer is off, loading or failed
+  const routeOf = (c) => {
+    if (!c.job_id) return 'no job assigned';
+    const r = routesOn && !routesErr ? routes.find((x) => x.crewId === c.id) : null;
+    return r ? `${routeText(r)} → ${r.incidentId}` : c.job_id;
+  };
 
   function focusTrail(id) {
     setLayers((l) => ({ ...l, trails: true }));
@@ -1352,7 +1357,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
                 </>}
                 {sel.kind === 'scan' && <><span className="chip chip-soft">{t('map.scanChip')}</span><KV k={t('map.k.asset')} v={sel.asset_id || sel.raw_value} mono /><KV k={t('map.k.crew')} v={sel.crew_id} mono /><KV k={t('map.k.job')} v={sel.job_id} mono /><KV k={t('map.k.incident')} v={sel.incident_id} mono />
                   <KV k={t('map.k.scanned')} v={sel.scanned_at ? new Date(sel.scanned_at).toLocaleString() : '—'} /><KV k={t('map.k.latlon')} v={`${Number(sel.lat).toFixed(6)}, ${Number(sel.lon).toFixed(6)}`} mono /></>}
-                {sel.kind === 'crew' && <><span className="chip chip-soft">{t('map.fieldCrew')}</span><KV k={t('map.k.lead')} v={sel.lead} /><KV k={t('map.k.status')} v={sel.status ? tOr(`map.cs.${sel.status}`, sel.status.replace('_', ' ')) : ''} /><KV k={t('map.k.location')} v={sel.location} /><KV k={t('map.k.skills')} v={sel.skills} /><KV k={tOr('map.k.routeToJob', 'Route to job')} v={routeOf(sel.id)} />
+                {sel.kind === 'crew' && <><span className="chip chip-soft">{t('map.fieldCrew')}</span><KV k={t('map.k.lead')} v={sel.lead} /><KV k={t('map.k.status')} v={sel.status ? tOr(`map.cs.${sel.status}`, sel.status.replace('_', ' ')) : ''} /><KV k={t('map.k.location')} v={sel.location} /><KV k={t('map.k.skills')} v={sel.skills} /><KV k={tOr('map.k.routeToJob', 'Route to job')} v={routeOf(sel)} />
                   <CrewTrailInfo pts={trails[sel.id]} win={trailWin} lastFix={sel.location_updated_at} onShow={() => focusTrail(sel.id)} /></>}
               </div>
             </div>
