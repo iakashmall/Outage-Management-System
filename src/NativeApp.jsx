@@ -63,7 +63,7 @@ import CrewLeadSignOff from './components/CrewLeadSignOff';
 import PlannedOutagePanel from './components/PlannedOutagePanel';
 import { getPlannedOutage, updatePlannedJobStatus } from './lib/api.js';
 import { gateFor } from './lib/plannedOutage';
-import { color, radius, shadow, tabular, sectionHeader } from './ui/theme';
+import { color, radius, shadow, tabular, sectionHeader, water, barGlass } from './ui/theme';
 import { Icon, PressableScale, IconTile, IconCircle, NavBar, CardHeader, SegmentBar, Capsule, StatusTracker, ListRow, Callout } from './ui/kit';
 import { BlurView, BlurTargetView } from 'expo-blur';
 
@@ -2666,12 +2666,12 @@ const styles = StyleSheet.create({
   bubbleOwn: { alignSelf: 'flex-end', backgroundColor: color.tint, borderBottomRightRadius: 5 },
   bubbleOwnText: { color: '#fff' },
   bubbleOwnMeta: { color: 'rgba(255,255,255,0.75)' },
-  composerBar: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8, backgroundColor: 'rgba(242,242,247,0.97)', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
+  composerBar: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8, backgroundColor: barGlass, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
   composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   composerField: { flex: 1, backgroundColor: color.surface, borderWidth: 1, borderColor: color.separator, borderRadius: 20, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10, fontSize: 16, color: color.label, minHeight: 40, maxHeight: 120 },
   composerSend: { width: 40, height: 40, borderRadius: 20, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center' },
   navDone: { color: color.tint, fontSize: 17, fontWeight: '600' },
-  detailFooter: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 12, backgroundColor: 'rgba(242,242,247,0.96)', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
+  detailFooter: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 12, backgroundColor: barGlass, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
   primaryBtnRow: { flexDirection: 'row', borderRadius: radius.tile, minHeight: 54, ...shadow.floating },
   woCard: { padding: 16, borderRadius: radius.pill - 2, backgroundColor: color.tint, marginBottom: 14, ...shadow.floating },
   woCardTodo: { backgroundColor: color.orange },
@@ -2713,12 +2713,12 @@ const styles = StyleSheet.create({
   serverBtn: { backgroundColor: '#2f4a44', borderRadius: 8, paddingHorizontal: 14, justifyContent: 'center' },
   serverBtnText: { color: '#d8e7e2', fontSize: 13, fontWeight: '800' },
   loginFooter: { color: '#77938c', fontSize: 11, textAlign: 'center', marginTop: 'auto', paddingBottom: 24 },
-  safe: { flex: 1, backgroundColor: color.background },
+  safe: { flex: 1, ...water },
   center: { alignItems: 'center', justifyContent: 'center' },
   locationOffBanner: { backgroundColor: color.redSystem, marginHorizontal: 16, marginTop: 10, borderRadius: radius.card, paddingHorizontal: 16, paddingVertical: 12, ...shadow.floating },
   locationOffTitle: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
   locationOffText: { color: '#FFFFFF', fontSize: 13, marginTop: 2 },
-  header: { backgroundColor: color.background, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
+  header: { backgroundColor: barGlass, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
   headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   headerIdentity: { flex: 1, marginRight: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
   avatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center' },
@@ -2827,7 +2827,7 @@ const styles = StyleSheet.create({
   navItemActive: { backgroundColor: color.tintFill },
   navText: { color: color.secondaryLabel, fontSize: 11, lineHeight: 14, fontWeight: '600' },
   navActive: { color: color.tint, fontWeight: '700' },
-  detailSafe: { flex: 1, backgroundColor: color.background },
+  detailSafe: { flex: 1, ...water },
   detailHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: color.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
   detailBack: { color: color.tint, fontSize: 16, fontWeight: '600' },
   detailId: { color: color.label, fontSize: 16, fontWeight: '600', ...tabular },

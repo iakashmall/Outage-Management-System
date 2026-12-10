@@ -4,7 +4,7 @@
 import { Pressable, Text, View } from 'react-native';
 import Animated, { useReducedMotion } from 'react-native-reanimated';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { color } from './theme';
+import { color, barGlass } from './theme';
 
 export const Icon = Ionicons;
 
@@ -59,7 +59,7 @@ export function IconCircle({ name, tint = color.tint, fill, size = 32 }) {
 // slot. onBack is the caller's own handler.
 export function NavBar({ title, backLabel = 'Back', onBack, right }) {
   return (
-    <View style={{ height: 50, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, backgroundColor: color.background, borderBottomWidth: 0.5, borderBottomColor: color.separator }}>
+    <View style={{ height: 50, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, backgroundColor: barGlass, borderBottomWidth: 0.5, borderBottomColor: color.separator }}>
       <View style={{ flex: 1, alignItems: 'flex-start' }}>
         {onBack ? (
           <Pressable onPress={onBack} hitSlop={8} accessibilityRole="button" accessibilityLabel={backLabel}

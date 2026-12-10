@@ -68,3 +68,22 @@ export const tabular = { fontVariant: ['tabular-nums'] };
 
 // Grouped-list section header (pack sectionHdr).
 export const sectionHeader = { color: '#6C6C70', fontSize: 13, fontWeight: '600', letterSpacing: 0.4 };
+
+// "Water splash" screen background: a light aqua wash with soft ripple
+// highlights, drawn with RN's built-in CSS gradients (new architecture; no
+// image or library). Cards stay white on top of it. backgroundColor is the
+// fallback where gradients are not drawn.
+export const water = {
+  backgroundColor: '#D4EEF9',
+  experimental_backgroundImage: [
+    'radial-gradient(circle at 12% 6%, rgba(255,255,255,0.9) 0%, rgba(255,255,255,0) 32%)',
+    'radial-gradient(circle at 92% 22%, rgba(125,211,252,0.55) 0%, rgba(125,211,252,0) 38%)',
+    'radial-gradient(circle at 70% 48%, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0) 26%)',
+    'radial-gradient(circle at 6% 72%, rgba(56,189,248,0.35) 0%, rgba(56,189,248,0) 42%)',
+    'radial-gradient(circle at 88% 94%, rgba(14,165,233,0.35) 0%, rgba(14,165,233,0) 44%)',
+    'linear-gradient(180deg, #EEF9FE 0%, #D4EEF9 50%, #BCE3F5 100%)',
+  ].join(', '),
+};
+
+// Bars that sit on the water (header, nav bar, bottom bars): frosted white.
+export const barGlass = 'rgba(255,255,255,0.62)';
