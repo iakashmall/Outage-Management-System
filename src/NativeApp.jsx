@@ -2,6 +2,8 @@ import { useEffect, useState, useCallback, useMemo, useRef, Component } from 're
 import {
   ActivityIndicator,
   AppState,
+  Keyboard,
+  KeyboardAvoidingView,
   Linking,
   Modal,
   Platform,
@@ -205,6 +207,19 @@ function timeAgo(timestamp) {
   return `${hours} hr ago`;
 }
 
+// True while the on-screen keyboard is up. Android runs edge-to-edge, so the
+// window is not resized for the keyboard: screens with a text box wrap their
+// content in a KeyboardAvoidingView and hide bottom bars while typing.
+function useKeyboardVisible() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () => setVisible(true));
+    const hide = Keyboard.addListener('keyboardDidHide', () => setVisible(false));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
+  return visible;
+}
+
 export default function NativeApp() {
   return (
     <SafeAreaProvider>
@@ -272,6 +287,7 @@ function NativeAppScreen() {
   const [pendingItems, setPendingItems] = useState([]);
   const [crewMessages, setCrewMessages] = useState([]);
   const [messagesVisible, setMessagesVisible] = useState(false);
+  const inboxScrollRef = useRef(null);
   const [messagesReadAt, setMessagesReadAt] = useState(0);
   const [glimpse, setGlimpse] = useState(null); // { kind: 'job' | 'message', title, text, jobId }
   const [dismissedCancelled, setDismissedCancelled] = useState([]);
@@ -1271,7 +1287,14 @@ function NativeAppScreen() {
               </Pressable>
             )}
           />
-          <ScrollView contentContainerStyle={styles.detailContent} keyboardShouldPersistTaps="handled">
+          <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+          <ScrollView
+            ref={inboxScrollRef}
+            style={{ flex: 1 }}
+            contentContainerStyle={styles.detailContent}
+            keyboardShouldPersistTaps="handled"
+            onContentSizeChange={() => inboxScrollRef.current?.scrollToEnd({ animated: false })}
+          >
             <Text style={styles.subtitle}>Messages for {crew.name}&apos;s assigned jobs.</Text>
             {!crewMessages.length ? <Text style={styles.mapEmpty}>No OMS messages yet.</Text> : null}
             {crewMessages.map((item) => (
@@ -1280,8 +1303,13 @@ function NativeAppScreen() {
                 <Text style={[styles.messageMeta, isOwnMessage(item) && styles.bubbleOwnMeta]}>{isOwnMessage(item) ? 'You' : item.sender} · {item.job_id} · {new Date(item.ts).toLocaleString()}</Text>
               </View>
             ))}
-            {isAuthenticated() && <MessageComposer jobs={liveJobs.filter((j) => !isJobDone(j))} onSent={reloadMessages} />}
           </ScrollView>
+          {isAuthenticated() && (
+            <View style={styles.composerBar}>
+              <MessageComposer compact jobs={liveJobs.filter((j) => !isJobDone(j))} onSent={reloadMessages} />
+            </View>
+          )}
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
     </SafeAreaView>
@@ -1291,7 +1319,7 @@ function NativeAppScreen() {
 // The crew writes to the control room. A message belongs to a job (the
 // operator reads it on that incident); with several jobs the crew picks one.
 // Online only: if it can't be sent the crew is told and the text stays.
-function MessageComposer({ jobs, jobId: fixedJobId, onSent }) {
+function MessageComposer({ jobs, jobId: fixedJobId, onSent, compact, onFocus }) {
   const [jobId, setJobId] = useState(fixedJobId || jobs[0]?.id || null);
   const [text, setText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -1322,7 +1350,7 @@ function MessageComposer({ jobs, jobId: fixedJobId, onSent }) {
   };
   return (
     <View style={styles.composer}>
-      <Text style={styles.sectionSmall}>MESSAGE THE CONTROL ROOM</Text>
+      {compact ? null : <Text style={styles.sectionSmall}>MESSAGE THE CONTROL ROOM</Text>}
       {!fixedJobId && jobs.length > 1 && (
         <View style={styles.composerJobs}>
           {jobs.map((j) => (
@@ -1339,6 +1367,7 @@ function MessageComposer({ jobs, jobId: fixedJobId, onSent }) {
           value={text}
           onChangeText={setText}
           placeholder="Message the OMS operator"
+          onFocus={onFocus}
           placeholderTextColor={color.tertiaryLabel}
           multiline
           maxLength={1000}
@@ -2171,14 +2200,30 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
   const trackerAt = DONE_STATUSES.includes(String(job.status || '').toLowerCase())
     ? JOB_TRACKER.length
     : JOB_TRACKER.findIndex((st) => st.key === job.status);
-  const showFooter = checklistDone && next && !completionStep && !readOnly;
+  const keyboardUp = useKeyboardVisible();
+  // Job messages box: once the keyboard is up, scroll so the box and its
+  // send button sit just above it (the panel is mid-page, not at the end).
+  const viewportH = useRef(0);
+  const messagesBottom = useRef(0);
+  const composerFocused = useRef(false);
+  useEffect(() => {
+    if (!keyboardUp) { composerFocused.current = false; return undefined; }
+    if (!composerFocused.current) return undefined;
+    const t = setTimeout(() => {
+      scrollRef.current?.scrollTo({ y: Math.max(0, messagesBottom.current - viewportH.current + 16), animated: true });
+    }, 120);
+    return () => clearTimeout(t);
+  }, [keyboardUp]);
+  const showFooter = checklistDone && next && !completionStep && !readOnly && !keyboardUp;
   const canReassign = checklistDone && isAuthenticated() && !readOnly && !isJobDone(job);
 
   return (
     <SafeAreaView style={styles.detailSafe}>
       <NavBar title={job.id} backLabel="Jobs" onBack={onClose} />
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
       <ScrollView
         ref={scrollRef}
+        onLayout={(e) => { viewportH.current = e.nativeEvent.layout.height; }}
         contentContainerStyle={styles.detailContent}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -2399,7 +2444,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
         )}
 
         {checklistDone && messagesOpen && (
-          <View style={styles.flowCard}>
+          <View style={styles.flowCard} onLayout={(e) => { messagesBottom.current = e.nativeEvent.layout.y + e.nativeEvent.layout.height; }}>
             <CardHeader
               icon="chatbubbles"
               tint={color.greenSystem}
@@ -2420,7 +2465,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
               </View>
             ))}
             {isAuthenticated() && !readOnly && (
-              <MessageComposer jobs={[job]} jobId={job.id} onSent={() => { loadMessages(); onMessageSent?.(); }} />
+              <MessageComposer jobs={[job]} jobId={job.id} onSent={() => { loadMessages(); onMessageSent?.(); }} onFocus={() => { composerFocused.current = true; }} />
             )}
           </View>
         )}
@@ -2518,6 +2563,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
           </PressableScale>
         </View>
       )}
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 }
@@ -2620,6 +2666,7 @@ const styles = StyleSheet.create({
   bubbleOwn: { alignSelf: 'flex-end', backgroundColor: color.tint, borderBottomRightRadius: 5 },
   bubbleOwnText: { color: '#fff' },
   bubbleOwnMeta: { color: 'rgba(255,255,255,0.75)' },
+  composerBar: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8, backgroundColor: 'rgba(242,242,247,0.97)', borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
   composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
   composerField: { flex: 1, backgroundColor: color.surface, borderWidth: 1, borderColor: color.separator, borderRadius: 20, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10, fontSize: 16, color: color.label, minHeight: 40, maxHeight: 120 },
   composerSend: { width: 40, height: 40, borderRadius: 20, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center' },
