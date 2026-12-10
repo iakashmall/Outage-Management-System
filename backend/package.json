@@ -10,7 +10,7 @@
     "seed": "node src/infra/seed.js",
     "seed:oms03": "node src/infra/seed.js --force --scenario=oms03",
     "test": "node scripts/run-all-tests.js",
-    "test:unit": "node --test src/domain/rebalance.test.js src/domain/indices.test.js src/domain/geofence.test.js src/domain/photos.test.js src/domain/standardReports.test.js src/domain/reportBuilder.test.js src/domain/uptime.test.js src/domain/topology.test.js src/infra/importHaridwarInferred.test.js src/routes/errors.test.js src/routes/intake.test.js src/infra/redisTag.test.js src/infra/redisFailFast.test.js src/realtime/dnp3Link.test.js src/domain/dailyReports.test.js",
+    "test:unit": "node --test src/domain/rebalance.test.js src/domain/indices.test.js src/domain/geofence.test.js src/domain/photos.test.js src/domain/standardReports.test.js src/domain/reportBuilder.test.js src/domain/uptime.test.js src/domain/topology.test.js src/infra/importHaridwarInferred.test.js src/routes/errors.test.js src/routes/intake.test.js src/infra/redisTag.test.js src/infra/redisFailFast.test.js src/realtime/dnp3Link.test.js src/domain/dailyReports.test.js src/domain/crewRoutes.test.js",
     "test:selftest": "node src/selftest.js",
     "test:jobs": "node src/selftest-jobs.js",
     "test:crewfeatures:only": "node src/selftest-crewfeatures.js",
