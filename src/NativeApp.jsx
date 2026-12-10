@@ -1952,8 +1952,17 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
     return plannedGated ? sent.catch((err) => setPlannedMessage(`Status NOT changed: ${err.message}`)) : sent;
   };
 
+  // Why the pinned status button did nothing: shown in the footer itself (the full callout is lower in the
+  // page, often off-screen), and the page scrolls to that callout.
+  const [blockNote, setBlockNote] = useState('');
+  useEffect(() => { setBlockNote(''); }, [job.id, job.status]);
+  const blockedBy = (note) => {
+    setBlockNote(note);
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 50);
+  };
   const requestAdvance = async () => {
     if (!next || !checklistDone) return;
+    setBlockNote('');
     let here;
     // On Site / Work Started only at the site (the server checks it too).
     if (SITE_STATUSES.includes(next) && !job.planned && job.coordinates) {
@@ -1962,7 +1971,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
       setAdvancing(false);
       const blocked = siteBlock(job, next, here);
       setSiteMessage(blocked || '');
-      if (blocked) return;
+      if (blocked) { blockedBy('Not at the site yet: see below.'); return; }
     }
     if (plannedGated) {
       setPlannedMessage('');
@@ -1970,6 +1979,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
       const blocked = gateFor(view, next);
       if (blocked) {
         setPlannedMessage(blocked);
+        blockedBy('Status not changed: see below.');
         return;
       }
     }
@@ -1977,6 +1987,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
       // At least one site photo before work can start; asset scans stay optional.
       if (photoCount < 1) {
         setMessage('Take at least one site photo before starting work. Scanning the asset QR is optional.');
+        blockedBy('Take at least one site photo first.');
         return;
       }
       setShowSafety(true);
@@ -2215,14 +2226,19 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
   const viewportH = useRef(0);
   const messagesBottom = useRef(0);
   const composerFocused = useRef(false);
+  const keyboardUpRef = useRef(false);
+  keyboardUpRef.current = keyboardUp;
+  const scrollComposerIntoView = () => {
+    if (!composerFocused.current || !keyboardUpRef.current) return;
+    scrollRef.current?.scrollTo({ y: Math.max(0, messagesBottom.current - viewportH.current + 16), animated: true });
+  };
+  // The ScrollView's own onLayout (below) scrolls once KeyboardAvoidingView has shrunk it, however long that
+  // takes on a slow phone; this timer only covers a layout that did not change.
   useEffect(() => {
     if (!keyboardUp) { composerFocused.current = false; return undefined; }
-    if (!composerFocused.current) return undefined;
-    const t = setTimeout(() => {
-      scrollRef.current?.scrollTo({ y: Math.max(0, messagesBottom.current - viewportH.current + 16), animated: true });
-    }, 120);
+    const t = setTimeout(scrollComposerIntoView, 300);
     return () => clearTimeout(t);
-  }, [keyboardUp]);
+  }, [keyboardUp]); // eslint-disable-line react-hooks/exhaustive-deps
   const showFooter = checklistDone && next && !completionStep && !readOnly && !keyboardUp;
   const canReassign = checklistDone && isAuthenticated() && !readOnly && !isJobDone(job);
 
@@ -2232,7 +2248,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
       <ScrollView
         ref={scrollRef}
-        onLayout={(e) => { viewportH.current = e.nativeEvent.layout.height; }}
+        onLayout={(e) => { viewportH.current = e.nativeEvent.layout.height; scrollComposerIntoView(); }}
         contentContainerStyle={styles.detailContent}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
@@ -2474,7 +2490,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
               </View>
             ))}
             {isAuthenticated() && !readOnly && (
-              <MessageComposer jobs={[job]} jobId={job.id} onSent={() => { loadMessages(); onMessageSent?.(); }} onFocus={() => { composerFocused.current = true; }} />
+              <MessageComposer jobs={[job]} jobId={job.id} onSent={() => { loadMessages(); onMessageSent?.(); }} onFocus={() => { composerFocused.current = true; scrollComposerIntoView(); /* keyboard already up: no layout change comes */ }} />
             )}
           </View>
         )}
@@ -2557,6 +2573,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
 
       {showFooter && (
         <View style={styles.detailFooter}>
+          {blockNote ? <Text style={styles.footerNote} accessibilityLiveRegion="polite">{blockNote}</Text> : null}
           <PressableScale
             style={[styles.primaryBtn, styles.primaryBtnRow, job.status === 'On Site' && photoCount < 1 && { opacity: 0.5 }]}
             onPress={requestAdvance}
@@ -2680,6 +2697,7 @@ const styles = StyleSheet.create({
   composerField: { flex: 1, backgroundColor: color.surface, borderWidth: 1, borderColor: color.separator, borderRadius: 20, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10, fontSize: 16, color: color.label, minHeight: 40, maxHeight: 120 },
   composerSend: { width: 40, height: 40, borderRadius: 20, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center' },
   navDone: { color: color.tint, fontSize: 17, fontWeight: '600' },
+  footerNote: { color: color.red, fontSize: 14, fontWeight: '600', textAlign: 'center', marginBottom: 8 },
   detailFooter: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 12, backgroundColor: barGlass, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
   primaryBtnRow: { flexDirection: 'row', borderRadius: radius.tile, minHeight: 54, ...shadow.floating },
   woCard: { padding: 16, borderRadius: radius.pill - 2, backgroundColor: color.tint, marginBottom: 14, ...shadow.floating },
