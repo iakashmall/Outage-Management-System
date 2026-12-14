@@ -130,6 +130,9 @@ services:
       - ./backend/tiles:/app/backend/tiles:ro
       # Live SCADA over DNP3: backend/config/dnp3.json (RTU addresses + point list). No file = no live feed.
       - ./backend/config:/app/backend/config:ro
+      # Live SCADA over OPC UA: backend/config/opcua.json (+ tag CSV); the client certificate the SCADA server
+      # trusts lives in this volume, so it survives rebuilds and the server admin approves it only once.
+      - opcuapki:/app/backend/opcua-pki
     env_file:
       - path: ./backend/.env.deploy   # optional extras: MAP_*, BREVO_*, NOTIFY_*, REPORT_*
         required: false
@@ -197,6 +200,7 @@ services:
       - keycloak
 
 volumes:
+  opcuapki:
   caddydata:
   pgdata:
   redisdata:

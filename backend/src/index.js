@@ -44,6 +44,7 @@ import { startStaleLocationMonitor } from './realtime/staleLocation.js';
 import { startCrewNotifications } from './realtime/crewNotify.js';
 import { startEscalations } from './realtime/escalation.js';
 import { startDnp3Links } from './realtime/dnp3Link.js';
+import { startOpcuaLinks } from './realtime/opcuaLink.js';
 import { startFeederManagerAlerts } from './realtime/feederManagers.js';
 import { deepHealth, startUptimeMonitor } from './realtime/uptime.js';
 import { runExclusive, runningJobs, waitingJobs } from './infra/jobs.js';
@@ -259,6 +260,8 @@ if (!RUNS_HTTP_API) {
     // serves the API (ROLE=all or api) so /scada/links and the test RTU route see it; events go into the
     // durable intake queue, which the worker drains.
     startDnp3Links().catch((e) => console.error('[dnp3] not started:', e.message));
+    // Live SCADA over OPC UA (backend/config/opcua.json, e.g. Action.NET); same rules: no config = no feed.
+    startOpcuaLinks().catch((e) => console.error('[opcua] not started:', e.message));
     if (RUNS_JOBS) await startBackgroundJobs('listening');
     else console.log('  [role] api: no background jobs and no intake consumer in this process (run ROLE=worker)');
   });

@@ -61,6 +61,10 @@ COPY --chown=oms:oms backend/public ./backend/public
 
 WORKDIR /app/backend
 
+# OPC UA client certificate store (realtime/opcuaLink.js). A named volume is mounted here in
+# docker-compose.deploy.yml; Docker seeds it from this folder, so it starts owned by oms.
+RUN mkdir -p /app/backend/opcua-pki && chown oms:oms /app/backend/opcua-pki
+
 USER oms
 
 ENV NODE_ENV=production
