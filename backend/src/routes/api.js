@@ -35,6 +35,7 @@ import { siteCheck, SITE_STATUSES } from '../domain/geofence.js';
 import { notifyCrew } from '../realtime/crewNotify.js';
 import { raiseScadaEvent, ScadaEventError } from '../realtime/scadaIngest.js';
 import { dnp3Status, dnp3TestTrigger } from '../realtime/dnp3Link.js';
+import { opcuaStatus } from '../realtime/opcuaLink.js';
 import { CALL_CATEGORIES, CALL_SEVERITY, cleanSubstation, deriveCallState } from '../domain/callState.js';
 import { nanoid } from 'nanoid';
 import { db } from '../infra/db.js';
@@ -801,7 +802,8 @@ api.post('/scada/simulate', requireSimulators, requireRole('system_admin'), scad
 
 // Live DNP3 feed: one row per configured RTU/gateway (connected, last poll and
 // response, last event, error). Any signed-in user: the header badge uses it.
-api.get('/scada/links', (req, res) => res.json(dnp3Status()));
+// DNP3 fields at the top level (unchanged), the OPC UA feed under "opcua".
+api.get('/scada/links', (req, res) => res.json({ ...dnp3Status(), opcua: opcuaStatus() }));
 
 // Built-in test RTU (DNP3_TEST_OUTSTATION_PORT set): change one of its binary
 // inputs so the live DNP3 link sees a real trip/reclose over TCP. SCADA operators and admins.
