@@ -4,7 +4,7 @@
 // instead (Metro and vite.config.js both prefer .web.js on web).
 import { authHeader, getFreshAccessToken } from "./auth";
 
-export { isAuthenticated, myCrewId, currentUsername, logout } from "./auth";
+export { isAuthenticated, myCrewId, currentUsername, logout, endSession } from "./auth";
 
 // Refreshes first when the token is expired or about to be: Android pauses
 // the refresh timer while the app is in the background, and requests made

@@ -114,6 +114,8 @@ async function req(path, method = "GET", body, timeoutMs) {
     const text = await response.text().catch(() => "");
     let data = {};
     try { data = JSON.parse(text); } catch { /* plain-text error body */ }
+    // This crew login was since signed in on another phone (backend domain/crewSessions.js): sign out here.
+    if (response.status === 401 && data.code === "SESSION_REPLACED") (await session()).endSession("replaced");
     throw Object.assign(new Error(data.message || data.error || text || `HTTP ${response.status}`), { status: response.status, code: data.code });
   }
   return response.json();

@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
+import { crewSessions } from '../domain/crewSessions.js';
 
 // Configurable, same pattern as DATABASE_URL/REDIS_URL/KAFKA_BROKERS — the
 // right value depends on where this runs:
@@ -32,6 +33,9 @@ export function requireAuth(req, res, next) {
 
   jwt.verify(token, getKey, { algorithms: ['RS256'] }, (err, decoded) => {
     if (err) return res.status(401).json({ error: 'Invalid or expired token' });
+    // Crew app: an older sign-in of a crew login that was since signed in on another phone (domain/crewSessions.js).
+    const replaced = crewSessions.check(decoded);
+    if (replaced) return res.status(401).json(replaced);
     req.user = {
       username: decoded.preferred_username,
       roles: (decoded.realm_access && decoded.realm_access.roles) || [],

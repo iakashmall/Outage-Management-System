@@ -16,6 +16,8 @@
 //   5. sslRequired = none, so phones can sign in over plain HTTP on the LAN.
 //      Keycloak's default ("external") refuses non-localhost HTTP logins.
 //      TESTING ONLY — use HTTPS and put this back to "external" for real use.
+//   6. Offline sessions for crews (scope offline_access on the client, role on
+//      `field_crew`), so a crew is not signed out after 30 min without signal.
 //
 // Usage (from backend/, with Keycloak running):
 //   npm run keycloak:mobile
@@ -26,6 +28,8 @@
 //   KEYCLOAK_ADMIN           default admin
 //   KEYCLOAK_ADMIN_PASSWORD  default admin
 //   CREW_PASSWORD            password for all test crew logins (default crew123)
+
+import { ensureCrewOfflineAccess } from './crewOfflineAccess.mjs';
 
 const KC = (process.env.KEYCLOAK_URL || 'http://localhost:18080').replace(/\/$/, '');
 const REALM = 'oms-upcl';
@@ -189,6 +193,7 @@ async function main() {
   await ensureCrewIdAttribute();
   const role = await ensureRole();
   await ensureClient();
+  await ensureCrewOfflineAccess(kc, { clientId: CLIENT_ID, crewRole: CREW_ROLE });
   for (const crew of CREWS) await ensureCrewUser(crew, role);
   console.log(`\nDone. Crew logins: ${CREWS.map((c) => c[0]).join(', ')} / password: ${CREW_PASSWORD}`);
 }

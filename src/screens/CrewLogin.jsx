@@ -10,19 +10,23 @@ import { checkServer, getServer, setServer } from '../lib/server';
 import { styles } from '../ui/appStyles';
 import { logError } from '../lib/errorLog';
 
-export function CrewLogin({ onSuccess }) {
+export function CrewLogin({ onSuccess, notice = '' }) {
   // The server was loaded from storage before this screen (restoreSession).
   const [server, setServerHost] = useState(getServer);
   const [serverDraft, setServerDraft] = useState(getServer);
   const [serverCheck, setServerCheck] = useState(null); // null | 'checking' | { api, keycloak } | { error }
   const discovery = useMemo(() => getDiscovery(), [server]);
+  // offline_access: Keycloak keeps the sign-in for 30 days without contact instead of 30 minutes, so a crew who
+  // was out of signal is still signed in when it comes back (src/lib/auth.js keeps them in while offline).
+  // Dropped for this screen if the server refuses it (see login() in auth.js).
+  const [offlineSession, setOfflineSession] = useState(true);
   const [request, , promptAsync] = AuthSession.useAuthRequest(
     {
       clientId: CLIENT_ID,
       redirectUri,
       responseType: AuthSession.ResponseType.Code,
       usePKCE: true,
-      scopes: ['openid', 'profile'],
+      scopes: offlineSession ? ['openid', 'profile', 'offline_access'] : ['openid', 'profile'],
       // Always show the Keycloak login form: crews share phones, and a
       // leftover SSO session must not sign the next person in as the last.
       prompt: AuthSession.Prompt.Login,
@@ -30,7 +34,7 @@ export function CrewLogin({ onSuccess }) {
     discovery
   );
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const [error, setError] = useState(notice); // e.g. why the crew was signed out
   const [lockStatus, setLockStatus] = useState({ locked: false, remainingMs: 0, attempts: 0 });
   const [enableBiometricNext, setEnableBiometricNext] = useState(false);
 
@@ -57,6 +61,11 @@ export function CrewLogin({ onSuccess }) {
     try {
       const loginResult = await login(promptAsync, request);
       if (!loginResult?.success) {
+        if (loginResult?.offlineRefused) {
+          setOfflineSession(false);
+          setError('The server did not allow a long sign-in. Tap Sign in again.');
+          return;
+        }
         if (!loginResult?.countFailure) {
           setError('Sign-in was cancelled.');
           return;

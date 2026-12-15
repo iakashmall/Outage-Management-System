@@ -594,7 +594,12 @@ function NativeAppScreen() {
 
   // Keycloak rejected the refresh token (expired or revoked), possibly after restoreSession stopped waiting:
   // back to the sign-in screen, instead of a job list whose every request fails with 401.
-  useEffect(() => onSessionEnded(() => { signOut().catch(quiet('auth.signOut')); }), [signOut]);
+  // Also when the server says this crew login was signed in on another phone (reason 'replaced').
+  const [loginNotice, setLoginNotice] = useState('');
+  useEffect(() => onSessionEnded((reason) => {
+    if (reason === 'replaced') setLoginNotice('You were signed out because this crew login was signed in on another phone.');
+    signOut().catch(quiet('auth.signOut'));
+  }), [signOut]);
 
   // OMS-03: today's work order. The date is the phone's, so the screen moves
   // to the new day by itself after midnight. Offline, the last answer stays.
@@ -1033,7 +1038,7 @@ function NativeAppScreen() {
   }
 
   if (!authenticated) {
-    return <CrewLogin onSuccess={() => setAuthenticated(true)} />;
+    return <CrewLogin notice={loginNotice} onSuccess={() => { setLoginNotice(''); setAuthenticated(true); }} />;
   }
 
   return (

@@ -15,7 +15,8 @@
 //
 // Idempotent — safe to re-run. Talks to Keycloak's admin REST API, so it
 // works on an existing Keycloak (the realm JSON in infra/ is only read on a
-// fresh import). Only touches the sign-in flow: no users or passwords.
+// fresh import). Only touches the sign-in flow, and lets crews have offline sessions
+// (crewOfflineAccess.mjs): no users or passwords.
 //
 // Usage (from backend/, with Keycloak running; needs the field_crew role,
 // see npm run keycloak:mobile):
@@ -27,6 +28,8 @@
 //   KEYCLOAK_URL             default http://localhost:18080
 //   KEYCLOAK_ADMIN           default admin
 //   KEYCLOAK_ADMIN_PASSWORD  default admin
+
+import { ensureCrewOfflineAccess } from './crewOfflineAccess.mjs';
 
 const KC = (process.env.KEYCLOAK_URL || 'http://localhost:18080').replace(/\/$/, '');
 const REALM = 'oms-upcl';
@@ -90,6 +93,8 @@ async function main() {
   const realm = await kc('GET', '');
   if (!realm) throw new Error(`Realm ${REALM} does not exist in ${KC}. Import infra/keycloak-realm.json first.`);
   if (!(await kc('GET', `/roles/${CREW_ROLE}`))) throw new Error(`Role ${CREW_ROLE} is missing: run npm run keycloak:mobile first.`);
+  // Crews stay signed in through a long time without signal (crewOfflineAccess.mjs).
+  await ensureCrewOfflineAccess(kc, { crewRole: CREW_ROLE });
 
   // The form part of the sign-in flow: username + password, then the operators' OTP.
   // The cookie step above it signs a user straight back in on a phone that already

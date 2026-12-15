@@ -125,6 +125,12 @@ export function onSessionEnded(cb) {
   sessionEndedListeners.add(cb);
   return () => sessionEndedListeners.delete(cb);
 }
+// The server refused this sign-in for good (the crew login was signed in on another phone, see api.js): same as
+// a rejected refresh token. reason is passed to the listeners.
+export function endSession(reason) {
+  if (!foregroundSession || !accessToken) return;
+  sessionEndedListeners.forEach((cb) => { try { cb(reason); } catch { /* a listener's own problem */ } });
+}
 
 const REFRESH_TIMEOUT_MS = 10000;
 const REFRESH_RETRY_MS = 30000;
@@ -239,6 +245,11 @@ export async function login(promptAsync, request) {
   }
 
   const data = await exchangeCode(result.params.code, request.codeVerifier);
+  // Keycloak refuses the whole sign-in when offline_access was asked for but this user or client may not have it
+  // (a server not set up with npm run keycloak:mobile). Not the crew's fault: the screen asks again without it.
+  if (!data.access_token && data.error === "not_allowed" && /offline/i.test(data.error_description || "")) {
+    return { success: false, countFailure: false, offlineRefused: true };
+  }
   if (!data.access_token) return { success: false, countFailure: true };
 
   sessionGeneration += 1;
