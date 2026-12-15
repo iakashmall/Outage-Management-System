@@ -37,6 +37,20 @@
 // closed one raises nothing. Each event carries an eventId from the tag, the
 // field timestamp and the state, so a resend cannot store a second alarm.
 //
+// Delivery: events go through a RetryQueue (retryQueue.js), so a trip the
+// database cannot store right now is retried until it is, never dropped.
+//
+// Analogs (feeder power quality): a tag row with "kind": "analog", a "feeder"
+// and a "quantity" (v_r, v_y, v_b = phase voltages in V phase-to-neutral;
+// i_r, i_y, i_b = phase currents in A) and an optional "scale" (multiplier, e.g.
+// 1000 for a kV tag). Every telemetryMs (default 10000) the link writes one
+// sample per feeder with the latest Good value of each quantity into
+// feeder_telemetry, which the feeder KPI dashboard reads. OPC UA sends a value
+// only when it changes, so the latest value holds until the next one. A value
+// that is not Good is written as missing (null); while the link is down nothing
+// is written, so the KPI sees a gap, not a false reading.
+// Feeder names must match the feeder KPI catalogue (feeder_ratings).
+//
 // Certificates (Sign / SignAndEncrypt): the OMS keeps its own client certificate
 // in OPCUA_PKI_DIR (default backend/opcua-pki; a Docker volume in production so
 // it survives restarts). The server's admin trusts it once. The server's
@@ -44,6 +58,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { RetryQueue } from './retryQueue.js';
 
 const DEFAULT_CONFIG = fileURLToPath(new URL('../../config/opcua.json', import.meta.url));
 const DEFAULT_PKI = fileURLToPath(new URL('../../opcua-pki', import.meta.url));
@@ -53,6 +68,7 @@ const MODES = ['None', 'Sign', 'SignAndEncrypt'];
 const POLICIES = ['None', 'Basic256Sha256', 'Aes128_Sha256_RsaOaep', 'Aes256_Sha256_RsaPss'];
 const DEFAULT_OPEN = ['true', '1'];
 const DEFAULT_CLOSED = ['false', '0'];
+const QUANTITIES = ['v_r', 'v_y', 'v_b', 'i_r', 'i_y', 'i_b'];
 
 let links = [];
 
@@ -121,13 +137,30 @@ export function parseOpcuaConfig(cfg, { baseDir = dirname(DEFAULT_CONFIG), readF
       const p = isAbsolute(o.tagsCsv) ? o.tagsCsv : join(baseDir, o.tagsCsv);
       try { rawTags.push(...parseCsv(readFile(p))); } catch (e) { bad(`tagsCsv ${o.tagsCsv} not read: ${e.message}`); }
     }
+    const telemetryMs = Math.max(1000, Number(o.telemetryMs ?? 10000) || 10000);
     const tags = [];
+    const analogs = [];
     const seen = new Set();
+    const seenQty = new Set();
     rawTags.forEach((t, j) => {
       const nodeId = String(t?.nodeId ?? '').trim();
       const where = `tag ${nodeId || `#${j + 1}`}`;
       if (!nodeId) return bad(`${where}: nodeId is required`);
       if (seen.has(nodeId)) return bad(`${where}: listed twice`);
+      const kind = String(t.kind || 'status').trim().toLowerCase();
+      if (kind === 'analog') {
+        const feeder = String(t.feeder || o.feeder || '').trim();
+        const quantity = String(t.quantity || '').trim().toLowerCase();
+        if (!feeder) return bad(`${where}: an analog needs a feeder`);
+        if (!QUANTITIES.includes(quantity)) return bad(`${where}: quantity must be one of ${QUANTITIES.join(', ')}`);
+        if (seenQty.has(`${feeder}|${quantity}`)) return bad(`${where}: ${feeder} ${quantity} is listed twice`);
+        const scale = t.scale === undefined || t.scale === '' ? 1 : Number(t.scale);
+        if (!Number.isFinite(scale) || scale <= 0) return bad(`${where}: scale must be a positive number`);
+        seen.add(nodeId); seenQty.add(`${feeder}|${quantity}`);
+        analogs.push({ nodeId, tag: t.tag || nodeId, feeder, quantity, scale, analog: true });
+        return;
+      }
+      if (kind !== 'status') return bad(`${where}: kind must be status or analog`);
       const openValues = t.openValues !== undefined && t.openValues !== '' ? asList(t.openValues) : DEFAULT_OPEN;
       const closedValues = t.closedValues !== undefined && t.closedValues !== '' ? asList(t.closedValues) : DEFAULT_CLOSED;
       if (!openValues.length || !closedValues.length) return bad(`${where}: openValues and closedValues must not be empty`);
@@ -151,8 +184,8 @@ export function parseOpcuaConfig(cfg, { baseDir = dirname(DEFAULT_CONFIG), readF
       seen.add(nodeId);
       tags.push(tag);
     });
-    if (!tags.length) return bad('no valid tags');
-    servers.push({ name, endpoint: o.endpoint, securityMode, securityPolicy, username: o.username || undefined, password, samplingMs, tags });
+    if (!tags.length && !analogs.length) return bad('no valid tags');
+    servers.push({ name, endpoint: o.endpoint, securityMode, securityPolicy, username: o.username || undefined, password, samplingMs, telemetryMs, tags, analogs });
   });
   return { servers, errors };
 }
@@ -189,6 +222,33 @@ export function valueToEvent(server, tag, dataValue, lastState) {
   return { body };
 }
 
+// One telemetry sample per feeder from the latest analog values.
+// latest maps nodeId -> { value, at } (Good values only); a value older than
+// staleMs is left out (null). Feeders with nothing current give no sample.
+export function buildSamples(analogs, latest, now, staleMs) {
+  const byFeeder = new Map();
+  for (const a of analogs) {
+    const l = latest.get(a.nodeId);
+    if (!l || now - l.at > staleMs) continue;
+    const s = byFeeder.get(a.feeder) || { feeder: a.feeder };
+    s[a.quantity] = l.value;
+    byFeeder.set(a.feeder, s);
+  }
+  const ts = new Date(now).toISOString();
+  return [...byFeeder.values()].map((s) => ({
+    feeder: s.feeder, ts, ...Object.fromEntries(QUANTITIES.map((q) => [q, s[q] ?? null])), quality: 'GOOD', source: 'OPCUA',
+  }));
+}
+
+// A Good analog value as a non-negative number in V or A, or null.
+export function analogValue(tag, dataValue) {
+  if (!isGood(dataValue?.statusCode)) return null;
+  let v = dataValue?.value?.value;
+  if (typeof v === 'bigint') v = Number(v);
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+  return Math.abs(v * tag.scale);
+}
+
 let opcua;          // node-opcua-client, loaded on first use so the OMS starts without it when unused
 let certManager;
 async function lib() {
@@ -207,14 +267,32 @@ async function getCertManager() {
 }
 
 class Link {
-  constructor(cfg, ingest, log) {
-    this.cfg = cfg; this.ingest = ingest; this.log = log;
+  constructor(cfg, ingest, storeSamples, log) {
+    this.cfg = cfg; this.log = log;
     this.lastState = new Map();
     this.badTags = new Set();
+    this.latest = new Map();
     this.status = {
-      name: cfg.name, endpoint: cfg.endpoint, securityMode: cfg.securityMode, tags: cfg.tags.length,
+      name: cfg.name, endpoint: cfg.endpoint, securityMode: cfg.securityMode, tags: cfg.tags.length, analogs: cfg.analogs.length,
       connected: false, since: null, lastValueAt: null, lastEvent: null, badQualityTags: 0, unknownValues: 0, error: null, reconnects: 0,
+      samplesWritten: 0, lastSampleAt: null,
     };
+    this.events = new RetryQueue({
+      name: `opcua ${cfg.name} events`, log, key: (b) => b.tag,
+      store: ingest, isPermanent: (e) => e?.constructor?.name === 'ScadaEventError',
+      onStored: (b) => log(`[opcua] ${cfg.name}: ${b.tag} ${b.event}`),
+    });
+    this.samples = new RetryQueue({
+      name: `opcua ${cfg.name} telemetry`, log, concurrency: 1, maxPending: 2000, store: storeSamples,
+      onStored: (batch) => { this.status.samplesWritten += batch.length; this.status.lastSampleAt = new Date().toISOString(); },
+    });
+    if (cfg.analogs.length) {
+      this.sampleTimer = setInterval(() => {
+        if (!this.status.connected) return;
+        const batch = buildSamples(cfg.analogs, this.latest, Date.now(), Infinity);
+        if (batch.length) this.samples.push(batch);
+      }, cfg.telemetryMs);
+    }
     this.delay = RECONNECT_MIN_MS;
     this.stopped = false;
   }
@@ -239,7 +317,7 @@ class Link {
         connectionStrategy: { maxRetry: 0, initialDelay: 1000, maxDelay: 10000 },
       });
       this.client = client;
-      client.on('connection_lost', () => { Object.assign(this.status, { connected: false, error: 'connection lost (reconnecting)' }); this.log(`[opcua] ${c.name} connection lost, reconnecting`); });
+      client.on('connection_lost', () => { this.latest.clear(); Object.assign(this.status, { connected: false, error: 'connection lost (reconnecting)' }); this.log(`[opcua] ${c.name} connection lost, reconnecting`); });
       client.on('connection_reestablished', () => { Object.assign(this.status, { connected: true, error: null }); this.status.reconnects++; this.log(`[opcua] ${c.name} reconnected`); });
       await client.connect(c.endpoint);
       const identity = c.username ? { type: o.UserTokenType.UserName, userName: c.username, password: c.password } : undefined;
@@ -249,9 +327,10 @@ class Link {
         requestedPublishingInterval: Math.max(250, c.samplingMs), requestedLifetimeCount: 600,
         requestedMaxKeepAliveCount: 20, maxNotificationsPerPublish: 0, publishingEnabled: true, priority: 10,
       });
-      const items = c.tags.map((t) => ({ nodeId: t.nodeId, attributeId: o.AttributeIds.Value }));
+      const all = [...c.tags, ...c.analogs];
+      const items = all.map((t) => ({ nodeId: t.nodeId, attributeId: o.AttributeIds.Value }));
       const group = o.ClientMonitoredItemGroup.create(this.sub, items, { samplingInterval: c.samplingMs, discardOldest: false, queueSize: 10 }, o.TimestampsToReturn.Both);
-      group.on('changed', (item, dataValue, index) => this.onValue(c.tags[index], dataValue));
+      group.on('changed', (item, dataValue, index) => this.onValue(all[index], dataValue));
       group.on('err', (msg) => this.log(`[opcua] ${c.name} monitoring: ${msg}`));
       this.group = group;
       Object.assign(this.status, { connected: true, since: new Date().toISOString(), error: null });
@@ -271,6 +350,7 @@ class Link {
 
   async onDown(reason) {
     const wasUp = this.status.connected;
+    this.latest.clear();
     Object.assign(this.status, { connected: false, error: reason });
     await this.teardown();
     if (this.stopped || this.timer) return;
@@ -280,9 +360,16 @@ class Link {
     this.delay = Math.min(this.delay * 2, RECONNECT_MAX_MS);
   }
 
-  async onValue(tag, dataValue) {
+  onValue(tag, dataValue) {
     if (!tag) return;
     this.status.lastValueAt = new Date().toISOString();
+    if (tag.analog) {
+      const v = analogValue(tag, dataValue);
+      if (v === null) { this.latest.delete(tag.nodeId); this.badTags.add(tag.nodeId); }
+      else { this.latest.set(tag.nodeId, { value: v, at: Date.now() }); this.badTags.delete(tag.nodeId); }
+      this.status.badQualityTags = this.badTags.size;
+      return;
+    }
     const r = valueToEvent(this.cfg, tag, dataValue, this.lastState);
     if (r?.bad) this.badTags.add(tag.nodeId); else this.badTags.delete(tag.nodeId);
     this.status.badQualityTags = this.badTags.size;
@@ -290,24 +377,27 @@ class Link {
     if (!r?.body) return;
     const body = r.body;
     this.status.lastEvent = { tag: body.tag, event: body.event, at: new Date().toISOString() };
-    try {
-      await this.ingest(body);
-      this.log(`[opcua] ${this.cfg.name}: ${body.tag} ${body.event}`);
-    } catch (e) {
-      this.log(`[opcua] ${this.cfg.name}: ${body.tag} ${body.event} not stored: ${e.message}`);
-    }
+    this.events.push(body);
+  }
+
+  snapshot() {
+    return { ...this.status, events: this.events.status(), telemetry: this.samples.status() };
   }
 
   async stop() {
     this.stopped = true;
     clearTimeout(this.timer);
+    clearInterval(this.sampleTimer);
+    this.events.stop();
+    this.samples.stop();
     await this.teardown();
   }
 }
 
 // Starts one link per configured server. ingest(body) stores and publishes one
 // event; defaults to raiseScadaEvent.
-export async function startOpcuaLinks({ configPath = process.env.OPCUA_CONFIG || DEFAULT_CONFIG, config, ingest, log = console.log, env = process.env } = {}) {
+// storeSamples(samples) writes analog samples; defaults to the feeder KPI intake.
+export async function startOpcuaLinks({ configPath = process.env.OPCUA_CONFIG || DEFAULT_CONFIG, config, ingest, storeSamples, log = console.log, env = process.env } = {}) {
   let raw = config;
   if (!raw) {
     if (!existsSync(configPath)) { log(`[opcua] no OPC UA feed (no config at ${configPath})`); return links; }
@@ -319,7 +409,15 @@ export async function startOpcuaLinks({ configPath = process.env.OPCUA_CONFIG ||
     const { raiseScadaEvent } = await import('./scadaIngest.js');
     ingest = (body) => raiseScadaEvent(body, 'OPC UA', 'scada.opcua.event');
   }
-  links = servers.map((s) => new Link(s, ingest, log));
+  if (!storeSamples && servers.some((s) => s.analogs.length)) {
+    const { ingestSamples } = await import('./feederKpi.js');
+    storeSamples = async (samples) => {
+      const r = await ingestSamples(samples);
+      if (r.rejected) log(`[opcua] ${r.rejected} of ${r.received} samples rejected, e.g. ${JSON.stringify(r.errors[0])}`);
+      return r;
+    };
+  }
+  links = servers.map((s) => new Link(s, ingest, storeSamples, log));
   links.forEach((l) => l.start());
   if (!links.length) log('[opcua] no OPC UA feed (no valid servers in the config)');
   return links;
@@ -334,5 +432,5 @@ export async function stopOpcuaLinks() {
 }
 
 export function opcuaStatus() {
-  return { configured: links.length, connected: links.filter((l) => l.status.connected).length, links: links.map((l) => ({ ...l.status })) };
+  return { configured: links.length, connected: links.filter((l) => l.status.connected).length, links: links.map((l) => l.snapshot()) };
 }

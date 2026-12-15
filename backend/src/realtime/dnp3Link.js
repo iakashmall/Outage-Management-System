@@ -33,6 +33,7 @@
 // implemented; check the RTU's point list and settings against this before
 // connecting live hardware.
 import { readFileSync, existsSync } from 'node:fs';
+import { RetryQueue } from './retryQueue.js';
 import { fileURLToPath } from 'node:url';
 import { Dnp3Master, Dnp3TestOutstation } from './dnp3.js';
 
@@ -93,8 +94,14 @@ export function pointToEvent(link, point, lastState) {
 
 class Link {
   constructor(cfg, ingest, log) {
-    this.cfg = cfg; this.ingest = ingest; this.log = log;
+    this.cfg = cfg; this.log = log;
     this.lastState = new Map();
+    // A trip the database cannot store now is retried until it is (retryQueue.js).
+    this.events = new RetryQueue({
+      name: `dnp3 ${cfg.name} events`, log, key: (b) => b.tag,
+      store: ingest, isPermanent: (e) => e?.constructor?.name === 'ScadaEventError',
+      onStored: (b) => log(`[dnp3] ${cfg.name}: ${b.tag} ${b.event}`),
+    });
     this.status = { name: cfg.name, host: cfg.host, port: cfg.port, points: Object.keys(cfg.points).length, connected: false, since: null, lastPollAt: null, lastRxAt: null, lastEvent: null, error: null, reconnects: 0 };
     this.delay = RECONNECT_MIN_MS;
     this.stopped = false;
@@ -138,16 +145,12 @@ class Link {
     const body = pointToEvent(this.cfg, point, this.lastState);
     if (!body) return;
     this.status.lastEvent = { tag: body.tag, event: body.event, at: new Date().toISOString() };
-    try {
-      await this.ingest(body);
-      this.log(`[dnp3] ${this.cfg.name}: ${body.tag} ${body.event}`);
-    } catch (e) {
-      this.log(`[dnp3] ${this.cfg.name}: ${body.tag} ${body.event} not stored: ${e.message}`);
-    }
+    this.events.push(body);
   }
 
   stop() {
     this.stopped = true;
+    this.events.stop();
     clearTimeout(this.timer); clearInterval(this.poll);
     if (this.master) { this.master.removeAllListeners(); this.master.close(); }
   }
@@ -185,7 +188,7 @@ export function stopDnp3Links() {
 }
 
 export function dnp3Status() {
-  return { configured: links.length, connected: links.filter((l) => l.status.connected).length, testRtu: !!testOutstation, links: links.map((l) => ({ ...l.status })) };
+  return { configured: links.length, connected: links.filter((l) => l.status.connected).length, testRtu: !!testOutstation, links: links.map((l) => ({ ...l.status, events: l.events.status() })) };
 }
 
 // Arms the test RTU's binary input; false when the test RTU is off.
