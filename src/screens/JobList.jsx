@@ -1,5 +1,6 @@
 // Dashboard and Jobs tab pieces: work order card, job counters, job cards.
-import { Text, View } from 'react-native';
+import { useCallback } from 'react';
+import { FlatList, Text, View } from 'react-native';
 import { dayJobs, summarize } from '../lib/workOrder';
 import { Icon, IconCircle, PressableScale } from '../ui/kit';
 import { color } from '../ui/theme';
@@ -51,21 +52,40 @@ export function JobStats({ jobs, active, onSelect }) {
   );
 }
 
-export function NativeJobsPage({ jobs, filter, onFilter, onPressJob }) {
-  const { section, empty, test } = JOB_FILTERS[filter] || JOB_FILTERS.all;
-  const shown = jobs.filter(test);
+// The Jobs tab: the jobs the chosen counter (all / pending / done) covers.
+const filterOf = (filter) => JOB_FILTERS[filter] || JOB_FILTERS.all;
+export const jobsForFilter = (jobs, filter) => jobs.filter(filterOf(filter).test);
+export const jobsEmptyText = (filter) => filterOf(filter).empty;
 
+// Everything above the cards on the Jobs tab.
+export function JobsPageHeader({ jobs, filter, onFilter }) {
   return (
     <>
       <Text style={styles.title}>Jobs</Text>
       <Text style={styles.subtitle}>Track every assignment and its current status.</Text>
       <JobStats jobs={jobs} active={filter} onSelect={onFilter} />
-      <Text style={styles.section}>{section}</Text>
-      {!shown.length ? <Text style={styles.mapEmpty}>{empty}</Text> : null}
-      {shown.map((job) => (
-        <JobCard key={job.id} job={job} onPress={() => onPressJob(job)} />
-      ))}
+      <Text style={styles.section}>{filterOf(filter).section}</Text>
     </>
+  );
+}
+
+// A list of job cards that only draws the cards on or near the screen.
+// header: everything above the cards; empty: the text when there are none.
+export function JobCardList({ jobs, header, empty, onPressJob, contentContainerStyle }) {
+  const renderItem = useCallback(({ item }) => <JobCard job={item} onPress={() => onPressJob(item)} />, [onPressJob]);
+  return (
+    <FlatList
+      data={jobs}
+      keyExtractor={(job, i) => String(job.id ?? i)}
+      renderItem={renderItem}
+      ListHeaderComponent={header}
+      ListEmptyComponent={<Text style={styles.mapEmpty}>{empty}</Text>}
+      contentContainerStyle={contentContainerStyle}
+      initialNumToRender={8}
+      windowSize={9}
+      // Keep card shadows drawn while scrolling on Android.
+      removeClippedSubviews={false}
+    />
   );
 }
 

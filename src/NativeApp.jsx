@@ -59,7 +59,7 @@ import { gateFor } from './lib/plannedOutage';
 import { color } from './ui/theme';
 import { styles } from './ui/appStyles';
 import { DONE_STATUSES, isJobDone, MONTHS, jobPlanLine, severityColors, statusTone } from './screens/jobHelpers';
-import { WorkOrderCard, JobStats, NativeJobsPage, JobCard } from './screens/JobList';
+import { WorkOrderCard, JobStats, JobsPageHeader, JobCardList, jobsForFilter, jobsEmptyText } from './screens/JobList';
 import { CrewLogin } from './screens/CrewLogin';
 import { HeaderAction } from './screens/HeaderAction';
 import { MessageComposer } from './screens/MessageComposer';
@@ -1114,9 +1114,21 @@ function NativeAppScreen() {
         </View>
       ) : (
       <BlurTargetView ref={blurTargetRef} style={{ flex: 1 }}>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 110 + insets.bottom }]}>
-        <NoticeBanner notice={notice} onDismiss={() => setNotice('')} />
-        {tab === 'Dashboard' ? (
+      {tab === 'Dashboard' || tab === 'Jobs' ? (
+        // The job lists draw only the cards on or near the screen (FlatList),
+        // so a long list stays smooth; everything above the cards is the header.
+        <JobCardList
+          key={tab}
+          jobs={tab === 'Jobs' ? jobsForFilter(liveJobs, jobFilter) : liveJobs}
+          empty={tab === 'Jobs' ? jobsEmptyText(jobFilter) : 'No jobs assigned.'}
+          onPressJob={(job) => openPage({ tab, jobId: job.id })}
+          contentContainerStyle={[styles.content, { paddingBottom: 110 + insets.bottom }]}
+          header={(
+            <>
+              <NoticeBanner notice={notice} onDismiss={() => setNotice('')} />
+              {tab === 'Jobs' ? (
+                <JobsPageHeader jobs={liveJobs} filter={jobFilter} onFilter={setJobFilter} />
+              ) : (
           <>
             <Text style={styles.eyebrow}>{WEEKDAYS[new Date().getDay()]}, {new Date().getDate()} {MONTHS[new Date().getMonth()]}</Text>
             <Text style={styles.title}>Today&apos;s field work</Text>
@@ -1172,12 +1184,15 @@ function NativeAppScreen() {
             )}
 
             <Text style={styles.section}>MY JOBS</Text>
-            {!liveJobs.length ? <Text style={styles.mapEmpty}>No jobs assigned.</Text> : null}
-            {liveJobs.map((job) => (
-              <JobCard key={job.id} job={job} onPress={() => openPage({ tab: 'Dashboard', jobId: job.id })} />
-            ))}
           </>
-        ) : tab === 'Today' ? (
+              )}
+            </>
+          )}
+        />
+      ) : (
+      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 110 + insets.bottom }]}>
+        <NoticeBanner notice={notice} onDismiss={() => setNotice('')} />
+        {tab === 'Today' ? (
           <DailyWorkOrder
             crew={crew}
             jobs={liveJobs}
@@ -1189,13 +1204,6 @@ function NativeAppScreen() {
             onEnd={endDay}
             onOpenJob={(job) => openPage({ tab: 'Today', jobId: job.id })}
           />
-        ) : tab === 'Jobs' ? (
-          <NativeJobsPage
-            jobs={liveJobs}
-            filter={jobFilter}
-            onFilter={setJobFilter}
-            onPressJob={(job) => openPage({ tab: 'Jobs', jobId: job.id })}
-          />
         ) : tab === 'Profile' ? (
           <ProfileScreen crew={crew} jobs={liveJobs} onLogout={signOut} />
         ) : (
@@ -1205,6 +1213,7 @@ function NativeAppScreen() {
           </View>
         )}
       </ScrollView>
+      )}
       </BlurTargetView>
       )}
       {/* Navigating on the map: full screen, like Google Maps (End brings the bar back). */}
