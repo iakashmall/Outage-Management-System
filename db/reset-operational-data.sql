@@ -9,7 +9,7 @@
 --
 -- KEPT: crews (set to available, no job), users/Keycloak, the network model and
 -- maps, feeder ratings/managers/register, settings, saved reports, SMS opt-outs,
--- uptime history, and the audit and safety logs (an audit trail is not wiped;
+-- uptime history, and the audit, safety and job-reassignment logs (an audit trail is not wiped;
 -- old entries keep naming incidents that no longer exist).
 -- Incident and complaint numbers continue from where they are (no reuse).
 -- Set SEED_DEMO=false on the backend first, or the demo data is inserted again
@@ -27,7 +27,7 @@ BEGIN;
 SELECT t AS "table",
        (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I', t), false, true, '')))[1]::text::int AS "rows"
   FROM unnest(ARRAY['incidents', 'incident_events', 'alarms', 'complaints', 'trouble_calls', 'jobs', 'job_updates',
-                    'job_photos', 'job_completions', 'job_late_updates', 'job_reassignments', 'asset_scans',
+                    'job_photos', 'job_completions', 'job_late_updates', 'asset_scans',
                     'reassign_requests', 'rebalance_proposals', 'messages', 'switching_plans', 'switching_steps',
                     'planned_outages', 'planned_crew_reports', 'work_permits', 'notifications', 'daily_work_orders',
                     'crew_locations', 'intake_queue', 'intake_duplicates', 'intake_dead_letter', 'monthly_indices',
@@ -37,7 +37,7 @@ SELECT t AS "table",
 SELECT id, name, lead, status FROM crews ORDER BY id;
 
 TRUNCATE incidents, incident_events, alarms, complaints, trouble_calls, jobs, job_updates, job_photos,
-         job_completions, job_late_updates, job_reassignments, asset_scans, reassign_requests,
+         job_completions, job_late_updates, asset_scans, reassign_requests,
          rebalance_proposals, messages, switching_plans, switching_steps, planned_outages,
          planned_crew_reports, work_permits, notifications, daily_work_orders, crew_locations,
          intake_queue, intake_duplicates, intake_dead_letter, monthly_indices, feeder_telemetry,
