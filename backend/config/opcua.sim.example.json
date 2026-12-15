@@ -1,0 +1,16 @@
+{
+  "_readme": "TEST ONLY: connects the OMS to the Action.NET simulator (docker-compose.sim.yml). Copy to opcua.json; create the tag list with: docker exec actionnet-sim node sim.mjs --print-tags > backend/config/opcua-tags.csv. Set OPCUA_PASSWORD in backend/.env.deploy to the SIM_PASSWORD in .env.sim. Remove opcua.json (and restart oms-backend) to stop. Never use with a production OMS. See backend/scripts/actionnet-sim/README.md.",
+  "servers": [
+    {
+      "name": "Action.NET SIMULATOR",
+      "endpoint": "opc.tcp://actionnet-sim:4840/ActionNET",
+      "securityMode": "SignAndEncrypt",
+      "securityPolicy": "Basic256Sha256",
+      "username": "oms_reader",
+      "passwordEnv": "OPCUA_PASSWORD",
+      "samplingMs": 500,
+      "telemetryMs": 10000,
+      "tagsCsv": "opcua-tags.csv"
+    }
+  ]
+}
