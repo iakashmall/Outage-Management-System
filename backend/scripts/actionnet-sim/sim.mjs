@@ -17,7 +17,7 @@
 // Control page and API on SIM_HTTP_PORT (default 4841, 127.0.0.1 only unless
 // SIM_HTTP_HOST is set): GET / (buttons), GET /state, POST /trip?bay=MA,
 // /reclose?bay=MA, /sag?bay=MA&pct=70&sec=5, /swell?bay=MA&pct=115&sec=60,
-// /overload?bay=MA&x=1.5&sec=300, /commfail?bay=MA&sec=60, /storm?n=10&sec=30.
+// /overload?bay=MA&pct=130&sec=300 (or &x=1.5), /commfail?bay=MA&sec=60, /storm?n=10&sec=30.
 //
 // Environment: SIM_PORT (4840), SIM_USER + SIM_PASSWORD (then a username is
 // required; otherwise anonymous), SIM_UPDATE_MS (analog update, 2000),
@@ -95,7 +95,7 @@ function tagListCsv() {
     if (!b.modelled) continue;
     for (const [a, k] of Object.entries(QTY)) {
       rows.push([`ns=2;s=Tag.${b.path}.ANA.${a}`, `${b.ss}.${b.code}.${a}`, `${b.label} ${a}`, b.sub.name, b.feeder,
-        '', '', '', '', '', '', 'analog', k, String(1 / b.unit)].map(q).join(','));
+        '', '', '', '', '', '', 'analog', k, a.startsWith('V') ? String(1 / b.unit) : '1'].map(q).join(',')); // the unit quirk is on voltage only (tick())
     }
   }
   return rows.join('\n') + '\n';
@@ -152,6 +152,7 @@ console.log(`[sim] Action.NET simulator on ${endpoint} (${bays.length} bays, ${v
 // ---- live values ----
 const events = [];
 const note = (msg) => { const e = { at: new Date().toISOString(), msg }; events.unshift(e); events.length = Math.min(events.length, 100); console.log(`[sim] ${msg}`); };
+const I_RATING_A = Number(env.SIM_I_RATING_A) || 200; // the OMS default feeder current rating (feeder_ratings)
 const noise = (x, pct) => x * (1 + (Math.random() * 2 - 1) * pct);
 function tick() {
   const now = Date.now();
@@ -160,12 +161,13 @@ function tick() {
     b.effects = b.effects.filter((e) => e.until > now);
     const vf = b.effects.filter((e) => e.v).reduce((f, e) => f * e.v, 1);
     const xf = b.effects.filter((e) => e.i).reduce((f, e) => f * e.i, 1);
+    const amps = b.effects.filter((e) => e.amps).reduce((m, e) => Math.max(m, e.amps), 0); // overload by % of rating
     const bad = b.effects.some((e) => e.bad);
     const live = b.state === CLOSED;
     const vnom = b.kv === 33 ? V33_NOM : V_NOM;
     for (const [a] of Object.entries(QTY)) {
       const isV = a.startsWith('V');
-      let val = isV ? (live || b.bay.startsWith('L33KV') ? noise(vnom * vf, 0.004) : 0) : (live ? noise(b.load * daily * xf, 0.03) : 0);
+      let val = isV ? (live || b.bay.startsWith('L33KV') ? noise(vnom * vf, 0.004) : 0) : (live ? noise(amps || b.load * daily * xf, 0.03) : 0);
       val *= isV ? b.unit : 1;
       write(`${b.path}.ANA.${a}`, val, bad ? StatusCodes.BadCommunicationError : StatusCodes.Good);
     }
@@ -186,7 +188,13 @@ const actions = {
   reclose: (b) => operate(b, CLOSED),
   sag: (b, p) => { b.effects.push({ v: (Number(p.pct) || 70) / 100, until: Date.now() + (Number(p.sec) || 5) * 1000 }); note(`${b.label} voltage sag to ${p.pct || 70}% for ${p.sec || 5} s`); tick(); },
   swell: (b, p) => { b.effects.push({ v: (Number(p.pct) || 115) / 100, until: Date.now() + (Number(p.sec) || 60) * 1000 }); note(`${b.label} high voltage ${p.pct || 115}% for ${p.sec || 60} s`); tick(); },
-  overload: (b, p) => { b.effects.push({ i: Number(p.x) || 1.5, until: Date.now() + (Number(p.sec) || 300) * 1000 }); note(`${b.label} overload x${p.x || 1.5} for ${p.sec || 300} s`); tick(); },
+  // pct = current as % of the OMS feeder rating (I_RATING_A), whatever the feeder's load; x = multiply the load
+  overload: (b, p) => {
+    const sec = Number(p.sec) || 300;
+    if (p.pct) { b.effects.push({ amps: I_RATING_A * Number(p.pct) / 100, until: Date.now() + sec * 1000 }); note(`${b.label} overload ${p.pct}% of ${I_RATING_A} A for ${sec} s`); }
+    else { b.effects.push({ i: Number(p.x) || 1.5, until: Date.now() + sec * 1000 }); note(`${b.label} overload x${p.x || 1.5} for ${sec} s`); }
+    tick();
+  },
   commfail: (b, p) => { b.effects.push({ bad: true, until: Date.now() + (Number(p.sec) || 60) * 1000 }); note(`${b.label} communication failure for ${p.sec || 60} s`); tick(); },
 };
 function storm(n, sec) {
@@ -213,7 +221,7 @@ const page = () => `<!doctype html><meta charset=utf-8><title>Action.NET simulat
 <table><tr><th>Bay</th><th>OMS feeder</th><th>Breaker</th><th></th></tr>${bays.filter((b) => b.ss === 'HRD_03').map((b) => `<tr><td>${b.label}</td><td>${b.feeder || ''}</td><td class="${b.state === OPEN ? 'open' : ''}">${b.state === OPEN ? 'OPEN' : 'closed'}</td><td>
 <button onclick="go('trip?bay=${b.key}')">Trip</button><button onclick="go('reclose?bay=${b.key}')">Close</button>
 <button onclick="go('sag?bay=${b.key}&pct=70&sec=30')">Sag 70%</button><button onclick="go('swell?bay=${b.key}&pct=115&sec=120')">High V</button>
-<button onclick="go('overload?bay=${b.key}&x=2.5&sec=300')">Overload</button><button onclick="go('commfail?bay=${b.key}&sec=60')">Comm fail</button></td></tr>`).join('')}</table>
+<button onclick="go('overload?bay=${b.key}&pct=130&sec=300')">Overload 130%</button><button onclick="go('commfail?bay=${b.key}&sec=60')">Comm fail</button></td></tr>`).join('')}</table>
 <h3>Events</h3><pre>${events.slice(0, 20).map((e) => `${e.at}  ${e.msg}`).join('\n')}</pre>
 <script>function go(p){fetch('/'+p,{method:'POST'}).then(()=>setTimeout(()=>location.reload(),500))}</script>`;
 http.createServer((req, res) => {
