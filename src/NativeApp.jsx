@@ -10,21 +10,15 @@ import {
   Pressable,
   ScrollView,
   StatusBar,
-  StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView, SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as AuthSession from 'expo-auth-session';
 import * as WebBrowser from 'expo-web-browser';
-import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Network from 'expo-network';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
-  getDiscovery,
-  redirectUri,
-  login,
   restoreSession,
   onSessionEnded,
   logout as authLogout,
@@ -34,9 +28,8 @@ import {
   setBiometricEnabled,
 } from './lib/auth';
 import { biometricUnlock } from './lib/biometric';
-import { getLockoutStatus, recordFailedAttempt, resetAttempts as resetLoginAttempts, MAX_ATTEMPTS, LOCKOUT_MS } from './lib/lockout';
-import { API_PORT, CLIENT_ID, KEYCLOAK_PORT, JOB_POLL_INTERVAL_MS } from './config';
-import { reportTrackingState, getCurrentCrew, fetchMyJobs, clearJobCache, updateJobStatus, getJobMessages, getJobPhotos, getCrewMessages, saveAssetScan, getAssetScans, isNotYourJob, postJobCompletion, postJobChecklist, reopenJob, getWorkOrder, startWorkOrder, closeWorkOrder, sendJobMessage, requestReassignment, getReassignRequest, reportJobSeen } from './lib/api.js';
+import { JOB_POLL_INTERVAL_MS } from './config';
+import { reportTrackingState, getCurrentCrew, fetchMyJobs, clearJobCache, updateJobStatus, getJobMessages, getJobPhotos, getCrewMessages, saveAssetScan, getAssetScans, isNotYourJob, postJobCompletion, postJobChecklist, reopenJob, getWorkOrder, startWorkOrder, closeWorkOrder, requestReassignment, getReassignRequest, reportJobSeen } from './lib/api.js';
 import { getLocation } from './lib/location';
 import { uploadCapturedPhoto } from './lib/photos';
 import { siteBlock, SITE_STATUSES } from './lib/siteCheck';
@@ -44,7 +37,7 @@ import { loadDraft, saveDraft, clearDraft, saveLastPage, loadLastPage } from './
 import { setupAlerts, findNewJobs, findNewMessages, alertNewJobs, alertNewMessages, reportDelivered, isOwnMessage } from './lib/alerts';
 import { watchMessages } from './lib/liveMessages';
 import { queueUpdate, queueScan, queueCompletion, queueChecklist, queueWorkOrder, keepUndeliveredCompletion, getUndeliveredCompletion, clearUndeliveredCompletion, isRetryable, isRefusal, flushQueue, getQueueLength, getQueueItems, pendingPhotoRoom, MAX_PENDING_PHOTOS, PHOTO_FILE_MISSING } from './lib/offlineQueue';
-import { localDate, workOrderId, viewWorkOrder, dayJobs, summarize, startPayload, closePayload, cleanMembers } from './lib/workOrder';
+import { localDate, workOrderId, viewWorkOrder, startPayload, closePayload } from './lib/workOrder';
 import { getCachedWorkOrder, cacheWorkOrder, getPendingWorkOrder, setPendingWorkOrder, getLastMembers, saveLastMembers, clearWorkOrderCache } from './lib/workOrderStore';
 import DailyWorkOrder from './components/DailyWorkOrder';
 import { SUBMITTED_LABEL, VERIFY_WAIT_LABEL, awaitingVerification, RESTORED_CHOICES, isCompleted, canSendCompletion, canResendCompletion, canReopen, isReadOnly, completionPayload, serverJobUpdate } from './lib/jobFlow';
@@ -53,7 +46,6 @@ import { flushLocations, getPendingLocationCount } from './lib/locationQueue';
 import { downloadPack } from './lib/offlineMap/areaStore';
 import CrewMap from './components/CrewMap';
 import { usingMapTestServer } from './lib/mapServer';
-import { checkServer, getServer, setServer } from './lib/server';
 import SafetyChecklist from './components/SafetyChecklist';
 import QrScanner from './components/QrScanner';
 import * as PriorityChecklistModule from './components/PriorityChecklist';
@@ -64,7 +56,15 @@ import CrewLeadSignOff from './components/CrewLeadSignOff';
 import PlannedOutagePanel from './components/PlannedOutagePanel';
 import { getPlannedOutage, updatePlannedJobStatus } from './lib/api.js';
 import { gateFor } from './lib/plannedOutage';
-import { color, radius, shadow, tabular, sectionHeader, water, barGlass } from './ui/theme';
+import { color } from './ui/theme';
+import { styles } from './ui/appStyles';
+import { DONE_STATUSES, isJobDone, MONTHS, jobPlanLine, severityColors, statusTone } from './screens/jobHelpers';
+import { WorkOrderCard, JobStats, NativeJobsPage, JobCard } from './screens/JobList';
+import { CrewLogin } from './screens/CrewLogin';
+import { HeaderAction } from './screens/HeaderAction';
+import { MessageComposer } from './screens/MessageComposer';
+import { PhotoCamera } from './screens/PhotoCamera';
+import { ProfileScreen } from './screens/ProfileScreen';
 import { Icon, PressableScale, IconTile, IconCircle, NavBar, CardHeader, SegmentBar, Capsule, StatusTracker, ListRow, Callout } from './ui/kit';
 import { BlurView, BlurTargetView } from 'expo-blur';
 
@@ -88,11 +88,6 @@ const NEXT_STATUS = {
   'Requires Revisit': 'En Route',
 };
 
-// The app's last step is 'Work Finished'; the server stores it as
-// 'Work Complete', and dashboard-closed jobs come back Completed/Closed.
-const DONE_STATUSES = ['work finished', 'work complete', 'completed', 'closed'];
-// A finished fault job counts as done only once the control room verified it.
-const isJobDone = (job) => DONE_STATUSES.includes(String(job.status).toLowerCase()) && !awaitingVerification(job);
 
 // Jobs the control room cancelled: listed under Pending Sync until the crew
 // dismisses them (ids kept on the phone), never under My Jobs.
@@ -114,20 +109,9 @@ const fmtLatLon = (loc) => (Number.isFinite(loc?.lat) && Number.isFinite(loc?.lo
 // Fault diagnosis answer, with the typed reason when "Other" was picked.
 const diagText = (diagnosis, key) => (diagnosis?.[key] === 'Other' && diagnosis[`${key}Other`] ? `Other: ${diagnosis[`${key}Other`]}` : diagnosis?.[key]);
 
-// Pending = still to do, so Total = Pending + Done.
-const JOB_FILTERS = {
-  all: { section: 'ALL JOBS', empty: 'No jobs assigned.', test: () => true },
-  pending: { section: 'PENDING JOBS', empty: 'No pending jobs.', test: (job) => !isJobDone(job) },
-  done: { section: 'JOBS DONE', empty: 'No jobs done yet.', test: isJobDone },
-};
 
-// Severity color coding: High -> orange, Medium -> blue, Low -> green,
-// Critical -> red. Kept local (not imported) so this file can never crash
-// due to a missing/misnamed export in another file.
-const severityColors = { Critical: '#d7382a', High: '#e08a1e', Medium: '#2f6fd6', Low: '#2a9d5c' };
 const WEEKDAYS = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
 const TAB_ICONS = { Dashboard: 'home', Today: 'calendar', Jobs: 'briefcase', Map: 'map', Profile: 'person-circle' };
-const MONTHS = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const MAX_JOB_PHOTOS = 25;
 // Job status tracker on the incident screen (look only; the order mirrors
 // NEXT_STATUS). NEXT_ICON = glyph on the big status button.
@@ -144,13 +128,6 @@ const NEXT_ICON = { Acknowledged: 'checkmark-circle', 'En Route': 'car', 'On Sit
 // no-auth map test server (MAP_TEST_SERVER in config.js).
 const canUseMapServer = () => isAuthenticated() || usingMapTestServer;
 
-// OMS-03 planning info from dispatch: priority and estimated duration.
-function jobPlanLine(job) {
-  const parts = [];
-  if (job.priority) parts.push(`Priority: ${job.priority}${job.medical ? ' (Medical)' : ''}`);
-  if (job.estimatedDurationMin) parts.push(`Est. ${job.estimatedDurationMin} min`);
-  return parts.join(' · ');
-}
 
 // Why a status update was dropped instead of retried.
 const itemLabel = (item) => (item.type === 'photo' ? `${item.id} photo` : item.type === 'scan' ? `${item.id} QR scan`
@@ -1321,480 +1298,13 @@ function NativeAppScreen() {
   );
 }
 
-// The crew writes to the control room. A message belongs to a job (the
-// operator reads it on that incident); with several jobs the crew picks one.
-// Online only: if it can't be sent the crew is told and the text stays.
-function MessageComposer({ jobs, jobId: fixedJobId, onSent, compact, onFocus }) {
-  const [jobId, setJobId] = useState(fixedJobId || jobs[0]?.id || null);
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState('');
-  useEffect(() => {
-    if (!fixedJobId && !jobs.some((j) => j.id === jobId)) setJobId(jobs[0]?.id || null);
-  }, [jobs, jobId, fixedJobId]);
-  if (!fixedJobId && !jobs.length) return <Text style={styles.assetValue}>Messages to the control room go with a job; you have no open job.</Text>;
-  const send = async () => {
-    const body = text.trim();
-    if (!body || !jobId || busy) return;
-    setBusy(true);
-    setStatus('');
-    try {
-      const res = await sendJobMessage(jobId, body);
-      if (res?.applied === false) {
-        setStatus(`Not sent: ${res.reason || 'not applied'}`);
-      } else {
-        setText('');
-        setStatus('Sent to the control room.');
-        onSent?.();
-      }
-    } catch (err) {
-      setStatus(isRetryable(err) ? 'No signal: message not sent. Try again once there is signal.' : `Not sent: ${err?.message || 'refused'}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <View style={styles.composer}>
-      {compact ? null : <Text style={styles.sectionSmall}>MESSAGE THE CONTROL ROOM</Text>}
-      {!fixedJobId && jobs.length > 1 && (
-        <View style={styles.composerJobs}>
-          {jobs.map((j) => (
-            <Pressable key={j.id} onPress={() => setJobId(j.id)} style={[styles.composerJob, jobId === j.id && styles.composerJobOn]}>
-              <Text style={[styles.composerJobText, jobId === j.id && styles.composerJobTextOn]}>{j.id}</Text>
-            </Pressable>
-          ))}
-        </View>
-      )}
-      {!fixedJobId && jobs.length === 1 && <Text style={styles.messageMeta}>About {jobs[0].id} · {jobs[0].title}</Text>}
-      <View style={styles.composerRow}>
-        <TextInput
-          style={styles.composerField}
-          value={text}
-          onChangeText={setText}
-          placeholder="Message the OMS operator"
-          onFocus={onFocus}
-          placeholderTextColor={color.tertiaryLabel}
-          multiline
-          maxLength={1000}
-        />
-        <Pressable
-          style={[styles.composerSend, (!text.trim() || busy) && { backgroundColor: color.gray }]}
-          onPress={send}
-          disabled={!text.trim() || busy}
-          accessibilityRole="button"
-          accessibilityLabel={busy ? 'Sending' : 'Send message'}
-        >
-          {busy ? <ActivityIndicator color="#fff" size="small" /> : <Icon name="arrow-up" size={20} color="#fff" />}
-        </Pressable>
-      </View>
-      {status ? <Text style={styles.assetValue}>{status}</Text> : null}
-    </View>
-  );
-}
 
-// OMS-03: the day's work order at a glance on the Dashboard; opens Today.
-function WorkOrderCard({ workOrder, jobs, date, onPress }) {
-  const summary = summarize(dayJobs(jobs, date));
-  const status = workOrder?.status || 'not_started';
-  const text = status === 'not_started'
-    ? 'Day not started. Tap to start your day.'
-    : status === 'started'
-      ? `${summary.done} of ${summary.total} jobs done today`
-      : 'Day ended.';
-  // Calendar tile (look only), from the work date 'YYYY-MM-DD'.
-  const parsed = new Date(`${date}T00:00:00`);
-  const day = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
-  return (
-    <PressableScale style={[styles.woCard, status === 'not_started' ? styles.woCardTodo : status === 'started' ? null : styles.woCardDone]} onPress={onPress} accessibilityRole="button" accessibilityLabel={`Today's work order. ${text}`}>
-      <View style={styles.woRow}>
-        <View style={styles.woCal}>
-          <Text style={styles.woCalMonth}>{MONTHS[day.getMonth()]}</Text>
-          <Text style={styles.woCalDay}>{day.getDate()}</Text>
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={styles.woCardTitle}>TODAY&apos;S WORK ORDER{workOrder?.pendingSync ? ' · WAITING TO SYNC' : ''}</Text>
-          <Text style={styles.woCardText}>{text}</Text>
-        </View>
-        <Icon name={status === 'not_started' ? 'play-circle' : status === 'started' ? 'chevron-forward' : 'checkmark-circle'} size={status === 'started' ? 22 : 30} color="#fff" />
-      </View>
-      {status === 'started' && summary.total > 0 ? (
-        <View style={styles.woProgress}>
-          <View style={[styles.woProgressFill, { width: `${Math.round((summary.done / summary.total) * 100)}%` }]} />
-        </View>
-      ) : null}
-    </PressableScale>
-  );
-}
 
-function JobStats({ jobs, active, onSelect }) {
-  const count = (filter) => String(jobs.filter(JOB_FILTERS[filter].test).length);
-  return (
-    <View style={styles.stats}>
-      <Stat value={count('all')} label="Total jobs" icon="briefcase" tone={color.tint} active={active === 'all'} onPress={() => onSelect('all')} />
-      <Stat value={count('pending')} label="Pending jobs" icon="time" tone={color.orange} active={active === 'pending'} onPress={() => onSelect('pending')} />
-      <Stat value={count('done')} label="Jobs done" icon="checkmark-done" tone={color.green} active={active === 'done'} onPress={() => onSelect('done')} />
-    </View>
-  );
-}
 
-function NativeJobsPage({ jobs, filter, onFilter, onPressJob }) {
-  const { section, empty, test } = JOB_FILTERS[filter] || JOB_FILTERS.all;
-  const shown = jobs.filter(test);
 
-  return (
-    <>
-      <Text style={styles.title}>Jobs</Text>
-      <Text style={styles.subtitle}>Track every assignment and its current status.</Text>
-      <JobStats jobs={jobs} active={filter} onSelect={onFilter} />
-      <Text style={styles.section}>{section}</Text>
-      {!shown.length ? <Text style={styles.mapEmpty}>{empty}</Text> : null}
-      {shown.map((job) => (
-        <JobCard key={job.id} job={job} onPress={() => onPressJob(job)} />
-      ))}
-    </>
-  );
-}
 
-function CrewLogin({ onSuccess }) {
-  // The server was loaded from storage before this screen (restoreSession).
-  const [server, setServerHost] = useState(getServer);
-  const [serverDraft, setServerDraft] = useState(getServer);
-  const [serverCheck, setServerCheck] = useState(null); // null | 'checking' | { api, keycloak } | { error }
-  const discovery = useMemo(() => getDiscovery(), [server]);
-  const [request, , promptAsync] = AuthSession.useAuthRequest(
-    {
-      clientId: CLIENT_ID,
-      redirectUri,
-      responseType: AuthSession.ResponseType.Code,
-      usePKCE: true,
-      scopes: ['openid', 'profile'],
-      // Always show the Keycloak login form: crews share phones, and a
-      // leftover SSO session must not sign the next person in as the last.
-      prompt: AuthSession.Prompt.Login,
-    },
-    discovery
-  );
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [lockStatus, setLockStatus] = useState({ locked: false, remainingMs: 0, attempts: 0 });
-  const [enableBiometricNext, setEnableBiometricNext] = useState(false);
 
-  useEffect(() => {
-    getLockoutStatus().then(setLockStatus);
-  }, []);
 
-  // Keep the countdown fresh while locked.
-  useEffect(() => {
-    if (!lockStatus.locked) return;
-    const interval = setInterval(() => getLockoutStatus().then(setLockStatus), 1000);
-    return () => clearInterval(interval);
-  }, [lockStatus.locked]);
-
-  const submit = async () => {
-    if (!request || busy) return;
-    const current = await getLockoutStatus();
-    if (current.locked) {
-      setLockStatus(current);
-      return;
-    }
-    setBusy(true);
-    setError('');
-    try {
-      const loginResult = await login(promptAsync, request);
-      if (!loginResult?.success) {
-        if (!loginResult?.countFailure) {
-          setError('Sign-in was cancelled.');
-          return;
-        }
-        const status = await recordFailedAttempt();
-        setLockStatus(status);
-        setError(
-          status.locked
-            ? `Too many failed attempts. Locked for ${Math.ceil(LOCKOUT_MS / 60000)} minutes.`
-            : `Sign-in was cancelled or failed. ${MAX_ATTEMPTS - status.attempts} attempt(s) left.`
-        );
-        return;
-      }
-      await resetLoginAttempts();
-      if (enableBiometricNext) {
-        const bOk = await biometricUnlock().catch(() => false);
-        if (bOk) await setBiometricEnabled(true);
-      }
-      onSuccess();
-    } catch {
-      const status = await recordFailedAttempt();
-      setLockStatus(status);
-      setError(`Could not reach the sign-in server at ${server}. Tap "Check" below to see what is unreachable.`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveAndCheckServer = async () => {
-    setServerCheck('checking');
-    try {
-      const host = await setServer(serverDraft);
-      setServerHost(host);
-      setServerDraft(host);
-      setServerCheck(await checkServer());
-    } catch (err) {
-      setServerCheck({ error: err.message });
-    }
-  };
-
-  const lockedMinutes = Math.ceil(lockStatus.remainingMs / 60000);
-
-  return (
-    <SafeAreaView style={styles.loginSafe}>
-      <StatusBar barStyle="light-content" backgroundColor="#10201d" />
-      <ScrollView contentContainerStyle={styles.login} keyboardShouldPersistTaps="handled">
-        <Text style={styles.loginKicker}>OMS CREW</Text>
-        <Text style={styles.loginTitle}>Crew sign in</Text>
-        <Text style={styles.loginSubtitle}>Access your field operations workspace.</Text>
-
-        {error ? <Text style={styles.error}>{error}</Text> : null}
-        {lockStatus.locked ? (
-          <Text style={styles.error}>
-            Account locked after {MAX_ATTEMPTS} failed attempts. Try again in {lockedMinutes} min.
-          </Text>
-        ) : null}
-
-        <Pressable
-          style={styles.checkboxRow}
-          onPress={() => setEnableBiometricNext((v) => !v)}
-        >
-          <View style={[styles.checkbox, enableBiometricNext && styles.checkboxOn]} />
-          <Text style={styles.checkboxLabel}>Enable biometric unlock next time</Text>
-        </Pressable>
-
-        <Pressable
-          style={[styles.signIn, (!request || lockStatus.locked) && styles.btnOff]}
-          disabled={!request || busy || lockStatus.locked}
-          onPress={submit}
-        >
-          <Text style={styles.signInText}>
-            {lockStatus.locked ? `Locked (${lockedMinutes} min)` : busy ? 'Signing in…' : 'Sign in with Keycloak'}
-          </Text>
-          <Text style={styles.signInArrow}>→</Text>
-        </Pressable>
-
-        <Pressable style={styles.demoBtn} onPress={onSuccess}>
-          <Text style={styles.demoBtnText}>Continue in demo mode</Text>
-        </Pressable>
-        <Text style={styles.demoBtnHint}>
-          No backend/Keycloak reachable yet? Skip sign-in and explore the app with sample jobs.
-        </Text>
-
-        <View style={styles.demo}>
-          <Text style={styles.demoLabel}>OMS SERVER</Text>
-          <View style={styles.serverRow}>
-            <TextInput
-              style={styles.serverInput}
-              value={serverDraft}
-              onChangeText={(text) => {
-                setServerDraft(text);
-                setServerCheck(null);
-              }}
-              placeholder="192.168.1.20"
-              placeholderTextColor="#5f7b74"
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              returnKeyType="done"
-              onSubmitEditing={saveAndCheckServer}
-              editable={!busy}
-            />
-            <Pressable style={styles.serverBtn} onPress={saveAndCheckServer} disabled={busy || serverCheck === 'checking'}>
-              <Text style={styles.serverBtnText}>{serverCheck === 'checking' ? '…' : 'Check'}</Text>
-            </Pressable>
-          </View>
-          {serverCheck && serverCheck !== 'checking' ? (
-            serverCheck.error ? (
-              <Text style={styles.error}>{serverCheck.error}</Text>
-            ) : (
-              <>
-                <Text style={styles.demoPassword}>
-                  {serverCheck.api ? '✓' : '✗'} Backend :{API_PORT}   {serverCheck.keycloak ? '✓' : '✗'} Keycloak :{KEYCLOAK_PORT}
-                </Text>
-                {!serverCheck.api || !serverCheck.keycloak ? (
-                  <Text style={styles.error}>Not reachable — check the IP, that the service is running, and the PC firewall.</Text>
-                ) : null}
-              </>
-            )
-          ) : null}
-          <Text style={styles.demoPassword}>Realm: oms-upcl · Client: oms-mobile</Text>
-        </View>
-        <Text style={styles.loginFooter}>Crew access only · Offline capable</Text>
-      </ScrollView>
-    </SafeAreaView>
-  );
-}
-
-// One chip in the header's action bar. `on` shows a status dot (green = on),
-// `count` a small bubble, `danger` the red sign-out style.
-function HeaderAction({ label, icon, on, count, danger, onPress, disabled, accessibilityLabel }) {
-  return (
-    <Pressable
-      style={({ pressed }) => [
-        styles.action,
-        on && styles.actionOn,
-        danger && styles.actionDanger,
-        pressed && styles.actionPressed,
-        disabled && styles.actionDisabled,
-      ]}
-      onPress={onPress}
-      disabled={disabled}
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel || label}
-    >
-      {icon ? (
-        <Icon name={icon} size={14} color={danger ? color.red : on ? color.green : on === false ? color.secondaryLabel : color.tint} style={{ marginRight: 5 }} />
-      ) : on !== undefined && <View style={[styles.actionDot, on && styles.actionDotOn]} />}
-      <Text style={[styles.actionText, danger && styles.actionTextDanger]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
-        {label}
-      </Text>
-      {count > 0 && (
-        <View style={styles.actionCount}>
-          <Text style={styles.actionCountText}>{count > 99 ? '99+' : count}</Text>
-        </View>
-      )}
-    </Pressable>
-  );
-}
-
-function Stat({ value, label, active, onPress, tone, icon }) {
-  const content = (
-    <>
-      {icon ? (
-        <View style={styles.statIcon}>
-          <IconCircle name={icon} tint={active ? '#fff' : tone || color.tint} fill={active ? 'rgba(255,255,255,0.18)' : undefined} />
-        </View>
-      ) : null}
-      <Text style={[styles.statValue, active && styles.statValueActive]}>{value}</Text>
-      <Text style={[styles.statLabel, active && styles.statLabelActive]}>{label}</Text>
-    </>
-  );
-  if (!onPress) return <View style={styles.stat}>{content}</View>;
-  return (
-    <PressableScale
-      outerStyle={{ flex: 1 }}
-      style={[styles.stat, active && styles.statActive]}
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityState={{ selected: !!active }}
-      accessibilityLabel={`${label}: ${value}`}
-    >
-      {content}
-    </PressableScale>
-  );
-}
-
-// Look only: tinted capsule colours for a job's status.
-function statusTone(status) {
-  const s = String(status || '').toLowerCase();
-  if (DONE_STATUSES.includes(s)) return { backgroundColor: color.greenFill, color: color.green };
-  if (s === 'requires revisit') return { backgroundColor: color.redFill, color: color.red };
-  if (s === 'en route') return { backgroundColor: color.tintFill, color: color.tint };
-  if (s === 'on site' || s === 'work started') return { backgroundColor: color.orangeFill, color: color.orange };
-  return null;
-}
-
-function JobCard({ job, onPress }) {
-  const severity = job.severity || 'Medium';
-  // The server may send 'critical' or 'CRITICAL'; the colour table is keyed 'Critical'.
-  const severityKey = severity.charAt(0).toUpperCase() + severity.slice(1).toLowerCase();
-  const sevColor = (severityColors && severityColors[severityKey]) || '#2f6fd6';
-  return (
-    <PressableScale onPress={onPress} style={styles.card}>
-      <View style={[styles.severity, { backgroundColor: sevColor }]} />
-      <View style={styles.cardBody}>
-        <View style={styles.row}>
-          <View style={[styles.severityBadge, { backgroundColor: `${sevColor}1F` }]}>
-            <View style={[styles.severityDot, { backgroundColor: sevColor }]} />
-            <Text style={[styles.severityBadgeText, { color: sevColor }]}>{severity.toUpperCase()}</Text>
-          </View>
-          <Text style={[styles.status, statusTone(job.status)]}>{job.status || 'Unknown status'}</Text>
-        </View>
-        <Text style={styles.jobTitle}>{job.title || 'Untitled job'}</Text>
-        <View style={styles.iconLine}>
-          <Icon name="location-outline" size={15} color={color.secondaryLabel} />
-          <Text style={[styles.address, styles.iconLineText]}>{job.address || 'Location not available'}</Text>
-        </View>
-        {jobPlanLine(job) ? <Text style={styles.planLine}>{jobPlanLine(job)}</Text> : null}
-        <View style={styles.cardFooter}>
-          <Text style={styles.jobId}>{job.id || 'JOB-—'}</Text>
-          <View style={styles.metaGroup}>
-            <Icon name="navigate-outline" size={13} color={color.secondaryLabel} />
-            <Text style={styles.meta}>{job.distance || 'Distance unknown'}</Text>
-            <Icon name="people-outline" size={14} color={color.secondaryLabel} style={{ marginLeft: 8 }} />
-            <Text style={styles.meta}>{job.customers ?? 0} customers</Text>
-          </View>
-        </View>
-      </View>
-      <Icon name="chevron-forward" size={20} color={color.tertiaryLabel} style={styles.cardChevron} />
-    </PressableScale>
-  );
-}
-
-function PhotoCamera({ tag, onCapture, onClose }) {
-  const [permission, requestPermission] = useCameraPermissions();
-  const cameraRef = useRef(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  if (!permission) return <Text style={styles.assetValue}>Loading camera…</Text>;
-  if (!permission.granted) {
-    return (
-      <View style={styles.photoCameraPermission}>
-        <Text style={styles.assetValue}>Camera access is required to capture job evidence.</Text>
-        <Pressable style={styles.primaryBtn} onPress={requestPermission}>
-          <Text style={styles.primaryBtnText}>Allow camera</Text>
-        </Pressable>
-        <Pressable style={styles.secondaryBtn} onPress={onClose}>
-          <Text style={styles.secondaryBtnText}>Cancel</Text>
-        </Pressable>
-      </View>
-    );
-  }
-
-  const capture = async () => {
-    if (!cameraRef.current || busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      // No base64 here: lib/photos.js shrinks the file first and encodes only
-      // the small copy for upload.
-      const photo = await cameraRef.current.takePictureAsync({ quality: 0.7 });
-      await onCapture(photo);
-    } catch (err) {
-      setError(err?.message || 'Could not capture the photo.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <View style={styles.photoCamera}>
-      <View>
-        <CameraView ref={cameraRef} style={styles.photoCameraPreview} facing="back" />
-        {tag ? <Text style={styles.photoCameraTag} pointerEvents="none">{tag.toUpperCase()} · lat/long added</Text> : null}
-      </View>
-      {error ? <Text style={styles.photoCameraError}>{error}</Text> : null}
-      <View style={styles.photoCameraActions}>
-        <Pressable style={styles.photoCameraSide} onPress={onClose} disabled={busy} accessibilityRole="button">
-          <Text style={styles.photoCameraCancel}>Cancel</Text>
-        </Pressable>
-        <Pressable onPress={capture} disabled={busy} accessibilityRole="button" accessibilityLabel={busy ? 'Saving photo' : 'Capture photo'}
-          style={({ pressed }) => [styles.shutterRing, pressed && { transform: [{ scale: 0.94 }] }]}>
-          <View style={[styles.shutter, busy && { backgroundColor: 'rgba(255,255,255,0.5)' }]}>
-            {busy ? <ActivityIndicator color={color.tint} /> : null}
-          </View>
-        </Pressable>
-        <View style={styles.photoCameraSide} />
-      </View>
-    </View>
-  );
-}
 
 function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNavigate, onShowOnMap, onMessageSent, crewMessages, glimpse, onGlimpse, onDismissGlimpse, notice, onDismissNotice }) {
   const [showSafety, setShowSafety] = useState(false);
@@ -2614,326 +2124,4 @@ function SummaryRow({ label, value }) {
   );
 }
 
-// One row of an iOS grouped list (look only).
-function ProfileRow({ icon, tint, label, value, last }) {
-  return (
-    <View style={styles.groupRow}>
-      <IconTile name={icon} tint={tint} size={28} />
-      <View style={[styles.groupRowBody, !last && styles.groupRowDivider]}>
-        <Text style={styles.groupRowLabel}>{label}</Text>
-        <Text style={styles.groupRowValue} numberOfLines={2}>{value}</Text>
-      </View>
-    </View>
-  );
-}
 
-function ProfileScreen({ crew, jobs, onLogout }) {
-  const activeJobs = jobs.filter((job) => !isJobDone(job));
-  return (
-    <View>
-      <Text style={styles.title}>My profile</Text>
-      <Text style={styles.subtitle}>Crew identity and field assignment details.</Text>
-      <View style={styles.profilePanel}>
-        <View style={styles.profileAvatar}><Text style={styles.profileAvatarText}>{crew.name?.charAt(5) || 'C'}</Text></View>
-        <Text style={styles.profileName}>{crew.name}</Text>
-        <Text style={styles.profileRole}>{crew.role} · {crew.id}</Text>
-        <Text style={styles.profileLead}>Lead: {crew.lead || 'Assigned crew lead'}</Text>
-      </View>
-      <Text style={styles.groupHeader}>ASSIGNMENT</Text>
-      <View style={styles.group}>
-        <ProfileRow icon="time" tint={color.orangeSystem} label="Shift" value={crew.shift || 'Day shift'} />
-        <ProfileRow icon="briefcase" tint={color.tint} label="Active jobs" value={String(activeJobs.length)} last />
-      </View>
-      <Text style={styles.groupHeader}>CREW DETAILS</Text>
-      <View style={styles.group}>
-        <ProfileRow icon="construct" tint={color.purple} label="Skills" value={(crew.skills || ['Field operations']).join(', ')} />
-        <ProfileRow icon="checkmark-circle" tint={color.greenSystem} label="Status" value="Ready for assignment" />
-        <ProfileRow icon="cloud-offline" tint={color.secondaryLabel} label="Session" value="Offline capable" last />
-      </View>
-      <PressableScale style={styles.logoutBtn} onPress={onLogout} accessibilityRole="button" accessibilityLabel="Sign out">
-        <Icon name="log-out-outline" size={18} color={color.red} style={{ marginRight: 6 }} />
-        <Text style={styles.logoutBtnText}>Sign out</Text>
-      </PressableScale>
-    </View>
-  );
-}
-
-const styles = StyleSheet.create({
-  heroCard: { backgroundColor: color.surface, borderRadius: radius.tile + 6, padding: 18, paddingTop: 20, overflow: 'hidden', ...shadow.card },
-  heroStripe: { position: 'absolute', top: 0, left: 0, right: 0, height: 4 },
-  heroTitle: { color: color.label, fontSize: 24, fontWeight: '700', letterSpacing: -0.5, marginTop: 12, lineHeight: 29 },
-  heroStats: { flexDirection: 'row', alignItems: 'center', marginTop: 16, paddingTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
-  heroStat: { flex: 1, alignItems: 'center', gap: 4 },
-  heroStatDivider: { width: StyleSheet.hairlineWidth, alignSelf: 'stretch', backgroundColor: color.separator },
-  heroStatValue: { color: color.label, fontSize: 17, fontWeight: '700', ...tabular },
-  heroStatLabel: { color: color.secondaryLabel, fontSize: 12, fontWeight: '500', marginTop: -3 },
-  heroTracker: { marginTop: 16, paddingTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
-  flowCard: { backgroundColor: color.surface, borderRadius: radius.tile + 4, padding: 16, gap: 14, ...shadow.card },
-  flowSteps: { backgroundColor: color.surface, borderRadius: radius.tile + 4, padding: 14, gap: 8, ...shadow.card },
-  flowStepsTitle: { color: color.label, fontSize: 15, fontWeight: '700' },
-  flowStepsLabels: { flexDirection: 'row' },
-  flowStepsLabel: { flex: 1, color: color.secondaryLabel, fontSize: 12, fontWeight: '500' },
-  flowStepsLabelOn: { color: color.tint, fontWeight: '700' },
-  segmented: { flexDirection: 'row', backgroundColor: color.fill, borderRadius: 10, padding: 3, gap: 3 },
-  segment: { flex: 1, minHeight: 40, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
-  segmentOn: { backgroundColor: color.tint, ...shadow.card },
-  segmentText: { color: color.label, fontSize: 14, fontWeight: '600', textAlign: 'center' },
-  segmentTextOn: { color: '#fff' },
-  summaryList: { gap: 10 },
-  summaryLine: { gap: 1 },
-  summaryLabel: { color: color.secondaryLabel, fontSize: 12, fontWeight: '600' },
-  summaryValue: { color: color.label, fontSize: 15 },
-  calloutText: { color: color.label, fontSize: 14, lineHeight: 19 },
-  mutedText: { color: color.secondaryLabel, fontSize: 14 },
-  groupHeaderTight: { ...sectionHeader, fontSize: 12, marginBottom: 6, marginLeft: 16 },
-  quietBtn: { backgroundColor: color.fill, borderRadius: radius.button, minHeight: 50, padding: 12, alignItems: 'center', justifyContent: 'center' },
-  bubble: { maxWidth: '86%', borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9 },
-  bubbleThem: { alignSelf: 'flex-start', backgroundColor: color.fill, borderBottomLeftRadius: 5 },
-  bubbleOwn: { alignSelf: 'flex-end', backgroundColor: color.tint, borderBottomRightRadius: 5 },
-  bubbleOwnText: { color: '#fff' },
-  bubbleOwnMeta: { color: 'rgba(255,255,255,0.75)' },
-  composerBar: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8, backgroundColor: barGlass, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
-  composerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
-  composerField: { flex: 1, backgroundColor: color.surface, borderWidth: 1, borderColor: color.separator, borderRadius: 20, paddingHorizontal: 14, paddingTop: 10, paddingBottom: 10, fontSize: 16, color: color.label, minHeight: 40, maxHeight: 120 },
-  composerSend: { width: 40, height: 40, borderRadius: 20, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center' },
-  navDone: { color: color.tint, fontSize: 17, fontWeight: '600' },
-  footerNote: { color: color.red, fontSize: 14, fontWeight: '600', textAlign: 'center', marginBottom: 8 },
-  detailFooter: { paddingHorizontal: 16, paddingTop: 10, paddingBottom: 12, backgroundColor: barGlass, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
-  primaryBtnRow: { flexDirection: 'row', borderRadius: radius.tile, minHeight: 54, ...shadow.floating },
-  woCard: { padding: 16, borderRadius: radius.pill - 2, backgroundColor: color.tint, marginBottom: 14, ...shadow.floating },
-  woCardTodo: { backgroundColor: color.orange },
-  woCardTitle: { color: 'rgba(255,255,255,0.78)', fontSize: 12, fontWeight: '700', letterSpacing: 0.6 },
-  woCardText: { fontSize: 17, fontWeight: '700', color: '#fff', marginTop: 4, letterSpacing: -0.2 },
-  woCardArrow: { fontSize: 26, color: color.tertiaryLabel, fontWeight: '400' },
-  woCal: { width: 52, height: 56, borderRadius: 12, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
-  woCalMonth: { color: color.redSystem, fontSize: 11, fontWeight: '700', letterSpacing: 0.6 },
-  woCalDay: { color: color.label, fontSize: 24, fontWeight: '700', lineHeight: 28, ...tabular },
-  woRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  woCardDone: { backgroundColor: color.green },
-  woProgress: { height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.25)', marginTop: 14, overflow: 'hidden' },
-  woProgressFill: { height: 6, borderRadius: 3, backgroundColor: '#fff' },
-  plannedGate: { color: color.orange, backgroundColor: color.orangeFill, borderRadius: radius.field, padding: 12, marginTop: 10, fontSize: 14, fontWeight: '600' },
-  loginSafe: { flex: 1, backgroundColor: '#10201d' },
-  login: { flexGrow: 1, paddingHorizontal: 24, paddingTop: 48 },
-  loginKicker: { color: '#27c7b2', fontSize: 13, fontWeight: '800', letterSpacing: 2 },
-  loginTitle: { color: '#fff', fontSize: 32, fontWeight: '800', marginTop: 40 },
-  loginSubtitle: { color: '#a8c0ba', fontSize: 14, marginTop: 8, marginBottom: 36 },
-  label: { color: '#d8e7e2', fontSize: 11, fontWeight: '800', letterSpacing: 1, marginTop: 16, marginBottom: 8 },
-  error: { color: '#ffb5a8', fontSize: 12, marginTop: 10 },
-  signIn: { backgroundColor: '#55d7be', borderRadius: 12, padding: 15, marginTop: 18, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  signInText: { color: '#062b24', fontSize: 14, fontWeight: '800' },
-  signInArrow: { color: '#062b24', fontSize: 22, lineHeight: 18 },
-  btnOff: { opacity: 0.5 },
-  checkboxRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 20 },
-  checkbox: { width: 18, height: 18, borderRadius: 4, borderWidth: 2, borderColor: '#55d7be' },
-  checkboxOn: { backgroundColor: '#55d7be' },
-  checkboxLabel: { color: '#d8e7e2', fontSize: 13 },
-  demoBtn: { alignItems: 'center', paddingVertical: 12, marginTop: 10 },
-  demoBtnText: { color: '#a8c0ba', fontSize: 13, fontWeight: '700', textDecorationLine: 'underline' },
-  demoBtnHint: { color: '#5f7b74', fontSize: 11, textAlign: 'center', marginTop: 4 },
-  demo: { backgroundColor: 'rgba(255,255,255,.06)', borderRadius: 12, padding: 14, marginTop: 24 },
-  demoLabel: { color: '#7f9b94', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
-  demoText: { color: '#d8e7e2', fontSize: 13, fontWeight: '700', marginTop: 8 },
-  demoPassword: { color: '#8eaaa2', fontSize: 12, marginTop: 4 },
-  serverRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
-  serverInput: { flex: 1, color: '#fff', fontSize: 14, borderWidth: 1, borderColor: '#2f4a44', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8 },
-  serverBtn: { backgroundColor: '#2f4a44', borderRadius: 8, paddingHorizontal: 14, justifyContent: 'center' },
-  serverBtnText: { color: '#d8e7e2', fontSize: 13, fontWeight: '800' },
-  loginFooter: { color: '#77938c', fontSize: 11, textAlign: 'center', marginTop: 'auto', paddingBottom: 24 },
-  safe: { flex: 1, ...water },
-  center: { alignItems: 'center', justifyContent: 'center' },
-  locationOffBanner: { backgroundColor: color.redSystem, marginHorizontal: 16, marginTop: 10, borderRadius: radius.card, paddingHorizontal: 16, paddingVertical: 12, ...shadow.floating },
-  locationOffTitle: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
-  locationOffText: { color: '#FFFFFF', fontSize: 13, marginTop: 2 },
-  header: { backgroundColor: barGlass, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
-  headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  headerIdentity: { flex: 1, marginRight: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  avatar: { width: 38, height: 38, borderRadius: 19, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center' },
-  avatarText: { color: color.onTint, fontSize: 15, fontWeight: '700', letterSpacing: 0.3 },
-  actionBar: { flexDirection: 'row', gap: 6, marginTop: 8 },
-  action: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', height: 30, paddingHorizontal: 6, borderRadius: radius.pill, backgroundColor: color.fill },
-  actionOn: { backgroundColor: color.tintFill },
-  actionDanger: { backgroundColor: color.redFill },
-  actionPressed: { opacity: 0.6 },
-  actionDisabled: { opacity: 0.5 },
-  actionDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: color.gray, marginRight: 6 },
-  actionDotOn: { backgroundColor: color.greenSystem },
-  actionText: { color: color.tint, fontSize: 12, fontWeight: '600', flexShrink: 1 },
-  actionTextDanger: { color: color.red },
-  actionCount: { minWidth: 17, height: 17, borderRadius: 9, paddingHorizontal: 4, marginLeft: 5, backgroundColor: color.orangeSystem, alignItems: 'center', justifyContent: 'center' },
-  actionCountText: { color: '#fff', fontSize: 10, fontWeight: '700', ...tabular },
-  historyControls: { flexDirection: 'row', gap: 6 },
-  historyButton: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.fill, alignItems: 'center', justifyContent: 'center' },
-  historyButtonOff: { opacity: 0.35 },
-  historyButtonText: { color: color.tint, fontSize: 25, lineHeight: 25, fontWeight: '500' },
-  headerRight: { alignItems: 'flex-end', gap: 6 },
-  demoBadge: { backgroundColor: color.purple, borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 4 },
-  demoBadgeText: { color: '#fff', fontSize: 10, fontWeight: '700', letterSpacing: 0.4 },
-  kicker: { color: color.secondaryLabel, fontSize: 12, fontWeight: '600', letterSpacing: 0.4 },
-  crewName: { color: color.label, fontSize: 20, fontWeight: '700', letterSpacing: -0.3 },
-  role: { color: color.secondaryLabel, fontSize: 13, fontWeight: '500' },
-  pendingBadge: { backgroundColor: color.orangeSystem, borderRadius: radius.pill, paddingHorizontal: 9, paddingVertical: 4 },
-  pendingText: { color: '#fff', fontSize: 10, fontWeight: '700', ...tabular },
-  content: { padding: 16, paddingBottom: 100 },
-  title: { color: color.label, fontSize: 32, fontWeight: '800', letterSpacing: -0.6 },
-  eyebrow: { color: color.secondaryLabel, fontSize: 13, fontWeight: '700', letterSpacing: 0.5, marginBottom: 2 },
-  subtitle: { color: color.secondaryLabel, fontSize: 15, marginTop: 4, marginBottom: 20 },
-  stats: { flexDirection: 'row', gap: 8, marginBottom: 24 },
-  stat: { flex: 1, backgroundColor: color.surface, borderRadius: radius.tile + 4, padding: 14, ...shadow.card },
-  statBar: { width: 22, height: 4, borderRadius: 2, marginBottom: 10 },
-  statIcon: { marginBottom: 10 },
-  statValue: { color: color.label, fontSize: 28, fontWeight: '700', letterSpacing: -0.5, ...tabular },
-  statLabel: { color: color.secondaryLabel, fontSize: 12, fontWeight: '500', marginTop: 1 },
-  statActive: { backgroundColor: color.tint },
-  statValueActive: { color: '#fff' },
-  statLabelActive: { color: 'rgba(255,255,255,0.8)' },
-  section: { ...sectionHeader, marginBottom: 8, marginLeft: 4 },
-  pendingSection: { backgroundColor: color.surface, borderRadius: radius.card, borderLeftWidth: 4, borderLeftColor: color.orangeSystem, padding: 16, marginBottom: 24, gap: 10, ...shadow.card },
-  pendingSectionHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  pendingSectionTitle: { ...sectionHeader, color: color.orange },
-  pendingSectionSubtitle: { color: color.secondaryLabel, fontSize: 13, marginTop: -4 },
-  pendingCountPill: { backgroundColor: color.orangeSystem, borderRadius: 10, minWidth: 20, height: 20, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 },
-  pendingCountPillText: { color: '#fff', fontSize: 11, fontWeight: '700', ...tabular },
-  pendingItemRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  pendingDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: color.orangeSystem },
-  pendingItemTitle: { color: color.label, fontSize: 14, fontWeight: '600' },
-  pendingItemMeta: { color: color.secondaryLabel, fontSize: 12, marginTop: 1 },
-  sectionSmall: { ...sectionHeader, fontSize: 12, marginBottom: 8 },
-  card: { backgroundColor: color.surface, borderRadius: radius.tile, flexDirection: 'row', alignItems: 'center', marginBottom: 12, overflow: 'hidden', ...shadow.card },
-  cardPressed: { backgroundColor: color.fill },
-  cardFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.separator },
-  cardChevron: { paddingRight: 12 },
-  severityDot: { width: 7, height: 7, borderRadius: 4, marginRight: 6 },
-  severity: { width: 5, alignSelf: 'stretch' },
-  cardBody: { flex: 1, paddingVertical: 16, paddingLeft: 16, paddingRight: 8 },
-  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  jobId: { color: color.secondaryLabel, fontSize: 12, fontWeight: '600', ...tabular },
-  status: { color: color.label, backgroundColor: color.fill, borderRadius: radius.pill, overflow: 'hidden', paddingHorizontal: 10, paddingVertical: 4, fontSize: 11, fontWeight: '600' },
-  severityBadge: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 4 },
-  severityBadgeText: { color: '#fff', fontSize: 11, fontWeight: '700', letterSpacing: 0.5 },
-  jobTitle: { color: color.label, fontSize: 17, fontWeight: '600', marginTop: 10 },
-  address: { color: color.secondaryLabel, fontSize: 14, marginTop: 4 },
-  meta: { color: color.secondaryLabel, fontSize: 13, fontWeight: '500', ...tabular },
-  iconLine: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 6 },
-  iconLineText: { flex: 1, marginTop: 0 },
-  metaGroup: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
-  planLine: { color: color.label, fontSize: 13, fontWeight: '600', marginTop: 6 },
-  glimpse: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#1f6feb', marginHorizontal: 16, marginTop: 10, borderRadius: radius.card, paddingHorizontal: 16, paddingVertical: 12, ...shadow.floating },
-  glimpseJob: { backgroundColor: '#c2410c' },
-  glimpseTitle: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  glimpseText: { color: '#fff', fontSize: 13, marginTop: 2 },
-  glimpseClose: { color: '#fff', fontSize: 22, fontWeight: '600', paddingHorizontal: 4 },
-  mapNotice: { paddingHorizontal: 16, paddingTop: 8 },
-  cancelledDot: { backgroundColor: color.redSystem },
-  pendingDismiss: { backgroundColor: color.orangeFill, borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 6 },
-  pendingDismissText: { color: color.orange, fontSize: 13, fontWeight: '600' },
-  messageRowOwn: { backgroundColor: color.tintFill },
-  composer: { gap: 8, marginTop: 6 },
-  composerJobs: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-  composerJob: { borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: color.fill },
-  composerJobOn: { backgroundColor: color.tint },
-  composerJobText: { color: color.tint, fontSize: 13, fontWeight: '600' },
-  composerJobTextOn: { color: '#fff' },
-  composerInput: { backgroundColor: color.surface, borderWidth: 1, borderColor: color.separator, borderRadius: radius.field, padding: 12, fontSize: 16, color: color.label, minHeight: 60, textAlignVertical: 'top' },
-  reassignBox: { gap: 8 },
-  reassignRow: { flexDirection: 'row', gap: 8 },
-  siteBlock: { backgroundColor: color.redFill, borderRadius: radius.card, padding: 12, gap: 8 },
-  siteBlockText: { color: color.red, fontSize: 14, fontWeight: '600' },
-  scanRow: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: color.surface, paddingHorizontal: 14, paddingVertical: 11 },
-  scanTitle: { color: color.label, fontSize: 14, fontWeight: '600' },
-  scanMapBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: color.tintFill, borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 6 },
-  scanMapBtnText: { color: color.tint, fontSize: 13, fontWeight: '600' },
-  photoCameraTag: { position: 'absolute', left: 10, bottom: 10, color: 'rgba(255,255,255,0.7)', fontSize: 12, fontWeight: '700', textShadowColor: 'rgba(0,0,0,0.35)', textShadowRadius: 2 },
-  noticeBanner: { backgroundColor: color.redFill, borderRadius: radius.card, padding: 16, marginBottom: 16, gap: 6 },
-  noticeText: { color: color.red, fontSize: 14, fontWeight: '600' },
-  noticeDismiss: { color: color.red, fontSize: 12, fontWeight: '500', opacity: 0.8 },
-  empty: { paddingTop: 40 },
-  nav: { position: 'absolute', bottom: 8, left: 12, right: 12, borderRadius: 29, flexDirection: 'row', padding: 6, backgroundColor: 'rgba(255,255,255,0.55)', borderWidth: StyleSheet.hairlineWidth, borderColor: 'rgba(0,0,0,0.08)', ...shadow.floating },
-  navGlass: { ...StyleSheet.absoluteFillObject, borderRadius: 29, overflow: 'hidden' },
-  navItem: { flex: 1, alignItems: 'center', justifyContent: 'center', borderRadius: 23, paddingVertical: 4, paddingHorizontal: 2, gap: 2 },
-  navItemActive: { backgroundColor: color.tintFill },
-  navText: { color: color.secondaryLabel, fontSize: 11, lineHeight: 14, fontWeight: '600' },
-  navActive: { color: color.tint, fontWeight: '700' },
-  detailSafe: { flex: 1, ...water },
-  detailHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: color.background, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
-  detailBack: { color: color.tint, fontSize: 16, fontWeight: '600' },
-  detailId: { color: color.label, fontSize: 16, fontWeight: '600', ...tabular },
-  detailContent: { padding: 16, gap: 14, paddingBottom: 32 },
-  detailStats: { flexDirection: 'row', justifyContent: 'space-between', backgroundColor: color.surface, borderRadius: radius.card, padding: 16, ...shadow.card },
-  checklistLock: { backgroundColor: color.orangeFill, borderRadius: radius.card, padding: 12 },
-  checklistLockText: { color: color.orange, fontSize: 13, fontWeight: '600', textAlign: 'center' },
-  secondaryBtn: { backgroundColor: color.tintFill, borderRadius: radius.button, minHeight: 44, padding: 12, alignItems: 'center', justifyContent: 'center' },
-  secondaryBtnText: { color: color.tint, fontSize: 16, fontWeight: '600' },
-  messagesPanel: { backgroundColor: color.surface, borderRadius: radius.card, padding: 14, gap: 10, ...shadow.card },
-  messagesHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  messagesClose: { color: color.tint, fontSize: 14, fontWeight: '600' },
-  messageRow: { backgroundColor: color.surface, borderRadius: radius.field, padding: 12, ...shadow.card },
-  messageBody: { color: color.label, fontSize: 15, lineHeight: 20 },
-  messageMeta: { color: color.secondaryLabel, fontSize: 11, marginTop: 5, ...tabular },
-  assetRow: { gap: 8 },
-  assetValue: { color: color.label, fontSize: 14, fontWeight: '500' },
-  scannerWrap: { minHeight: 560, marginBottom: 12, borderRadius: radius.card, overflow: 'hidden' },
-  photoCamera: { backgroundColor: '#000', borderRadius: radius.tile + 4, overflow: 'hidden', padding: 10, gap: 10 },
-  photoCameraPreview: { height: 400, borderRadius: 12, overflow: 'hidden' },
-  photoCameraError: { color: '#ffb5a8', fontSize: 12, paddingHorizontal: 4 },
-  photoCameraActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6 },
-  photoCameraSide: { flex: 1, minHeight: 44, justifyContent: 'center', paddingHorizontal: 8 },
-  photoCameraCancel: { color: '#fff', fontSize: 17 },
-  shutterRing: { width: 72, height: 72, borderRadius: 36, borderWidth: 4, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  shutter: { width: 58, height: 58, borderRadius: 29, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  photoCameraPermission: { backgroundColor: color.surface, borderRadius: radius.card, padding: 16, gap: 10, ...shadow.card },
-  primaryBtn: { backgroundColor: color.tint, borderRadius: radius.button, minHeight: 50, padding: 14, alignItems: 'center', justifyContent: 'center' },
-  completionSummary: { backgroundColor: color.greenFill, borderRadius: radius.card, padding: 16, gap: 4 },
-  restoredBox: { marginTop: 12 },
-  restoredRow: { flexDirection: 'row', gap: 8, marginTop: 6 },
-  restoredChoice: { flex: 1, minHeight: 44, paddingVertical: 10, borderRadius: radius.button, alignItems: 'center', justifyContent: 'center', backgroundColor: color.fill },
-  restoredChoiceOn: { backgroundColor: color.tint },
-  restoredChoiceText: { fontWeight: '600', color: color.tint },
-  restoredChoiceTextOn: { color: '#fff' },
-  completionSummaryTitle: { color: color.green, fontSize: 14, fontWeight: '700' },
-  completionSummaryLine: { color: color.label, fontSize: 13 },
-  primaryBtnText: { color: '#fff', fontSize: 17, fontWeight: '600' },
-  offlineBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 14 },
-  offlineDot: { width: 8, height: 8, borderRadius: 4 },
-  offlineDotOn: { backgroundColor: color.greenSystem },
-  offlineDotOff: { backgroundColor: color.gray },
-  offlineBadgeText: { color: color.secondaryLabel, fontSize: 13, flex: 1 },
-  routeAllBtn: { backgroundColor: color.tint, borderRadius: radius.button, minHeight: 48, padding: 13, alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
-  routeAllBtnText: { color: '#fff', fontWeight: '600', fontSize: 15 },
-  mapPanel: { backgroundColor: color.surface, borderRadius: radius.card, padding: 12, ...shadow.card },
-  packProgressTrack: { height: 6, borderRadius: 3, backgroundColor: color.fill, overflow: 'hidden', marginTop: -6, marginBottom: 12 },
-  packProgressFill: { height: 6, borderRadius: 3, backgroundColor: color.tint },
-  mapLegend: { color: color.secondaryLabel, fontSize: 12, marginTop: 10 },
-  mapControls: { flexDirection: 'row', gap: 8, marginTop: 10 },
-  mapControlButton: { flex: 1, backgroundColor: color.fill, borderRadius: radius.button, minHeight: 44, paddingVertical: 10, alignItems: 'center', justifyContent: 'center' },
-  mapControlText: { color: color.tint, fontSize: 13, fontWeight: '600' },
-  mapControlDisabled: { color: color.tertiaryLabel },
-  packPauseBtn: { flex: 0, marginBottom: 16 },
-  mapSelectedCard: { backgroundColor: color.surface, borderRadius: radius.card, padding: 16, marginTop: 12, gap: 8, ...shadow.floating },
-  mapSelectedTitle: { color: color.label, fontSize: 17, fontWeight: '600' },
-  mapSelectedMeta: { color: color.secondaryLabel, fontSize: 13, ...tabular },
-  mapGuideText: { color: color.label, fontSize: 15, fontWeight: '600' },
-  mapArrivedText: { color: color.green },
-  mapOfflineNote: { backgroundColor: color.orangeFill, borderRadius: radius.field, padding: 12, gap: 3 },
-  mapOfflineNoteTitle: { color: color.orange, fontSize: 14, fontWeight: '600' },
-  mapOfflineNoteText: { color: color.label, fontSize: 13 },
-  mapEmpty: { color: color.secondaryLabel, fontSize: 14, marginTop: 16, textAlign: 'center' },
-  profilePanel: { alignItems: 'center', backgroundColor: color.surface, borderRadius: radius.tile + 4, paddingVertical: 22, paddingHorizontal: 16, ...shadow.card },
-  profileAvatar: { width: 76, height: 76, borderRadius: 38, backgroundColor: color.tint, alignItems: 'center', justifyContent: 'center', marginBottom: 12 },
-  profileAvatarText: { color: '#fff', fontSize: 32, fontWeight: '700' },
-  profileName: { color: color.label, fontSize: 24, fontWeight: '700', letterSpacing: -0.4 },
-  profileRole: { color: color.tint, fontSize: 13, fontWeight: '600', marginTop: 3 },
-  profileLead: { color: color.secondaryLabel, fontSize: 13, marginTop: 5 },
-  profileGrid: { flexDirection: 'row', gap: 8, marginTop: 12 },
-  profileDetails: { backgroundColor: color.surface, borderRadius: radius.card, padding: 16, marginTop: 12, gap: 10, ...shadow.card },
-  profileDetailLine: { color: color.label, fontSize: 14 },
-  groupHeader: { ...sectionHeader, fontSize: 12, marginTop: 24, marginBottom: 6, marginLeft: 16 },
-  group: { backgroundColor: color.surface, borderRadius: radius.tile, overflow: 'hidden', ...shadow.card },
-  groupRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 14 },
-  groupRowBody: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingVertical: 13, paddingRight: 16 },
-  groupRowDivider: { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: color.separator },
-  groupRowLabel: { color: color.label, fontSize: 16 },
-  groupRowValue: { color: color.secondaryLabel, fontSize: 15, flexShrink: 1, textAlign: 'right' },
-  logoutBtn: { marginTop: 24, minHeight: 48, padding: 14, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', borderRadius: radius.tile, backgroundColor: color.surface, ...shadow.card },
-  logoutBtnText: { color: color.red, fontSize: 16, fontWeight: '600' },
-});
