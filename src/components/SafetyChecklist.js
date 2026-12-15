@@ -39,7 +39,7 @@ export default function SafetyChecklist({ onPass, onCancel }) {
           </Pressable>
         ))}
       </View>
-      <Pressable
+      <Pressable accessibilityRole="button"
         disabled={!allDone}
         style={({ pressed }) => [s.btn, !allDone && s.btnOff, pressed && { transform: [{ scale: 0.98 }] }]}
         onPress={() => onPass?.(ITEMS.map((label, i) => ({ label, checked: !!checked[i], at: checked[i] || null })))}
@@ -48,7 +48,7 @@ export default function SafetyChecklist({ onPass, onCancel }) {
         <Text style={s.btnText}>Confirm &amp; start work</Text>
       </Pressable>
       {onCancel && (
-        <Pressable style={s.cancelBtn} onPress={onCancel}>
+        <Pressable accessibilityRole="button" style={s.cancelBtn} onPress={onCancel}>
           <Text style={s.cancelText}>Cancel</Text>
         </Pressable>
       )}

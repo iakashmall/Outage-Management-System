@@ -15,10 +15,10 @@ export function PhotoCamera({ tag, onCapture, onClose }) {
     return (
       <View style={styles.photoCameraPermission}>
         <Text style={styles.assetValue}>Camera access is required to capture job evidence.</Text>
-        <Pressable style={styles.primaryBtn} onPress={requestPermission}>
+        <Pressable accessibilityRole="button" style={styles.primaryBtn} onPress={requestPermission}>
           <Text style={styles.primaryBtnText}>Allow camera</Text>
         </Pressable>
-        <Pressable style={styles.secondaryBtn} onPress={onClose}>
+        <Pressable accessibilityRole="button" style={styles.secondaryBtn} onPress={onClose}>
           <Text style={styles.secondaryBtnText}>Cancel</Text>
         </Pressable>
       </View>

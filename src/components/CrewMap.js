@@ -552,7 +552,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
         <Text style={styles.title}>Outage map</Text>
         <View style={styles.row}>
           <Text style={[styles.badge, online ? styles.badgeOn : styles.badgeOff]}>{online ? 'Online' : 'Offline'}</Text>
-          {onClose ? <Pressable onPress={onClose} style={styles.btn}><Text style={styles.btnText}>Close</Text></Pressable> : null}
+          {onClose ? <Pressable accessibilityRole="button" onPress={onClose} style={styles.btn}><Text style={styles.btnText}>Close</Text></Pressable> : null}
         </View>
       </View>
       )}
@@ -564,7 +564,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
             ['incidents', `Incidents ${openIncidents.length}`],
             ['crews', `Crews ${otherCrews.length}`],
           ].map(([key, label]) => (
-            <Pressable key={key} onPress={() => setShow((cur) => ({ ...cur, [key]: !cur[key] }))} style={[styles.chip, show[key] && styles.chipOn]}>
+            <Pressable accessibilityRole="button" key={key} onPress={() => setShow((cur) => ({ ...cur, [key]: !cur[key] }))} style={[styles.chip, show[key] && styles.chipOn]}>
               <Text style={[styles.chipText, show[key] && styles.chipTextOn]}>{label}</Text>
             </Pressable>
           ))}
@@ -704,7 +704,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
                 {!route && hasPoint(here) ? ' · straight line' : ''}{!online ? ' · offline' : ''}
               </Text>
             ) : null}
-            <Pressable onPress={() => { Speech.stop(); setVoiceOn((v) => !v); }} style={styles.turnVoice}>
+            <Pressable accessibilityRole="button" onPress={() => { Speech.stop(); setVoiceOn((v) => !v); }} style={styles.turnVoice}>
               <Text style={styles.turnVoiceText}>{voiceOn ? 'Voice on' : 'Voice off'}</Text>
             </Pressable>
           </View>
@@ -712,12 +712,12 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
 
         <View style={styles.fabs}>
           {!follow && authed !== null && !navigating ? (
-            <Pressable style={styles.fab} onPress={recenter}>
+            <Pressable accessibilityRole="button" style={styles.fab} onPress={recenter}>
               <Text style={styles.fabText}>{navigating ? 'Re-centre' : 'Centre on me'}</Text>
             </Pressable>
           ) : null}
           {!navigating ? (
-            <Pressable style={styles.fab} onPress={fitAll}><Text style={styles.fabText}>Fit all</Text></Pressable>
+            <Pressable accessibilityRole="button" style={styles.fab} onPress={fitAll}><Text style={styles.fabText}>Fit all</Text></Pressable>
           ) : null}
         </View>
       </View>
@@ -741,23 +741,23 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
             </Text>
           ) : null}
           {canMarkOnSite ? (
-            <Pressable style={[styles.btn, styles.btnGo, markingOnSite && { opacity: 0.6 }]} onPress={() => markOnSite(targetJob)} disabled={markingOnSite}>
+            <Pressable accessibilityRole="button" style={[styles.btn, styles.btnGo, markingOnSite && { opacity: 0.6 }]} onPress={() => markOnSite(targetJob)} disabled={markingOnSite}>
               <Text style={styles.btnText}>{markingOnSite ? 'Checking your position…' : 'Mark On Site'}</Text>
             </Pressable>
           ) : null}
           {onSiteMessage ? <Text style={styles.offlineNote}>{onSiteMessage}</Text> : null}
           <View style={styles.row}>
             {site ? (
-              <Pressable style={[styles.btn, styles.btnWide]} onPress={startNavigation}>
+              <Pressable accessibilityRole="button" style={[styles.btn, styles.btnWide]} onPress={startNavigation}>
                 <Text style={styles.btnText}>Start navigation</Text>
               </Pressable>
             ) : null}
             {site ? (
-              <Pressable style={[styles.btn, styles.btnLight]} onPress={() => navigateTo(target.address, site)}>
+              <Pressable accessibilityRole="button" style={[styles.btn, styles.btnLight]} onPress={() => navigateTo(target.address, site)}>
                 <Text style={styles.btnLightText}>Google Maps</Text>
               </Pressable>
             ) : null}
-            <Pressable style={[styles.btn, styles.btnLight]} onPress={() => { setSelected(null); setPoint(null); }}>
+            <Pressable accessibilityRole="button" style={[styles.btn, styles.btnLight]} onPress={() => { setSelected(null); setPoint(null); }}>
               <Text style={styles.btnLightText}>Clear</Text>
             </Pressable>
           </View>
@@ -766,17 +766,17 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
       {navigating ? (
         <View style={styles.navControls} pointerEvents="box-none">
           {!follow ? (
-            <Pressable style={[styles.navPill, styles.navRecenter]} onPress={recenter}>
+            <Pressable accessibilityRole="button" style={[styles.navPill, styles.navRecenter]} onPress={recenter}>
               <Text style={styles.navRecenterText}>▲ Re-center</Text>
             </Pressable>
           ) : <View />}
           <View style={styles.navRight}>
             {site ? (
-              <Pressable style={styles.navPill} onPress={() => navigateTo(target.address, site)}>
+              <Pressable accessibilityRole="button" style={styles.navPill} onPress={() => navigateTo(target.address, site)}>
                 <Text style={styles.navPillText}>Google Maps</Text>
               </Pressable>
             ) : null}
-            <Pressable style={[styles.navPill, styles.navEnd]} onPress={stopNavigation}>
+            <Pressable accessibilityRole="button" style={[styles.navPill, styles.navEnd]} onPress={stopNavigation}>
               <Text style={styles.navEndText}>End</Text>
             </Pressable>
           </View>
@@ -785,7 +785,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
       {navigating && (canMarkOnSite || onSiteMessage) ? (
         <View style={styles.sheet}>
           {canMarkOnSite ? (
-            <Pressable style={[styles.btn, styles.btnGo, markingOnSite && { opacity: 0.6 }]} onPress={() => markOnSite(targetJob)} disabled={markingOnSite}>
+            <Pressable accessibilityRole="button" style={[styles.btn, styles.btnGo, markingOnSite && { opacity: 0.6 }]} onPress={() => markOnSite(targetJob)} disabled={markingOnSite}>
               <Text style={styles.btnText}>{markingOnSite ? 'Checking your position…' : 'Mark On Site'}</Text>
             </Pressable>
           ) : null}
@@ -796,14 +796,14 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
         <View style={styles.sheet}>
           <Text style={styles.sheetLine}>Tap a job, incident or crew on the map.</Text>
           {myJobs.length > 1 && online ? (
-            <Pressable style={[styles.btn, styles.btnLight, { alignSelf: 'flex-start' }]} disabled={routingAll} onPress={routeAllJobs}>
+            <Pressable accessibilityRole="button" style={[styles.btn, styles.btnLight, { alignSelf: 'flex-start' }]} disabled={routingAll} onPress={routeAllJobs}>
               <Text style={styles.btnLightText}>{routingAll ? 'Opening route…' : `Route all ${myJobs.length} jobs (Google Maps)`}</Text>
             </Pressable>
           ) : null}
         </View>
       ) : null}
 
-      {navigating ? null : <Pressable onPress={() => setPanelOpen((v) => !v)} style={styles.panelToggle}>
+      {navigating ? null : <Pressable accessibilityRole="button" onPress={() => setPanelOpen((v) => !v)} style={styles.panelToggle}>
         <Text style={styles.panelToggleText}>
           Offline map {pack ? `· ${pack.state} ${pack.percent}%` : '· not downloaded'} · road directions {roadsUri ? 'ready' : 'not downloaded'} {panelOpen ? '▲' : '▼'}
         </Text>
@@ -818,10 +818,10 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
           </Text>
           {pack?.error ? <Text style={[styles.line, styles.err]}>Pack error: {pack.error}</Text> : null}
           <View style={styles.row}>
-            <Pressable onPress={() => download().catch((err) => setPack((p) => ({ ...p, error: err.message })))} style={styles.btn}>
+            <Pressable accessibilityRole="button" onPress={() => download().catch((err) => setPack((p) => ({ ...p, error: err.message })))} style={styles.btn}>
               <Text style={styles.btnText}>{pack && pack.state !== 'complete' ? 'Resume pack' : 'Download pack'}</Text>
             </Pressable>
-            <Pressable onPress={() => remove().catch(quiet('map.deletePack'))} style={styles.btn}><Text style={styles.btnText}>Delete pack</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => remove().catch(quiet('map.deletePack'))} style={styles.btn}><Text style={styles.btnText}>Delete pack</Text></Pressable>
           </View>
           <Text style={styles.line}>
             Road directions offline: {roadsUri ? 'ready' : oldDownloading ? `downloading ${oldPackStatus.total ? Math.floor((oldPackStatus.done / oldPackStatus.total) * 100) : 0}%` : oldPackStatus.phase === 'error' ? oldPackStatus.error : 'not downloaded'}
@@ -829,9 +829,9 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
           {!roadsUri ? (
             <View style={styles.row}>
               {oldDownloading ? (
-                <Pressable onPress={cancelPackDownload} style={styles.btn}><Text style={styles.btnText}>Pause</Text></Pressable>
+                <Pressable accessibilityRole="button" onPress={cancelPackDownload} style={styles.btn}><Text style={styles.btnText}>Pause</Text></Pressable>
               ) : (
-                <Pressable onPress={() => downloadPack().catch(quiet('map.downloadPack'))} style={styles.btn}>
+                <Pressable accessibilityRole="button" onPress={() => downloadPack().catch(quiet('map.downloadPack'))} style={styles.btn}>
                   <Text style={styles.btnText}>Download road directions</Text>
                 </Pressable>
               )}

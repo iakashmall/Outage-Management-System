@@ -115,7 +115,8 @@ export function CrewLogin({ onSuccess }) {
           </Text>
         ) : null}
 
-        <Pressable
+        <Pressable accessibilityRole="checkbox"
+          accessibilityState={{ checked: enableBiometricNext }}
           style={styles.checkboxRow}
           onPress={() => setEnableBiometricNext((v) => !v)}
         >
@@ -123,7 +124,7 @@ export function CrewLogin({ onSuccess }) {
           <Text style={styles.checkboxLabel}>Enable biometric unlock next time</Text>
         </Pressable>
 
-        <Pressable
+        <Pressable accessibilityRole="button"
           style={[styles.signIn, (!request || lockStatus.locked) && styles.btnOff]}
           disabled={!request || busy || lockStatus.locked}
           onPress={submit}
@@ -134,7 +135,7 @@ export function CrewLogin({ onSuccess }) {
           <Text style={styles.signInArrow}>→</Text>
         </Pressable>
 
-        <Pressable style={styles.demoBtn} onPress={onSuccess}>
+        <Pressable accessibilityRole="button" style={styles.demoBtn} onPress={onSuccess}>
           <Text style={styles.demoBtnText}>Continue in demo mode</Text>
         </Pressable>
         <Text style={styles.demoBtnHint}>
@@ -160,7 +161,7 @@ export function CrewLogin({ onSuccess }) {
               onSubmitEditing={saveAndCheckServer}
               editable={!busy}
             />
-            <Pressable style={styles.serverBtn} onPress={saveAndCheckServer} disabled={busy || serverCheck === 'checking'}>
+            <Pressable accessibilityRole="button" style={styles.serverBtn} onPress={saveAndCheckServer} disabled={busy || serverCheck === 'checking'}>
               <Text style={styles.serverBtnText}>{serverCheck === 'checking' ? '…' : 'Check'}</Text>
             </Pressable>
           </View>

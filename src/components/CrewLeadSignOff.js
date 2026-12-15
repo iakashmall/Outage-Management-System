@@ -37,10 +37,10 @@ export default function CrewLeadSignOff({
       </Pressable>
 
       <View style={s.navRow}>
-        <Pressable style={s.backBtn} onPress={onCancel}>
+        <Pressable accessibilityRole="button" style={s.backBtn} onPress={onCancel}>
           <Text style={s.backBtnText}>Back</Text>
         </Pressable>
-        <Pressable
+        <Pressable accessibilityRole="button"
           style={[s.nextBtn, !canSubmit && s.nextBtnOff]}
           disabled={!canSubmit}
           onPress={() => onComplete({ name: name.trim(), signedAt: new Date().toISOString() })}

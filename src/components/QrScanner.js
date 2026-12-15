@@ -30,12 +30,12 @@ export default function QrScanner({ onScan, onClose, visible = true }) {
 
   if (!visible) return null;
 
-  if (!perm) return <Text>Loading camera…</Text>;
+  if (!perm) return <Text>Loading cameraâ€¦</Text>;
   if (!perm.granted) {
     return (
       <View style={s.center}>
         <Text style={s.msg}>Camera access is needed to scan asset tags.</Text>
-        <Pressable style={s.btn} onPress={requestPerm}>
+        <Pressable accessibilityRole="button" style={s.btn} onPress={requestPerm}>
           <Text style={s.btnText}>Allow camera</Text>
         </Pressable>
       </View>
@@ -82,7 +82,7 @@ export default function QrScanner({ onScan, onClose, visible = true }) {
       {error ? <Text style={s.error}>{error}</Text> : null}
 
       {done && (
-        <Pressable style={s.rescanBtn} onPress={resetScanner}>
+        <Pressable accessibilityRole="button" style={s.rescanBtn} onPress={resetScanner}>
           <Text style={s.rescanText}>Scan another QR</Text>
         </Pressable>
       )}
@@ -98,7 +98,7 @@ export default function QrScanner({ onScan, onClose, visible = true }) {
           autoCapitalize="none"
           autoCorrect={false}
         />
-        <Pressable
+        <Pressable accessibilityRole="button"
           style={[s.btn, !manualValue.trim() && s.btnOff]}
           disabled={!manualValue.trim()}
           onPress={() => {
@@ -111,7 +111,7 @@ export default function QrScanner({ onScan, onClose, visible = true }) {
         >
           <Text style={s.btnText}>Use QR value</Text>
         </Pressable>
-        <Pressable
+        <Pressable accessibilityRole="button"
           style={s.testBtn}
           onPress={() => {
             if (scanLockRef.current) return;
@@ -132,7 +132,7 @@ export default function QrScanner({ onScan, onClose, visible = true }) {
       </View>
 
       {onClose && (
-        <Pressable
+        <Pressable accessibilityRole="button"
           style={s.closeBtn}
           onPress={() => {
             resetScanner();

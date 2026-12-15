@@ -124,7 +124,7 @@ export default function PlannedOutagePanel({ job }) {
         <View key={p.client_confirmation_id} style={styles.rejectedBanner}>
           <Text style={styles.unsyncedTitle}>REFUSED: {p.step_label}</Text>
           <Text style={styles.unsyncedText}>{p.last_error} ({p.last_code}). Call the control room now.</Text>
-          <Pressable style={styles.smallBtn} onPress={() => Alert.alert('Remove from phone?', 'Only after you have spoken to the control room about this step.', [
+          <Pressable accessibilityRole="button" style={styles.smallBtn} onPress={() => Alert.alert('Remove from phone?', 'Only after you have spoken to the control room about this step.', [
             { text: 'Keep', style: 'cancel' },
             { text: 'Remove', style: 'destructive', onPress: async () => { await discardRejected(p.client_confirmation_id); load(); } },
           ])}>
@@ -149,7 +149,7 @@ export default function PlannedOutagePanel({ job }) {
                   {ui === 'rejected' && <Text style={styles.badText}>REFUSED - call the control room</Text>}
                 </View>
                 {ui === 'actionable' && (
-                  <Pressable style={styles.confirmBtn} disabled={busy} onPress={() => confirmStep(s)}>
+                  <Pressable accessibilityRole="button" style={styles.confirmBtn} disabled={busy} onPress={() => confirmStep(s)}>
                     <Text style={styles.confirmText}>Confirm done</Text>
                   </Pressable>
                 )}
@@ -163,7 +163,7 @@ export default function PlannedOutagePanel({ job }) {
       {!permit || ['refused', 'withdrawn'].includes(permit.state) ? (
         <View>
           {permit?.state === 'refused' && <Text style={styles.warn}>Permit {permit.permit_no} was refused: {permit.refusal_reason}</Text>}
-          <Pressable style={[styles.primary, !canRequest && styles.disabled]} disabled={!canRequest || busy}
+          <Pressable accessibilityRole="button" style={[styles.primary, !canRequest && styles.disabled]} disabled={!canRequest || busy}
             onPress={() => permitAction(() => requestPermit(job.id), 'Permit requested. Waiting for the control room.')}>
             <Text style={styles.primaryText}>Request work permit</Text>
           </Pressable>
@@ -172,7 +172,7 @@ export default function PlannedOutagePanel({ job }) {
       ) : permit.state === 'requested' ? (
         <View>
           <View style={styles.waiting}><ActivityIndicator color="#1F3864" /><Text style={styles.stepText}>  {permit.permit_no}: waiting for the control room to issue it…</Text></View>
-          <Pressable style={styles.smallBtn} disabled={busy || offline} onPress={() => permitAction(() => withdrawPermit(permit.id))}>
+          <Pressable accessibilityRole="button" style={styles.smallBtn} disabled={busy || offline} onPress={() => permitAction(() => withdrawPermit(permit.id))}>
             <Text style={styles.smallBtnText}>Withdraw request</Text>
           </Pressable>
         </View>
@@ -191,7 +191,7 @@ export default function PlannedOutagePanel({ job }) {
                 // the next step.
                 <View>
                   <Text style={styles.okText}>Next: tap "Work Started →" below to start work.</Text>
-                  <Pressable style={styles.smallBtn} onPress={() => Alert.alert('Work not started yet', 'Return the permit only if this work is cancelled. After returning it you can NOT start work under this permit.', [
+                  <Pressable accessibilityRole="button" style={styles.smallBtn} onPress={() => Alert.alert('Work not started yet', 'Return the permit only if this work is cancelled. After returning it you can NOT start work under this permit.', [
                     { text: 'Keep permit', style: 'cancel' },
                     { text: 'Work cancelled - return', style: 'destructive', onPress: () => setReturning(true) },
                   ])}>
@@ -199,7 +199,7 @@ export default function PlannedOutagePanel({ job }) {
                   </Pressable>
                 </View>
               )
-              : <Pressable style={styles.primary} onPress={() => setReturning(true)}><Text style={styles.primaryText}>Return permit</Text></Pressable>}
+              : <Pressable accessibilityRole="button" style={styles.primary} onPress={() => setReturning(true)}><Text style={styles.primaryText}>Return permit</Text></Pressable>}
         </View>
       ) : (
         <Text style={styles.okText}>{permit.permit_no} returned at {hhmm(permit.returned_at)} - the line is handed back to the control room.</Text>
@@ -252,10 +252,10 @@ function CrewReports({ job, view, offline, onSent }) {
       ))}
       {active && !draft && (
         <View style={{ flexDirection: 'row', gap: 8 }}>
-          <Pressable style={[styles.smallBtn, { flex: 1 }]} disabled={offline} onPress={() => open('site_report')}>
+          <Pressable accessibilityRole="button" style={[styles.smallBtn, { flex: 1 }]} disabled={offline} onPress={() => open('site_report')}>
             <Text style={styles.smallBtnText}>Send site report</Text>
           </Pressable>
-          <Pressable style={[styles.smallBtn, { flex: 1 }]} disabled={offline} onPress={() => open('delay')}>
+          <Pressable accessibilityRole="button" style={[styles.smallBtn, { flex: 1 }]} disabled={offline} onPress={() => open('delay')}>
             <Text style={styles.smallBtnText}>Report delay</Text>
           </Pressable>
         </View>
@@ -268,7 +268,7 @@ function CrewReports({ job, view, offline, onSent }) {
               <Text style={styles.stepSub}>Window ends {hhmm(view.windowEnd)}. Expected finish:</Text>
               <View style={{ flexDirection: 'row', gap: 6, marginTop: 4 }}>
                 {DELAY_CHOICES.map(([min, label]) => (
-                  <Pressable key={min} style={[styles.chip, draft.addMin === min && styles.chipOn]} onPress={() => setDraft({ ...draft, addMin: min })}>
+                  <Pressable accessibilityRole="button" key={min} style={[styles.chip, draft.addMin === min && styles.chipOn]} onPress={() => setDraft({ ...draft, addMin: min })}>
                     <Text style={[styles.chipText, draft.addMin === min && { color: '#FFFFFF' }]}>{label}</Text>
                   </Pressable>
                 ))}
@@ -278,10 +278,10 @@ function CrewReports({ job, view, offline, onSent }) {
           )}
           <TextInput style={styles.input} multiline maxLength={500} value={draft.note} onChangeText={(note) => setDraft({ ...draft, note })}
             placeholder={draft.kind === 'delay' ? 'Why (e.g. bushing flange seized)' : 'e.g. 4 men on site, area barricaded'} />
-          <Pressable style={[styles.primary, (!draft.note.trim() || busy || offline) && styles.disabled]} disabled={!draft.note.trim() || busy || offline} onPress={send}>
+          <Pressable accessibilityRole="button" style={[styles.primary, (!draft.note.trim() || busy || offline) && styles.disabled]} disabled={!draft.note.trim() || busy || offline} onPress={send}>
             <Text style={styles.primaryText}>{busy ? 'Sending…' : 'Send to control room'}</Text>
           </Pressable>
-          <Pressable style={styles.smallBtn} disabled={busy} onPress={() => setDraft(null)}><Text style={styles.smallBtnText}>Cancel</Text></Pressable>
+          <Pressable accessibilityRole="button" style={styles.smallBtn} disabled={busy} onPress={() => setDraft(null)}><Text style={styles.smallBtnText}>Cancel</Text></Pressable>
         </View>
       )}
       {offline && active && <Text style={styles.stepSub}>Reports need a connection.</Text>}
@@ -305,14 +305,14 @@ function ReturnForm({ busy, onCancel, onSubmit }) {
       {row('menWithdrawn', 'All men withdrawn from the line')}
       {row('earthsRemoved', 'All working earths removed')}
       {row('toolsClear', 'All tools and materials clear')}
-      <Pressable style={[styles.primary, (!ready || busy) && styles.disabled]} disabled={!ready || busy}
+      <Pressable accessibilityRole="button" style={[styles.primary, (!ready || busy) && styles.disabled]} disabled={!ready || busy}
         onPress={() => Alert.alert('Return the permit?', 'The control room may re-energise the line after this.', [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Return permit', style: 'destructive', onPress: () => onSubmit(d) },
         ])}>
         <Text style={styles.primaryText}>Return permit</Text>
       </Pressable>
-      <Pressable style={styles.smallBtn} onPress={onCancel}><Text style={styles.smallBtnText}>Cancel</Text></Pressable>
+      <Pressable accessibilityRole="button" style={styles.smallBtn} onPress={onCancel}><Text style={styles.smallBtnText}>Cancel</Text></Pressable>
     </View>
   );
 }

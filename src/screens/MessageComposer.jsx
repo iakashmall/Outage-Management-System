@@ -44,7 +44,7 @@ export function MessageComposer({ jobs, jobId: fixedJobId, onSent, compact, onFo
       {!fixedJobId && jobs.length > 1 && (
         <View style={styles.composerJobs}>
           {jobs.map((j) => (
-            <Pressable key={j.id} onPress={() => setJobId(j.id)} style={[styles.composerJob, jobId === j.id && styles.composerJobOn]}>
+            <Pressable accessibilityRole="radio" accessibilityState={{ selected: jobId === j.id }} accessibilityLabel={`Message about ${j.id}`} key={j.id} onPress={() => setJobId(j.id)} style={[styles.composerJob, jobId === j.id && styles.composerJobOn]}>
               <Text style={[styles.composerJobText, jobId === j.id && styles.composerJobTextOn]}>{j.id}</Text>
             </Pressable>
           ))}

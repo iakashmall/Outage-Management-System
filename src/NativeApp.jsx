@@ -155,7 +155,7 @@ const appendNotice = (prev, msg) =>
 function NoticeBanner({ notice, onDismiss }) {
   if (!notice) return null;
   return (
-    <Pressable style={styles.noticeBanner} onPress={onDismiss} accessibilityLabel="Dismiss notice">
+    <Pressable accessibilityRole="button" style={styles.noticeBanner} onPress={onDismiss} accessibilityLabel="Dismiss notice">
       <Text style={styles.noticeText}>{notice}</Text>
       <Text style={styles.noticeDismiss}>Tap to dismiss</Text>
     </Pressable>
@@ -172,7 +172,7 @@ function GlimpseBanner({ glimpse, onPress, onDismiss }) {
         <Text style={styles.glimpseTitle} numberOfLines={1}>{glimpse.title}</Text>
         <Text style={styles.glimpseText} numberOfLines={2}>{glimpse.text}</Text>
       </View>
-      <Pressable onPress={onDismiss} hitSlop={10} accessibilityLabel="Dismiss">
+      <Pressable accessibilityRole="button" onPress={onDismiss} hitSlop={10} accessibilityLabel="Dismiss">
         <Text style={styles.glimpseClose}>×</Text>
       </Pressable>
     </Pressable>
@@ -984,11 +984,11 @@ function NativeAppScreen() {
           Confirm it's you with Face ID / fingerprint to resume your session.
         </Text>
         {biometricError ? <Text style={styles.error}>{biometricError}</Text> : null}
-        <Pressable style={[styles.signIn, { marginTop: 20 }]} disabled={biometricBusy} onPress={handleBiometricUnlock}>
+        <Pressable accessibilityRole="button" style={[styles.signIn, { marginTop: 20 }]} disabled={biometricBusy} onPress={handleBiometricUnlock}>
           <Text style={styles.signInText}>{biometricBusy ? 'Checking…' : 'Try again'}</Text>
           <Text style={styles.signInArrow}>→</Text>
         </Pressable>
-        <Pressable
+        <Pressable accessibilityRole="button"
           style={styles.demoBtn}
           onPress={async () => {
             await signOut();
@@ -1020,10 +1020,10 @@ function NativeAppScreen() {
           </View>
           <View style={styles.headerRight}>
             <View style={styles.historyControls}>
-              <Pressable style={[styles.historyButton, !backStack.length && styles.historyButtonOff]} disabled={!backStack.length} onPress={goBack} accessibilityLabel="Go back">
+              <Pressable accessibilityRole="button" style={[styles.historyButton, !backStack.length && styles.historyButtonOff]} disabled={!backStack.length} onPress={goBack} accessibilityLabel="Go back">
                 <Icon name="chevron-back" size={18} color={color.tint} />
               </Pressable>
-              <Pressable style={[styles.historyButton, !forwardStack.length && styles.historyButtonOff]} disabled={!forwardStack.length} onPress={goForward} accessibilityLabel="Go forward">
+              <Pressable accessibilityRole="button" style={[styles.historyButton, !forwardStack.length && styles.historyButtonOff]} disabled={!forwardStack.length} onPress={goForward} accessibilityLabel="Go forward">
                 <Icon name="chevron-forward" size={18} color={color.tint} />
               </Pressable>
             </View>
@@ -1150,7 +1150,7 @@ function NativeAppScreen() {
                       <Text style={styles.pendingItemTitle}>{job.id} · Cancelled by control room</Text>
                       <Text style={styles.pendingItemMeta}>{job.title} · {job.address}. No more updates are sent for it.</Text>
                     </View>
-                    <Pressable style={styles.pendingDismiss} onPress={() => dismissCancelled(job.id)} accessibilityLabel={`Dismiss cancelled job ${job.id}`}>
+                    <Pressable accessibilityRole="button" style={styles.pendingDismiss} onPress={() => dismissCancelled(job.id)} accessibilityLabel={`Dismiss cancelled job ${job.id}`}>
                       <Text style={styles.pendingDismissText}>OK</Text>
                     </Pressable>
                   </View>
@@ -1220,6 +1220,9 @@ function NativeAppScreen() {
         {['Dashboard', 'Today', 'Jobs', 'Map', 'Profile'].map((item) => (
           <Pressable
             key={item}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: tab === item }}
+            accessibilityLabel={item}
             onPress={() => {
               setMapNav(null);
               setMapFocus(null);
@@ -1889,7 +1892,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
           <Callout tone="error" title="Completion form not delivered">
             <Text style={styles.calloutText}>{undelivered.reason}. It is kept on this phone.</Text>
             {canResendCompletion(job) ? (
-              <Pressable style={styles.secondaryBtn} onPress={resendCompletion} disabled={advancing}>
+              <Pressable accessibilityRole="button" style={styles.secondaryBtn} onPress={resendCompletion} disabled={advancing}>
                 <Text style={styles.secondaryBtnText}>Send completion form again</Text>
               </Pressable>
             ) : (
@@ -1928,7 +1931,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
               )}
             </View>
             {canReopen(job) && (
-              <Pressable style={styles.secondaryBtn} onPress={reopen} disabled={reopening}>
+              <Pressable accessibilityRole="button" style={styles.secondaryBtn} onPress={reopen} disabled={reopening}>
                 <Text style={styles.secondaryBtnText}>
                   {reopening ? 'Reopening…' : `Reopen job (undo, until ${new Date(job.undoUntil).toLocaleTimeString()})`}
                 </Text>
@@ -2033,10 +2036,10 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
               maxLength={500}
             />
             <View style={styles.reassignRow}>
-              <Pressable style={[styles.quietBtn, { flex: 1 }]} onPress={() => setReassignOpen(false)} disabled={reassignBusy}>
+              <Pressable accessibilityRole="button" style={[styles.quietBtn, { flex: 1 }]} onPress={() => setReassignOpen(false)} disabled={reassignBusy}>
                 <Text style={styles.secondaryBtnText}>Cancel</Text>
               </Pressable>
-              <Pressable style={[styles.primaryBtn, { flex: 2 }, (reassignReason.trim().length < 3 || reassignBusy) && { opacity: 0.5 }]} onPress={sendReassign} disabled={reassignReason.trim().length < 3 || reassignBusy}>
+              <Pressable accessibilityRole="button" style={[styles.primaryBtn, { flex: 2 }, (reassignReason.trim().length < 3 || reassignBusy) && { opacity: 0.5 }]} onPress={sendReassign} disabled={reassignReason.trim().length < 3 || reassignBusy}>
                 <Text style={styles.primaryBtnText}>{reassignBusy ? 'Sending…' : 'Send request'}</Text>
               </Pressable>
             </View>
@@ -2059,7 +2062,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
                       <Text style={styles.messageMeta}>{where ? `Lat/Long ${where}` : 'No position'}{scan.scanned_at ? ` · ${new Date(scan.scanned_at).toLocaleString()}` : ''}</Text>
                     </View>
                     {where && onShowOnMap ? (
-                      <Pressable style={styles.scanMapBtn} onPress={() => onShowOnMap({ lat: Number(scan.lat), lon: Number(scan.lon), title: `Asset ${scan.asset_id || scan.assetId}`, lines: [`Scanned for ${job.id}`] })}>
+                      <Pressable accessibilityRole="button" style={styles.scanMapBtn} onPress={() => onShowOnMap({ lat: Number(scan.lat), lon: Number(scan.lon), title: `Asset ${scan.asset_id || scan.assetId}`, lines: [`Scanned for ${job.id}`] })}>
                         <Icon name="map" size={13} color={color.tint} />
                         <Text style={styles.scanMapBtnText}>Map</Text>
                       </Pressable>
@@ -2077,7 +2080,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
         {siteMessage ? (
           <Callout tone="error" title="Not at the site yet">
             <Text style={styles.calloutText}>{siteMessage}</Text>
-            <Pressable style={styles.secondaryBtn} onPress={() => onNavigate(job)}>
+            <Pressable accessibilityRole="button" style={styles.secondaryBtn} onPress={() => onNavigate(job)}>
               <Text style={styles.secondaryBtnText}>Navigate to site</Text>
             </Pressable>
           </Callout>

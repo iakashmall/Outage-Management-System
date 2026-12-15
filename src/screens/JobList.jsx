@@ -102,7 +102,7 @@ export function JobCard({ job, onPress }) {
   const severityKey = severity.charAt(0).toUpperCase() + severity.slice(1).toLowerCase();
   const sevColor = (severityColors && severityColors[severityKey]) || '#2f6fd6';
   return (
-    <PressableScale onPress={onPress} style={styles.card}>
+    <PressableScale accessibilityRole="button" accessibilityLabel={`${job.id || 'Job'}, ${severity}, ${job.status || 'unknown status'}. ${job.title || 'Untitled job'}, ${job.address || 'location not available'}`} accessibilityHint="Opens the job" onPress={onPress} style={styles.card}>
       <View style={[styles.severity, { backgroundColor: sevColor }]} />
       <View style={styles.cardBody}>
         <View style={styles.row}>
