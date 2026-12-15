@@ -64,6 +64,7 @@ const DEFAULT_CONFIG = fileURLToPath(new URL('../../config/opcua.json', import.m
 const DEFAULT_PKI = fileURLToPath(new URL('../../opcua-pki', import.meta.url));
 const RECONNECT_MIN_MS = 2000;
 const RECONNECT_MAX_MS = 60000;
+const LOST_GRACE_MS = Number(process.env.OPCUA_LOST_GRACE_MS) || 30000;
 const MODES = ['None', 'Sign', 'SignAndEncrypt'];
 const POLICIES = ['None', 'Basic256Sha256', 'Aes128_Sha256_RsaOaep', 'Aes256_Sha256_RsaPss'];
 const DEFAULT_OPEN = ['true', '1'];
@@ -317,8 +318,18 @@ class Link {
         connectionStrategy: { maxRetry: 0, initialDelay: 1000, maxDelay: 10000 },
       });
       this.client = client;
-      client.on('connection_lost', () => { this.latest.clear(); Object.assign(this.status, { connected: false, error: 'connection lost (reconnecting)' }); this.log(`[opcua] ${c.name} connection lost, reconnecting`); });
-      client.on('connection_reestablished', () => { Object.assign(this.status, { connected: true, error: null }); this.status.reconnects++; this.log(`[opcua] ${c.name} reconnected`); });
+      // The library's own reconnect can stall for good (seen when the server
+      // restarts with a new certificate or session store): it logs nothing and
+      // emits nothing. So if it has not reconnected within LOST_GRACE_MS, the
+      // whole client is torn down and connected again from scratch.
+      client.on('connection_lost', () => {
+        this.latest.clear(); Object.assign(this.status, { connected: false, error: 'connection lost (reconnecting)' });
+        this.log(`[opcua] ${c.name} connection lost, reconnecting`);
+        clearTimeout(this.lostTimer);
+        this.lostTimer = setTimeout(() => { this.lostTimer = null; if (this.client === client && !this.status.connected) this.onDown('connection lost, library reconnect did not succeed'); }, LOST_GRACE_MS);
+      });
+      client.on('connection_reestablished', () => { clearTimeout(this.lostTimer); this.lostTimer = null; Object.assign(this.status, { connected: true, error: null }); this.status.reconnects++; this.log(`[opcua] ${c.name} reconnected`); });
+      client.on('close', () => { if (this.client === client && !this.stopped) this.onDown('connection closed'); });
       await client.connect(c.endpoint);
       const identity = c.username ? { type: o.UserTokenType.UserName, userName: c.username, password: c.password } : undefined;
       this.session = await client.createSession(identity);
@@ -342,6 +353,7 @@ class Link {
   }
 
   async teardown() {
+    clearTimeout(this.lostTimer); this.lostTimer = null;
     const { client, session } = this;
     this.client = this.session = this.sub = this.group = null;
     try { if (session) await session.close(); } catch { /* already gone */ }
