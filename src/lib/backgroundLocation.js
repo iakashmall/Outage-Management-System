@@ -14,6 +14,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { AppState } from "react-native";
 import { enqueueLocations, flushLocations } from "./locationQueue";
 import { backgroundCheck } from "./alerts";
+import { quiet } from "./errorLog";
 
 const TASK_NAME = "oms-crew-location-task";
 const CREW_ID_KEY = "oms-tracking-crew-id";
@@ -74,9 +75,9 @@ TaskManager.defineTask(TASK_NAME, async ({ data, error }) => {
   }
   // Best-effort upload; if offline or it fails, the fixes stay queued and
   // go out on a later wake-up or when the app sees the network return.
-  await flushLocations().catch(() => {});
+  await flushLocations().catch(quiet("background.flushLocations"));
   // New jobs / messages while the app is in the background: notify with sound.
-  await backgroundCheck(crewId, AppState.currentState === "active").catch(() => {});
+  await backgroundCheck(crewId, AppState.currentState === "active").catch(quiet("background.alertCheck"));
 });
 
 // Call once the crew member has a real session. Asks for location permission
@@ -84,7 +85,7 @@ TaskManager.defineTask(TASK_NAME, async ({ data, error }) => {
 // "permission_denied" or "background_permission_denied".
 export async function startCrewTracking(crewId) {
   currentCrewId = crewId;
-  await AsyncStorage.setItem(CREW_ID_KEY, crewId).catch(() => {});
+  await AsyncStorage.setItem(CREW_ID_KEY, crewId).catch(quiet("tracking.saveCrewId"));
 
   // Already running (e.g. from an older app version): skip the permission
   // prompts but still re-start below, so the task picks up current options.
@@ -120,12 +121,12 @@ export async function startCrewTracking(crewId) {
 
 export async function stopCrewTracking() {
   currentCrewId = null;
-  await AsyncStorage.removeItem(CREW_ID_KEY).catch(() => {});
+  await AsyncStorage.removeItem(CREW_ID_KEY).catch(quiet("tracking.clearCrewId"));
   const running = await Location.hasStartedLocationUpdatesAsync(TASK_NAME).catch(() => false);
   if (running) await Location.stopLocationUpdatesAsync(TASK_NAME);
   // Anything still queued is kept (tagged with its crew id) and uploaded by
   // the next flush — stopping tracking must not discard recorded history.
-  flushLocations().catch(() => {});
+  flushLocations().catch(quiet("tracking.flushOnStop"));
 }
 
 // Whether the phone's Location switch is on. Tracking keeps running while it
@@ -140,8 +141,8 @@ export async function isCrewTrackingActive() {
 }
 
 export async function setTrackingPausedByCrew(paused) {
-  if (paused) await AsyncStorage.setItem(PAUSED_BY_CREW_KEY, "1").catch(() => {});
-  else await AsyncStorage.removeItem(PAUSED_BY_CREW_KEY).catch(() => {});
+  if (paused) await AsyncStorage.setItem(PAUSED_BY_CREW_KEY, "1").catch(quiet("tracking.savePaused"));
+  else await AsyncStorage.removeItem(PAUSED_BY_CREW_KEY).catch(quiet("tracking.savePaused"));
 }
 
 // Start tracking for a signed-in crew unless it is already running or the
@@ -152,7 +153,7 @@ export async function autoStartCrewTracking(crewId) {
     // Running from before (it survives app restarts); make sure the task
     // reports for the crew that is signed in now.
     currentCrewId = crewId;
-    await AsyncStorage.setItem(CREW_ID_KEY, crewId).catch(() => {});
+    await AsyncStorage.setItem(CREW_ID_KEY, crewId).catch(quiet("tracking.saveCrewId"));
     return { on: true };
   }
   if ((await AsyncStorage.getItem(PAUSED_BY_CREW_KEY).catch(() => null)) === "1") return { on: false, reason: "turned_off" };

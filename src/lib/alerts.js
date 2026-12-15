@@ -8,6 +8,7 @@ import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Notifications from "expo-notifications";
 import { fetchMyJobs, getCrewMessages, reportJobSeen } from "./api";
+import { quiet } from "./errorLog";
 
 const KNOWN_JOBS_KEY = "oms-alert-known-jobs"; // { crewId, ids: [] }
 const LAST_MESSAGE_KEY = "oms-alert-last-message"; // { crewId, ts, ids: [] }
@@ -89,7 +90,7 @@ export function findNewJobs(crewId, jobs) {
     const knownIds = new Set(baseline ? [] : known.ids);
     const fresh = baseline ? [] : live.filter((job) => !knownIds.has(job.id));
     // Keep only ids still on the list, so a job that comes back counts as new.
-    await AsyncStorage.setItem(KNOWN_JOBS_KEY, JSON.stringify({ crewId, ids: live.map((j) => j.id) })).catch(() => {});
+    await AsyncStorage.setItem(KNOWN_JOBS_KEY, JSON.stringify({ crewId, ids: live.map((j) => j.id) })).catch(quiet("alerts.saveKnownJobs"));
     return fresh;
   });
 }
@@ -102,7 +103,7 @@ export function findNewMessages(crewId, messages) {
     const seen = new Set(baseline ? [] : last.ids);
     const fresh = baseline ? [] : messages.filter((m) => !isOwnMessage(m) && !seen.has(m.id));
     const ids = messages.slice(-200).map((m) => m.id);
-    await AsyncStorage.setItem(LAST_MESSAGE_KEY, JSON.stringify({ crewId, ids })).catch(() => {});
+    await AsyncStorage.setItem(LAST_MESSAGE_KEY, JSON.stringify({ crewId, ids })).catch(quiet("alerts.saveLastMessage"));
     return fresh;
   });
 }

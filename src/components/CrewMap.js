@@ -32,6 +32,7 @@ import { navigateTo } from '../lib/navigate';
 import { SITE_RADIUS_M } from '../lib/siteCheck';
 import { openMultiJobRoute } from '../lib/routing';
 import { buildSteps, nextStep, stepSentence, ANNOUNCE_AT_M } from '../lib/turnByTurn';
+import { quiet } from '../lib/errorLog';
 
 const PACK_NAME = 'spike-region'; // name kept so packs downloaded before the rename still count
 const FLEET_CACHE_KEY = 'oms-newmap-fleet';
@@ -261,22 +262,22 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
       const response = await fetch(`${mapApiBase()}/map/my-region`, { headers });
       const body = response.ok ? await response.json() : null;
       if (body?.region?.bbox?.length === 4) setRegion({ id: body.region.id, bbox: body.region.bbox });
-    })().catch(() => {});
+    })().catch(quiet('map.load'));
   }, []);
 
   // The old map's offline pack: its road graph routes with no signal.
   useEffect(() => {
-    getInstalledPack().then(setOldPack).catch(() => {});
+    getInstalledPack().then(setOldPack).catch(quiet('map.installedPack'));
     let lastPhase = getPackStatus().phase;
     return subscribePackStatus((next) => {
       setOldPackStatus(next);
-      if (next.phase !== lastPhase) getInstalledPack().then(setOldPack).catch(() => {});
+      if (next.phase !== lastPhase) getInstalledPack().then(setOldPack).catch(quiet('map.installedPack'));
       lastPhase = next.phase;
     });
   }, []);
 
   useEffect(() => {
-    Network.getNetworkStateAsync().then((s) => setOnline(isOnlineState(s))).catch(() => {});
+    Network.getNetworkStateAsync().then((s) => setOnline(isOnlineState(s))).catch(quiet('network.state'));
     const subscription = Network.addNetworkStateListener((s) => setOnline(isOnlineState(s)));
     return () => subscription.remove();
   }, []);
@@ -289,13 +290,13 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
         const cached = raw ? JSON.parse(raw) : null;
         if (alive && cached?.at) setFleet((cur) => (cur.at ? cur : cached));
       })
-      .catch(() => {});
+      .catch(quiet('map.fleet'));
     const load = () => fetchFleet()
       .then((next) => {
         if (!alive) return;
         setFleet(next);
         setFleetError(null);
-        AsyncStorage.setItem(FLEET_CACHE_KEY, JSON.stringify(next)).catch(() => {});
+        AsyncStorage.setItem(FLEET_CACHE_KEY, JSON.stringify(next)).catch(quiet('map.saveFleet'));
       })
       .catch((err) => alive && setFleetError(err.message));
     load();
@@ -322,7 +323,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
         if (cancelled) subscription?.remove();
         else sub = subscription;
       })
-      .catch(() => {});
+      .catch(quiet('map.load'));
     return () => {
       cancelled = true;
       sub?.remove();
@@ -361,7 +362,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
       .then((next) => {
         if (seq === routeReq.current.seq) setRoute(next);
       })
-      .catch(() => {});
+      .catch(quiet('map.load'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetKey, site?.lat, site?.lon, here, online, roadsUri]);
 
@@ -424,7 +425,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
     clearTimeout(followTimer.current);
     setNavigating(false);
     setFollow(false);
-    cameraRef.current?.setStop({ pitch: 0, bearing: 0, duration: 600 }).catch(() => {});
+    cameraRef.current?.setStop({ pitch: 0, bearing: 0, duration: 600 }).catch(quiet('map.camera'));
   };
   // Straight back to following (no camera animation first: it would cancel it).
   const recenter = () => {
@@ -467,7 +468,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
   }, []);
 
   useEffect(() => {
-    refreshPack().catch(() => {});
+    refreshPack().catch(quiet('map.refreshPack'));
   }, [refreshPack]);
 
   const download = async () => {
@@ -820,7 +821,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
             <Pressable onPress={() => download().catch((err) => setPack((p) => ({ ...p, error: err.message })))} style={styles.btn}>
               <Text style={styles.btnText}>{pack && pack.state !== 'complete' ? 'Resume pack' : 'Download pack'}</Text>
             </Pressable>
-            <Pressable onPress={() => remove().catch(() => {})} style={styles.btn}><Text style={styles.btnText}>Delete pack</Text></Pressable>
+            <Pressable onPress={() => remove().catch(quiet('map.deletePack'))} style={styles.btn}><Text style={styles.btnText}>Delete pack</Text></Pressable>
           </View>
           <Text style={styles.line}>
             Road directions offline: {roadsUri ? 'ready' : oldDownloading ? `downloading ${oldPackStatus.total ? Math.floor((oldPackStatus.done / oldPackStatus.total) * 100) : 0}%` : oldPackStatus.phase === 'error' ? oldPackStatus.error : 'not downloaded'}
@@ -830,7 +831,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
               {oldDownloading ? (
                 <Pressable onPress={cancelPackDownload} style={styles.btn}><Text style={styles.btnText}>Pause</Text></Pressable>
               ) : (
-                <Pressable onPress={() => downloadPack().catch(() => {})} style={styles.btn}>
+                <Pressable onPress={() => downloadPack().catch(quiet('map.downloadPack'))} style={styles.btn}>
                   <Text style={styles.btnText}>Download road directions</Text>
                 </Pressable>
               )}

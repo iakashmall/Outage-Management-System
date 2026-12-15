@@ -8,6 +8,7 @@ import { getLockoutStatus, recordFailedAttempt, resetAttempts as resetLoginAttem
 import { API_PORT, CLIENT_ID, KEYCLOAK_PORT } from '../config';
 import { checkServer, getServer, setServer } from '../lib/server';
 import { styles } from '../ui/appStyles';
+import { logError } from '../lib/errorLog';
 
 export function CrewLogin({ onSuccess }) {
   // The server was loaded from storage before this screen (restoreSession).
@@ -75,7 +76,8 @@ export function CrewLogin({ onSuccess }) {
         if (bOk) await setBiometricEnabled(true);
       }
       onSuccess();
-    } catch {
+    } catch (err) {
+      logError('auth.login', err);
       const status = await recordFailedAttempt();
       setLockStatus(status);
       setError(`Could not reach the sign-in server at ${server}. Tap "Check" below to see what is unreachable.`);

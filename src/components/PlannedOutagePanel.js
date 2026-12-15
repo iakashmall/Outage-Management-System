@@ -14,6 +14,7 @@ import { recordConfirmation, pendingConfirmations, flushSafety, discardRejected 
 import { stepUiState, isUnreachable } from '../lib/plannedOutage';
 import { getLocation } from '../lib/location';
 import { color, radius, shadow, tabular, sectionHeader } from '../ui/theme';
+import { quiet } from '../lib/errorLog';
 
 const POLL_MS = 10000;
 const ACTION_TEXT = {
@@ -40,7 +41,7 @@ export default function PlannedOutagePanel({ job }) {
 
   const load = useCallback(async () => {
     // Send anything stored first, so the view below already includes it.
-    await flushSafety().catch(() => {});
+    await flushSafety().catch(quiet('planned.flushSafety'));
     try {
       const v = await getPlannedOutage(job.id);
       if (!alive.current) return;

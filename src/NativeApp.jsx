@@ -67,8 +67,11 @@ import { PhotoCamera } from './screens/PhotoCamera';
 import { ProfileScreen } from './screens/ProfileScreen';
 import { Icon, PressableScale, IconTile, IconCircle, NavBar, CardHeader, SegmentBar, Capsule, StatusTracker, ListRow, Callout } from './ui/kit';
 import { BlurView, BlurTargetView } from 'expo-blur';
+import { quiet, logError, installCrashHandler, uploadErrorLog } from './lib/errorLog';
 
 WebBrowser.maybeCompleteAuthSession();
+// Uncaught JS errors are written to the phone's error log before the app closes.
+installCrashHandler();
 
 const FALLBACK_JOBS = [
   { id: 'JOB-1005', title: 'Pending Line Inspection', address: 'Mussoorie Road, Dehradun', coordinates: { lat: 30.3606, lon: 78.0647 }, severity: 'High', status: 'Pending Acceptance', customers: 386, distance: '1.6 km' },
@@ -221,6 +224,7 @@ class AppErrorBoundary extends Component {
   }
   componentDidCatch(error, info) {
     console.error('NativeApp crashed:', error, info?.componentStack);
+    logError('crash.render', Object.assign(new Error(error?.message || String(error)), { stack: `${error?.stack || ''}\n${info?.componentStack || ''}` }));
   }
   render() {
     if (this.state.error) {
@@ -293,14 +297,14 @@ function NativeAppScreen() {
   }, []);
   useEffect(() => () => clearTimeout(glimpseTimer.current), []);
   useEffect(() => {
-    AsyncStorage.getItem(DISMISSED_CANCELLED_KEY).then((raw) => setDismissedCancelled(raw ? JSON.parse(raw) : [])).catch(() => {});
-    AsyncStorage.getItem(MESSAGES_READ_KEY).then((raw) => setMessagesReadAt(Number(raw) || 0)).catch(() => {});
+    AsyncStorage.getItem(DISMISSED_CANCELLED_KEY).then((raw) => setDismissedCancelled(raw ? JSON.parse(raw) : [])).catch(quiet('storage.readDismissed'));
+    AsyncStorage.getItem(MESSAGES_READ_KEY).then((raw) => setMessagesReadAt(Number(raw) || 0)).catch(quiet('storage.readMessagesRead'));
   }, []);
   const dismissCancelled = useCallback((jobId) => {
     setDismissedCancelled((cur) => {
       // Only ids of jobs still on the list are worth keeping.
       const next = [...cur.filter((id) => jobs.some((j) => j.id === id)), jobId];
-      AsyncStorage.setItem(DISMISSED_CANCELLED_KEY, JSON.stringify(next)).catch(() => {});
+      AsyncStorage.setItem(DISMISSED_CANCELLED_KEY, JSON.stringify(next)).catch(quiet('storage.saveDismissed'));
       return next;
     });
   }, [jobs]);
@@ -375,7 +379,7 @@ function NativeAppScreen() {
   }, []);
 
   useEffect(() => {
-    if (authenticated) isBiometricEnabled().then(setBiometricOn).catch(() => {});
+    if (authenticated) isBiometricEnabled().then(setBiometricOn).catch(quiet('biometric.status'));
   }, [authenticated]);
 
   // Tracking starts by itself once a crew is signed in (asking for location
@@ -410,7 +414,7 @@ function NativeAppScreen() {
     });
     // Re-reported on every start so dispatch's view heals after an offline
     // report was lost; the backend only alerts on a change.
-    reportTrackingState(crewId, on ? 'on' : 'off', reason).catch(() => {});
+    reportTrackingState(crewId, on ? 'on' : 'off', reason).catch(quiet('tracking.report'));
     applyTracking(on, reason, error);
     setTrackingBusy(false);
     startingRef.current = false;
@@ -443,11 +447,11 @@ function NativeAppScreen() {
       setLocationOff(off);
       const { on, reason } = trackingRef.current;
       if (off) {
-        if (changed) reportTrackingState(crewId, 'off', 'location_services_off').catch(() => {});
+        if (changed) reportTrackingState(crewId, 'off', 'location_services_off').catch(quiet('tracking.report'));
       } else if (!on && reason !== 'turned_off') {
         if (returned || (changed && wasKnown)) runAutoStart();
       } else if (changed && wasKnown && on) {
-        reportTrackingState(crewId, 'on').catch(() => {});
+        reportTrackingState(crewId, 'on').catch(quiet('tracking.report'));
       }
     };
     check();
@@ -456,13 +460,13 @@ function NativeAppScreen() {
     return () => { clearInterval(timer); sub.remove(); };
   }, [authenticated, runAutoStart]);
 
-  const openAppSettings = useCallback(() => { Linking.openSettings().catch(() => {}); }, []);
+  const openAppSettings = useCallback(() => { Linking.openSettings().catch(quiet('settings.open')); }, []);
 
   const openLocationSettings = useCallback(() => {
     if (Platform.OS === 'android') {
       Linking.sendIntent('android.settings.LOCATION_SOURCE_SETTINGS').catch(() => Linking.openSettings());
     } else {
-      Linking.openSettings().catch(() => {});
+      Linking.openSettings().catch(quiet('settings.open'));
     }
   }, []);
 
@@ -514,7 +518,7 @@ function NativeAppScreen() {
         await setTrackingPausedByCrew(true);
         console.log('[toggleTracking] stopped.');
         applyTracking(false, 'turned_off');
-        reportTrackingState(crew.id, 'off', 'turned_off').catch(() => {});
+        reportTrackingState(crew.id, 'off', 'turned_off').catch(quiet('tracking.report'));
         return;
       }
       console.log('[toggleTracking] starting, crew.id =', crew.id);
@@ -522,12 +526,12 @@ function NativeAppScreen() {
       const { on, reason } = await startCrewTracking(crew.id);
       console.log('[toggleTracking] startCrewTracking returned:', on, reason);
       applyTracking(on, reason);
-      reportTrackingState(crew.id, on ? 'on' : 'off', reason).catch(() => {});
+      reportTrackingState(crew.id, on ? 'on' : 'off', reason).catch(quiet('tracking.report'));
     } catch (err) {
       const error = err?.message || String(err);
       console.log('[toggleTracking] ERROR:', error);
       applyTracking(false, 'start_failed', error);
-      reportTrackingState(crew.id, 'off', 'start_failed').catch(() => {});
+      reportTrackingState(crew.id, 'off', 'start_failed').catch(quiet('tracking.report'));
     } finally {
       setTrackingBusy(false);
     }
@@ -539,10 +543,10 @@ function NativeAppScreen() {
     // Report before the token is cleared, but never let a dead network hold
     // up signing out.
     await Promise.race([
-      reportTrackingState(myCrewId(), 'off', 'signed_out').catch(() => {}),
+      reportTrackingState(myCrewId(), 'off', 'signed_out').catch(quiet('tracking.report')),
       new Promise((resolve) => setTimeout(resolve, 3000)),
     ]);
-    await stopCrewTracking().catch(() => {});
+    await stopCrewTracking().catch(quiet('tracking.stop'));
     await setTrackingPausedByCrew(false);
     applyTracking(false, 'signed_out');
     await authLogout();
@@ -562,7 +566,7 @@ function NativeAppScreen() {
 
   // Keycloak rejected the refresh token (expired or revoked), possibly after restoreSession stopped waiting:
   // back to the sign-in screen, instead of a job list whose every request fails with 401.
-  useEffect(() => onSessionEnded(() => { signOut().catch(() => {}); }), [signOut]);
+  useEffect(() => onSessionEnded(() => { signOut().catch(quiet('auth.signOut')); }), [signOut]);
 
   // OMS-03: today's work order. The date is the phone's, so the screen moves
   // to the new day by itself after midnight. Offline, the last answer stays.
@@ -586,8 +590,8 @@ function NativeAppScreen() {
 
   const refresh = useCallback(() => {
     if (!authenticated) return;
-    getCurrentCrew().then(setCrew).catch(() => {});
-    loadWorkOrder().catch(() => {});
+    getCurrentCrew().then(setCrew).catch(quiet('crew.load'));
+    loadWorkOrder().catch(quiet('workOrder.load'));
     fetchMyJobs()
       .then(({ jobs: items, fromServer }) => {
         if (!Array.isArray(items)) return;
@@ -609,10 +613,10 @@ function NativeAppScreen() {
               text: fresh.length === 1 ? [fresh[0].severity, fresh[0].title, fresh[0].address].filter(Boolean).join(' · ') : fresh.map((j) => j.id).join(', '),
               jobId: fresh[0].id,
             });
-          }).catch(() => {});
+          }).catch(quiet('alerts.newJobs'));
         }
       })
-      .catch(() => {});
+      .catch(quiet('jobs.refresh'));
   }, [authenticated, loadWorkOrder, showGlimpse]);
 
   // Phone notifications (sound) need a channel and the crew's permission.
@@ -704,7 +708,7 @@ function NativeAppScreen() {
             jobId: last.job_id || null,
           });
         })
-        .catch(() => {});
+        .catch(quiet('messages.load'));
     };
     loadMessages();
     const interval = setInterval(() => {
@@ -722,12 +726,12 @@ function NativeAppScreen() {
   const openMessages = useCallback(() => {
     const now = Date.now();
     setMessagesReadAt(now);
-    AsyncStorage.setItem(MESSAGES_READ_KEY, String(now)).catch(() => {});
+    AsyncStorage.setItem(MESSAGES_READ_KEY, String(now)).catch(quiet('storage.saveMessagesRead'));
     setMessagesVisible(true);
   }, []);
   const reloadMessages = useCallback(() => {
     if (!crew.id || !isAuthenticated()) return Promise.resolve();
-    return getCrewMessages(crew.id).then((items) => Array.isArray(items) && setCrewMessages(items)).catch(() => {});
+    return getCrewMessages(crew.id).then((items) => Array.isArray(items) && setCrewMessages(items)).catch(quiet('messages.reload'));
   }, [crew.id]);
 
   // The glimpse opens what it is about: the job, or the messages.
@@ -748,7 +752,7 @@ function NativeAppScreen() {
       setPendingItems(items);
       setPendingCount(items.length);
     })
-    .catch(() => {}), []);
+    .catch(quiet('queue.read')), []);
 
   // Send pending-sync items (status changes, photos, QR scans made without
   // signal): on sign-in, as soon as the network comes back, and every 30 s.
@@ -758,6 +762,8 @@ function NativeAppScreen() {
     // jobs would just overwrite locally-advanced statuses — only refresh the
     // pending list for display.
     if (!isAuthenticated()) return reloadPending();
+    // Errors recorded on the phone go to the server too (at most once a minute).
+    uploadErrorLog(myCrewId()).catch(quiet('errors.upload'));
     return flushQueue()
       .then((result) => {
         (result?.dropped ?? []).forEach((item) => addNotice(droppedUpdateNotice(item)));
@@ -766,7 +772,7 @@ function NativeAppScreen() {
         return reloadPending();
       })
       .then(refresh)
-      .catch(() => {});
+      .catch(quiet('queue.sync'));
   }, [authenticated, refresh, reloadPending, addNotice]);
 
   useEffect(() => {
@@ -790,8 +796,8 @@ function NativeAppScreen() {
   // where no new fix arrives to trigger it.
   useEffect(() => {
     if (!authenticated || !canUseMapServer()) return undefined;
-    const flush = () => flushLocations().then((r) => setPendingLocations(r.remaining)).catch(() => {});
-    getPendingLocationCount().then(setPendingLocations).catch(() => {});
+    const flush = () => flushLocations().then((r) => setPendingLocations(r.remaining)).catch(quiet('locations.flush'));
+    getPendingLocationCount().then(setPendingLocations).catch(quiet('locations.count'));
     flush();
     const interval = setInterval(flush, 60000);
     const subscription = Network.addNetworkStateListener((state) => {
@@ -810,10 +816,10 @@ function NativeAppScreen() {
     Network.getNetworkStateAsync()
       .then((state) => {
         if (state.type === Network.NetworkStateType.WIFI) {
-          downloadPack().catch(() => {});
+          downloadPack().catch(quiet('map.downloadPack'));
         }
       })
-      .catch(() => {});
+      .catch(quiet('network.state'));
   }, [authenticated]);
 
   // OMS-03: the server decides. Take over its status, lock and undo window
@@ -1378,7 +1384,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
   }, [draft, job.status, priorityItems, safetyChecklist, diagnosis, partsUsed, restored, signOff, completionStep]); // eslint-disable-line react-hooks/exhaustive-deps
   // A completion form the server did not apply, kept on the phone: { form, reason }.
   const [undelivered, setUndelivered] = useState(null);
-  const loadUndelivered = () => getUndeliveredCompletion(job.id).then(setUndelivered).catch(() => {});
+  const loadUndelivered = () => getUndeliveredCompletion(job.id).then(setUndelivered).catch(quiet('job.undelivered'));
   useEffect(() => { loadUndelivered(); }, [job.id, job.status]); // eslint-disable-line react-hooks/exhaustive-deps
   // Locked (completed, undo window over): the job is shown read-only.
   // Re-checked when the undo window ends while the screen is open.
@@ -1398,13 +1404,13 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
       getJobPhotos(job.id).then((photos) => (Array.isArray(photos) ? photos.length : 0)).catch(() => 0),
       getQueueItems().then((items) => items.filter((i) => i.type === 'photo' && i.id === job.id).length).catch(() => 0),
     ]).then(([sent, queued]) => setPhotoCount(sent + queued));
-    getAssetScans(job.id).then((scans) => setAssetScans(Array.isArray(scans) ? scans : [])).catch(() => {});
+    getAssetScans(job.id).then((scans) => setAssetScans(Array.isArray(scans) ? scans : [])).catch(quiet('job.assetScans'));
   }, [job.id]);
 
   // The crew opened the job: the dashboard shows they have seen it.
   useEffect(() => {
-    if (!job.openedAt && isAuthenticated()) reportJobSeen(job.id, 'opened').catch(() => {});
-    getReassignRequest(job.id).then((r) => setReassign(r?.request || null)).catch(() => {});
+    if (!job.openedAt && isAuthenticated()) reportJobSeen(job.id, 'opened').catch(quiet('job.reportOpened'));
+    getReassignRequest(job.id).then((r) => setReassign(r?.request || null)).catch(quiet('job.reassignRequest'));
   }, [job.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const next = NEXT_STATUS[job.status];
@@ -1666,7 +1672,7 @@ function JobDetail({ job, crew, onClose, onAdvance, onServerJob, onQueued, onNav
   const latestCrewMessageId = crewMessages?.[crewMessages.length - 1]?.id;
   useEffect(() => {
     if (!messagesOpen || !latestCrewMessageId) return;
-    getJobMessages(job.id).then((items) => Array.isArray(items) && setOmsMessages(items)).catch(() => {});
+    getJobMessages(job.id).then((items) => Array.isArray(items) && setOmsMessages(items)).catch(quiet('job.messages'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [latestCrewMessageId]);
 
