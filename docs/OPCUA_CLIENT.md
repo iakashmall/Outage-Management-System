@@ -44,6 +44,8 @@ Start from `backend/config/opcua.example.json` and `backend/config/opcua-tags.ex
 `nodeId` (required, e.g. `ns=2;s=BINDAL.FDR3.CB.STATUS`), `tag` (name shown in the OMS, default nodeId), `description`, `substation`, `feeder`, `openValues`, `closedValues` (several values separated by `|`), `customers`, `cim_mrid` (network equipment ID), `lat`, `lon`.
 
 ### Analog tags
+**`feeder` on a breaker row decides how trips are grouped.** A feeder in the network model groups with that feeder's other trips and complaints. A feeder bay that is not in the model should still get a name here (e.g. `HRD_03-AL`): its trip then opens its own incident. Leave `feeder` empty only for upstream equipment (incomers, transformers, bus couplers); their trip opens a substation-wide incident that also takes in the feeder trips at that substation for the next 4 hours.
+
 Extra columns: `kind` (`status`, the default, or `analog`), `quantity` and `scale`. An analog row needs `feeder` and `quantity`:
 | `quantity` | Meaning | Unit after `scale` |
 |---|---|---|

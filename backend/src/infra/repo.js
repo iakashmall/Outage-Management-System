@@ -337,10 +337,10 @@ export const repo = {
     }
     // tripped_equipment_id: the network.* equipment a SCADA event named by
     // mRID (OMS-05); geog follows lat/lon through trg_incidents_geog.
-    const row = { substation: null, tripped_equipment_id: null, ...i, lat, lon };
+    const row = { substation: null, tripped_equipment_id: null, scope_feeder_key: null, ...i, lat, lon };
     await cx.none(`INSERT INTO incidents
-      (id,type,severity,status,zone,feeder,customers,cause,lat,lon,crew_id,opened_at,ert,sla_due_at,source,substation,tripped_equipment_id)
-      VALUES ($/id/,$/type/,$/severity/,$/status/,$/zone/,$/feeder/,$/customers/,$/cause/,$/lat/,$/lon/,$/crew_id/,$/opened_at/,$/ert/,$/sla_due_at/,$/source/,$/substation/,$/tripped_equipment_id/)`,
+      (id,type,severity,status,zone,feeder,customers,cause,lat,lon,crew_id,opened_at,ert,sla_due_at,source,substation,tripped_equipment_id,scope_feeder_key)
+      VALUES ($/id/,$/type/,$/severity/,$/status/,$/zone/,$/feeder/,$/customers/,$/cause/,$/lat/,$/lon/,$/crew_id/,$/opened_at/,$/ert/,$/sla_due_at/,$/source/,$/substation/,$/tripped_equipment_id/,$/scope_feeder_key/)`,
       row);
     return repo.incident(i.id, cx);
   },
@@ -500,7 +500,7 @@ export const repo = {
       : 'c.sk = $/substationKey/';
     return cx.any(
       `SELECT * FROM (
-         SELECT i.*, oms_feeder_key(i.feeder) AS fk, oms_substation_key(i.substation, i.feeder) AS sk
+         SELECT i.*, COALESCE(oms_feeder_key(i.feeder), i.scope_feeder_key) AS fk, oms_substation_key(i.substation, i.feeder) AS sk
          FROM incidents i
          WHERE status NOT IN ('resolved','closed','cancelled')
            AND opened_at >= $/cutoff/

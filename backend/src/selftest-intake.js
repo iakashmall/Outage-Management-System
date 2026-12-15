@@ -139,6 +139,23 @@ try {
     check('G9: two different known feeders -> 2 incidents', n3.length === 2 && c3.action === 'created' && c3.incidentId !== t3.incidentId,
       `(incidents=${n3.length}: ${n3.map((i) => i.feeder).join(', ')})`);
 
+    // 3b. a feeder NAMED by the tag list but not in the network model (an
+    // unmodelled bay, Action.NET HRD_03 Alaknanda) gets its own incident, and a
+    // known feeder's trip at the same substation does not join it
+    await closeAt(S);
+    const t3b = await handleScadaEvent({ tag: `${core}.AL.FD.CB`, feeder: 'G9-UNMODELLED-AL', substation: S, condition: 'CRITICAL', limit_val: 'TRIP', customers: 0 });
+    const t3c = await handleScadaEvent({ tag: `${core}.GA.FD.CB`, feeder: F1, substation: S, condition: 'CRITICAL', limit_val: 'TRIP', customers: 100 });
+    const t3d = await handleScadaEvent({ tag: `${core}.AL.FD.CB2`, feeder: 'G9-UNMODELLED-AL', substation: S, condition: 'CRITICAL', limit_val: 'TRIP', customers: 0 });
+    check('G9: unmodelled named feeder -> own incident; a known feeder trip does not join it; its own repeat does',
+      t3b.deduplicated === false && t3c.deduplicated === false && t3c.incidentId !== t3b.incidentId && t3d.incidentId === t3b.incidentId,
+      `(${t3b.incidentId} / ${t3c.incidentId} / ${t3d.incidentId})`);
+    // an incomer trip (no feeder) at that substation still opens one substation-wide incident
+    await closeAt(S);
+    const t3e = await handleScadaEvent({ tag: `${core}.LN1.CB`, substation: S, condition: 'CRITICAL', limit_val: 'TRIP', customers: 0 });
+    const t3f = await handleScadaEvent({ tag: `${core}.GA.FD.CB`, feeder: F1, substation: S, condition: 'CRITICAL', limit_val: 'TRIP', customers: 100 });
+    check('G9: substation-wide trip (no feeder) still absorbs a feeder trip at that substation', t3f.incidentId === t3e.incidentId && t3f.deduplicated === true,
+      `(${t3e.incidentId} / ${t3f.incidentId})`);
+
     // 4. a tag dictionary entry (network_aliases) makes the tag feeder known
     await closeAt(S);
     await db.none("INSERT INTO network_aliases (kind, alias, canonical, note) VALUES ('feeder', 'DEHRA.FDR7', $1, 'selftest') ON CONFLICT (kind, alias) DO UPDATE SET canonical = EXCLUDED.canonical", [F1]);
