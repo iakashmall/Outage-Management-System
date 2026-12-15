@@ -172,12 +172,17 @@ export async function refreshNetworkIdentity(cx = db) {
 // The canonical scope of an event: { feederKey, substationKey, feeder, substation }.
 // feeder / substation are what to store on a new incident: the canonical
 // code / name when resolved, else the text as reported.
-export async function resolveScope({ feeder, substation } = {}, cx = db) {
-  const r = await cx.one(`SELECT oms_feeder_key($1) AS fk, oms_substation_key($2, $1) AS sk,
+// rawFeeder (SCADA, feeder named in the tag list): a feeder that is not in the
+// network model (an unmodelled 11 kV bay) gets its own key 'RAW:<name>', so its trip opens
+// its own incident instead of a substation-wide one that would absorb every
+// other feeder trip at that substation for 4 hours. Complaints keep the old
+// behaviour (an unknown feeder text falls back to the substation).
+export async function resolveScope({ feeder, substation } = {}, cx = db, { rawFeeder = false } = {}) {
+  const r = await cx.one(`SELECT oms_feeder_key($1) AS fk, oms_substation_key($2, $1) AS sk, oms_norm($1) AS fn,
       (SELECT s.substation FROM substation_identity s WHERE s.alias_norm = oms_norm($2)) AS sname`, [feeder || null, substation || null]);
   const subName = r.sk && !r.sk.startsWith('RAW:') ? r.sk : null;
   return {
-    feederKey: r.fk || null,
+    feederKey: r.fk || (rawFeeder && r.fn ? `RAW:${r.fn}` : null),
     substationKey: r.sk || null,
     feeder: r.fk || feeder || null,
     substation: subName || r.sname || substation || null,

@@ -68,7 +68,10 @@ function buildBays() {
         ...b, ss: s.ss, sub: s, unit: b.unit ?? 1,
         key: `${s.ss}/${b.bay}`,
         path: `UT/HRD/${s.ss}/${b.bay}`,
-        feeder: real ? b.feeder : b.code ? `${s.ss}-${b.code}` : undefined,
+        // A feeder bay with no OMS feeder (AL, SP at HRD_03) is still named, as
+        // HRD_03-AL, so the OMS gives its trip its own incident; it has no analogs.
+        feeder: (real && b.feeder) || (b.code ? `${s.ss}-${b.code}` : undefined),
+        modelled: real ? !!b.feeder : !!b.code,
         label: real ? b.label : `${s.name} ${b.label}`,
         state: b.open ? OPEN : CLOSED,
         vFactor: 1, iFactor: 1, bad: false, effects: [],
@@ -89,7 +92,7 @@ function tagListCsv() {
       '1', '2', '', '', b.sub.lat, b.sub.lon, 'status', '', ''].map(q).join(','));
   }
   for (const b of bays) {
-    if (!b.feeder) continue;
+    if (!b.modelled) continue;
     for (const [a, k] of Object.entries(QTY)) {
       rows.push([`ns=2;s=Tag.${b.path}.ANA.${a}`, `${b.ss}.${b.code}.${a}`, `${b.label} ${a}`, b.sub.name, b.feeder,
         '', '', '', '', '', '', 'analog', k, String(1 / b.unit)].map(q).join(','));
