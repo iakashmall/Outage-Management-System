@@ -87,3 +87,28 @@ Backend log lines start with `[opcua]`.
 - **Short sags and surges are missed.** SCADA analogs update every few seconds and are often averaged; events lasting milliseconds need power-quality meters or relay records.
 - **The retry queue is in memory.** A reclose that happened while the OMS was restarting is not raised.
 - One subscription per server. Thousands of tags are fine. Very large lists can be split across two `servers` entries for the same endpoint.
+
+## Testing with the simulator
+`backend/scripts/actionnet-sim` is a test Action.NET server, modelled on Laltaro Pul (HRD_03) from the client's backup. **Staging only:** every simulated trip becomes a real incident in the OMS connected to it.
+
+1. **Password:**
+   ```
+   umask 077
+   P=$(openssl rand -hex 16)
+   echo "SIM_PASSWORD=$P" > .env.sim
+   echo "OPCUA_PASSWORD=$P" >> backend/.env.deploy
+   ```
+2. **Start the simulator.** It's a separate compose project, so OMS containers are untouched: `docker compose -p oms-sim -f docker-compose.sim.yml up -d --build`
+3. **OMS config:**
+   ```
+   cp backend/config/opcua.sim.example.json backend/config/opcua.json
+   docker exec actionnet-sim node sim.mjs --print-tags > backend/config/opcua-tags.csv
+   ```
+4. **Rebuild or restart `oms-backend`.** A rebuild is needed once, for the analog support from PR #80. The log should show `[opcua] Action.NET SIMULATOR connected`.
+5. **Drive it:** use the control page through an SSH tunnel (`ssh -L 4841:127.0.0.1:4841 <server>`, then http://localhost:4841). Trip Maya Devi and the incident appears in the OMS. Sag or high voltage on a feeder shows on the feeder power-quality dashboard.
+6. **Stop:**
+   ```
+   rm backend/config/opcua.json
+   docker compose -p oms-sim -f docker-compose.sim.yml down
+   ```
+   Then restart `oms-backend`, and delete the test incidents.

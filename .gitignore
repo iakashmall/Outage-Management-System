@@ -59,3 +59,4 @@ docs-cim-haridwar/
 # Scratch-only browser-check harness (stubbed login, never for dev/server)
 .harness/
 frontend/vite.harness.config.mjs
+.env.sim

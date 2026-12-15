@@ -1,0 +1,26 @@
+# Action.NET OPC UA simulator next to a deployed OMS: TEST / STAGING ONLY.
+# Its own compose project, so it never starts, stops or rebuilds an OMS container:
+#   docker compose -p oms-sim -f docker-compose.sim.yml up -d --build
+#   docker compose -p oms-sim -f docker-compose.sim.yml down
+# It joins the OMS network (oms_default), where oms-backend reaches it as
+# opc.tcp://actionnet-sim:4840/ActionNET. The OPC UA port is NOT published on the
+# host; the control page is on 127.0.0.1:4841 only (open it over an SSH tunnel).
+# SIM_PASSWORD comes from .env.sim (same value as OPCUA_PASSWORD in backend/.env.deploy).
+services:
+  actionnet-sim:
+    build: ./backend/scripts/actionnet-sim
+    container_name: actionnet-sim
+    restart: unless-stopped
+    env_file: .env.sim
+    environment:
+      SIM_USER: oms_reader
+      SIM_UPDATE_MS: "2000"
+      SIM_AUTO_MIN: "${SIM_AUTO_MIN:-0}"
+    ports:
+      - "127.0.0.1:4841:4841"
+    networks: [oms]
+    mem_limit: 256m
+networks:
+  oms:
+    external: true
+    name: oms_default
