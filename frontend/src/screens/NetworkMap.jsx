@@ -19,6 +19,7 @@ const OSM_FALLBACK = String(import.meta.env.VITE_BASEMAP_FALLBACK || '').toLower
 const SEVC = { critical: '#e23b2e', high: '#ef9021', medium: '#3b82f6', low: '#22b06b' };
 // Severity and crew status are also shown by a letter / mark, not by colour alone (WCAG 1.4.1).
 const SEVL = { critical: 'C', high: 'H', medium: 'M', low: 'L' };
+const SEV_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 const crewCls = (status) => `mk-crew s-${status || 'unknown'}`;
 const CREWC = { available: '#0fb39d', in_service: '#3b82f6', in_transit: '#ef9021', on_break: '#9fb0c4', off_shift: '#9fb0c4' };
 const PALETTE = ['#3b82f6', '#0fb39d', '#e0742b', '#8b5cf6', '#22b06b', '#e0447a', '#d1a017', '#2fa3a3', '#7a9e2e', '#c2622a', '#5b6ee0', '#c94f9a'];
@@ -691,10 +692,38 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   useEffect(() => {
     const g = groups.current.incidents; if (!g) return;
     g.clearLayers();
+    const isActive = (i) => !['resolved', 'closed', 'cancelled'].includes(i.status);
+    const ttOf = (i) => tt('map.ttIncident', { id: i.id, sev: tOr(`sev.${i.severity}`, i.severity), status: tOr(`st.${i.status}`, String(i.status).replace('_', ' ')) });
+    // Incidents at the same point (SCADA trips at one substation all carry the
+    // substation's position) would hide each other: one marker per point, in the
+    // worst severity, with a count; clicking it lists them.
+    const stacks = new Map();
     inc.filter((i) => i.lat && i.lon).forEach((i) => {
-      const active = !['resolved', 'closed', 'cancelled'].includes(i.status);
-      const m = L.marker([i.lat, i.lon], { icon: L.divIcon({ className: '', html: `<div class="mk-inc ${active ? 'live' : ''}" style="--c:${SEVC[i.severity]}">${SEVL[i.severity] || ''}</div>`, iconSize: [18, 18], iconAnchor: [9, 9] }), zIndexOffset: 1000, title: tt('map.ttIncident', { id: i.id, sev: tOr(`sev.${i.severity}`, i.severity), status: tOr(`st.${i.status}`, String(i.status).replace('_', ' ')) }) });
-      m.on('click', () => select('incident', i, i.id)); m.addTo(g);
+      const k = `${Number(i.lat).toFixed(5)},${Number(i.lon).toFixed(5)}`;
+      if (!stacks.has(k)) stacks.set(k, []);
+      stacks.get(k).push(i);
+    });
+    stacks.forEach((list) => {
+      list.sort((x, y) => (isActive(y) - isActive(x)) || ((SEV_RANK[y.severity] || 0) - (SEV_RANK[x.severity] || 0)) || String(y.id).localeCompare(String(x.id)));
+      const top = list[0], n = list.length, live = list.some(isActive);
+      const badge = n > 1 ? `<span class="mk-inc-n">${n}</span>` : '';
+      const m = L.marker([top.lat, top.lon], { icon: L.divIcon({ className: '', html: `<div class="mk-inc ${live ? 'live' : ''}" style="--c:${SEVC[top.severity]}">${SEVL[top.severity] || ''}${badge}</div>`, iconSize: [18, 18], iconAnchor: [9, 9] }),
+        zIndexOffset: 1000 + n, title: n > 1 ? tOr('map.ttIncidentStack', `${n} incidents here: click to list them`).replace('{n}', n) : ttOf(top) });
+      if (n === 1) { m.on('click', () => select('incident', top, top.id)); m.addTo(g); return; }
+      const box = document.createElement('div');
+      box.className = 'mk-inc-list';
+      const head = document.createElement('b'); head.textContent = tOr('map.incidentsHere', `${n} incidents at this point`).replace('{n}', n); box.appendChild(head);
+      list.forEach((i) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'mk-inc-row'; b.title = ttOf(i);
+        const dot = document.createElement('span'); dot.className = 'mk-inc-dot'; dot.style.background = SEVC[i.severity] || '#888';
+        const txt = document.createElement('span'); txt.textContent = `${i.id} · ${i.feeder || i.substation || ''} · ${tOr(`st.${i.status}`, String(i.status).replace('_', ' '))}`;
+        b.append(dot, txt);
+        b.addEventListener('click', () => { m.closePopup(); select('incident', i, i.id); });
+        box.appendChild(b);
+      });
+      m.bindPopup(box, { maxWidth: 320, autoPanPadding: [40, 40] });
+      m.addTo(g);
     });
   }, [inc, ready, lang]);
 
