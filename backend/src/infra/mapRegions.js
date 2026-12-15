@@ -125,3 +125,38 @@ export function pickCrewRegion(catalogue, config, { crewId, lat, lon } = {}) {
   const fallback = byId.get(config?.defaultCrewRegion) || candidates[0] || catalogue[0] || null;
   return { region: fallback, reason: 'default' };
 }
+
+// ---- the crew's own substations (crews.aor, set on the Dispatch screen) ----
+// The areas the catalogue draws around each of those substations, together, plus AOR_PAD_KM. null when the crew has
+// no AoR or none of its substations is in the GIS data.
+const AOR_PAD_KM = 3;
+export function aorBbox(catalogue, aor) {
+  const names = new Set((Array.isArray(aor) ? aor : []).map((n) => String(n ?? '').trim().toLowerCase()).filter(Boolean));
+  if (!names.size) return null;
+  const parts = catalogue.filter((r) => r.kind === 'substation' && names.has(String(r.name ?? '').trim().toLowerCase()));
+  if (!parts.length) return null;
+  const union = parts.reduce((b, r) => [Math.min(b[0], r.bbox[0]), Math.min(b[1], r.bbox[1]), Math.max(b[2], r.bbox[2]), Math.max(b[3], r.bbox[3])],
+    [Infinity, Infinity, -Infinity, -Infinity]);
+  return padBbox(union, AOR_PAD_KM);
+}
+
+export const crewRegionId = (crewId) => `crew-${slug(crewId)}`;
+
+// The region a crew's phone downloads: pickCrewRegion's choice, widened to also cover the crew's own substations
+// (never narrowed: a single substation's area is smaller than a division). Falls back to pickCrewRegion's choice
+// when the crew has no AoR, it is already covered, or the widened area would be too big to export.
+// Set "useCrewAor": false in map-regions.json to switch this off.
+export function crewRegion(catalogue, config, { crewId, lat, lon, aor } = {}) {
+  const picked = pickCrewRegion(catalogue, config, { crewId, lat, lon });
+  if (!picked.region || picked.reason === 'override' || config?.useCrewAor === false || !crewId) return picked;
+  const own = aorBbox(catalogue, aor);
+  if (!own) return picked;
+  const b = picked.region.bbox;
+  const merged = [Math.min(b[0], own[0]), Math.min(b[1], own[1]), Math.max(b[2], own[2]), Math.max(b[3], own[3])];
+  if (merged.every((v, i) => Math.abs(v - b[i]) < 1e-9)) return picked; // already inside
+  if (exportLimitError(merged, 8, 14)) return picked;
+  return {
+    region: finish({ id: crewRegionId(crewId), name: `${picked.region.name} + own substations`, kind: 'crew', forCrews: true, bbox: merged }),
+    reason: `${picked.reason}+aor`,
+  };
+}

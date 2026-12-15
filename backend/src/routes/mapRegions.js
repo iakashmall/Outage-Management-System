@@ -8,7 +8,7 @@
 // Everything else under /api/map falls through to mapProxy.js. Regions come from the OMS's own GIS data and
 // infra/map-regions.json, so the apps never need coordinates.
 import express from 'express';
-import { buildCatalogue, exportLimitError, pickCrewRegion, readJson } from '../infra/mapRegions.js';
+import { buildCatalogue, crewRegion, crewRegionId, exportLimitError, readJson } from '../infra/mapRegions.js';
 
 const publicRegion = ({ id, name, kind, center, bbox, areaKm2, forCrews }) => ({ id, name, kind, center, bbox, areaKm2, forCrews });
 const isCrewDevice = (req) => Boolean(req.user?.crewId);
@@ -29,20 +29,31 @@ export function createMapRegionRoutes({ getNetwork, getCrew } = {}) {
     res.json({ regions: visible.map(publicRegion), default: config.defaultCrewRegion || null });
   });
 
-  router.get('/my-region', async (req, res) => {
-    const { config, catalogue } = load();
-    // A crew phone is identified by its token. An operator may pass ?crewId= to see what a given crew would get.
-    const crewId = req.user?.crewId || (typeof req.query.crewId === 'string' ? req.query.crewId : null);
+  // The region for one crew: from its position and config, widened to its own substations (infra/mapRegions.js).
+  const regionForCrew = async (config, catalogue, crewId) => {
     let crew = null;
     if (crewId && getCrew) { try { crew = await getCrew(crewId); } catch { crew = null; } }
-    const { region, reason } = pickCrewRegion(catalogue, config, { crewId, lat: crew?.lat, lon: crew?.lon });
+    return crewRegion(catalogue, config, { crewId, lat: crew?.lat, lon: crew?.lon, aor: crew?.aor });
+  };
+  // A crew phone is identified by its token. An operator may pass ?crewId= to see what a given crew would get.
+  const crewIdOf = (req) => req.user?.crewId || (typeof req.query.crewId === 'string' ? req.query.crewId : null);
+
+  router.get('/my-region', async (req, res) => {
+    const { config, catalogue } = load();
+    const { region, reason } = await regionForCrew(config, catalogue, crewIdOf(req));
     if (!region) return res.status(404).json({ error: 'No regions are configured.' });
     res.json({ region: publicRegion(region), reason });
   });
 
   router.post('/regions/:id/export', async (req, res) => {
-    const { catalogue } = load();
-    const region = catalogue.find((r) => r.id === req.params.id);
+    const { config, catalogue } = load();
+    let region = catalogue.find((r) => r.id === req.params.id);
+    // A crew's own widened region (see /my-region) is not in the catalogue: work it out again for that crew.
+    const crewId = crewIdOf(req);
+    if (!region && crewId && req.params.id === crewRegionId(crewId)) {
+      const mine = (await regionForCrew(config, catalogue, crewId)).region;
+      if (mine?.id === req.params.id) region = mine;
+    }
     if (!region) return res.status(404).json({ error: `Unknown region "${req.params.id}".` });
     if (isCrewDevice(req) && !region.forCrews) return res.status(403).json({ error: 'This region is not available to crew devices.' });
 
