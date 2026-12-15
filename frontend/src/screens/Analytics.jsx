@@ -4,7 +4,6 @@
 //     feeder_telemetry data, its own period picker). The earlier sample tab with
 //     generated numbers was removed so no invented figures are shown.
 //   • SAIDI/SAIFI split: Planned / Unplanned / Total
-//   • Operator availability tracker — 3-shift mode
 //   • SMS gateway dispatch for linemen & officers
 //   • Escalation tracker (next-level if not restored in time)
 //   • Role-based view: Management / CE / Functional
@@ -30,28 +29,6 @@ const ROLES = [
 ];
 
 
-const SHIFTS = [
-  { key: 'morning',   label: 'Morning',   time: '06:00–14:00' },
-  { key: 'afternoon', label: 'Afternoon', time: '14:00–22:00' },
-  { key: 'night',     label: 'Night',     time: '22:00–06:00' },
-];
-
-// ─────────────────────────────────────────────────────────────
-// Simulated operator availability (production: replace with api.operatorAvailability())
-// ─────────────────────────────────────────────────────────────
-const SAMPLE_OPERATORS = [
-  { id: 1, name: 'Ravi Kumar',       role: 'SCADA Operator',    shift: 'morning',   status: 'on_duty',   zone: 'Haridwar' },
-  { id: 2, name: 'Priya Sharma',     role: 'OMS Dispatcher',    shift: 'morning',   status: 'on_duty',   zone: 'Haridwar' },
-  { id: 3, name: 'Anil Verma',       role: 'SCADA Operator',    shift: 'afternoon', status: 'standby',   zone: 'Rishikesh' },
-  { id: 4, name: 'Sunita Rawat',     role: 'OMS Dispatcher',    shift: 'afternoon', status: 'on_duty',   zone: 'Rishikesh' },
-  { id: 5, name: 'Deepak Singh',     role: 'Control Engineer',  shift: 'night',     status: 'on_duty',   zone: 'Dehradun' },
-  { id: 6, name: 'Meena Bisht',      role: 'SCADA Operator',    shift: 'night',     status: 'on_leave',  zone: 'Dehradun' },
-  { id: 7, name: 'Rajesh Negi',      role: 'Field Coordinator', shift: 'morning',   status: 'on_duty',   zone: 'Haridwar' },
-  { id: 8, name: 'Kavita Pandey',    role: 'Field Coordinator', shift: 'afternoon', status: 'on_duty',   zone: 'Rishikesh' },
-  { id: 9, name: 'Vikram Joshi',     role: 'Field Coordinator', shift: 'night',     status: 'standby',   zone: 'Dehradun' },
-];
-
-// Simulated SMS/escalation data
 // SMS log status / kind display (FR-OMS-021). 'logged' = recorded but no SMS
 // gateway is configured yet (SMS_DRIVER=console on the backend).
 const SMS_STATUS = {
@@ -101,14 +78,6 @@ function Sparkbars({ data }) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Status dot
-// ─────────────────────────────────────────────────────────────
-function StatusDot({ s }) {
-  const c = { on_duty: '#177648', standby: '#83640e', on_leave: '#9fb0c4', off: '#9fb0c4' }[s] || '#9fb0c4';
-  return <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: c, flexShrink: 0 }} />;
-}
-
-// ─────────────────────────────────────────────────────────────
 // Main component
 // ─────────────────────────────────────────────────────────────
 export default function Analytics() {
@@ -132,7 +101,6 @@ export default function Analytics() {
   const [smsDriver, setSmsDriver] = useState('');
   const [escalations, setEscalations] = useState([]);
   const [smsSending, setSmsSending] = useState(false);
-  const [operators] = useState(SAMPLE_OPERATORS);
   const [smsComposeOpen, setSmsComposeOpen] = useState(false);
   const [smsDraft, setSmsDraft] = useState(EMPTY_SMS);
 
@@ -171,13 +139,6 @@ export default function Analytics() {
   const saifiTotal = +(saifiPlanned + saidiUnplanned / (ind?.caidi || 1)).toFixed(3);
 
   // Operator shift summary
-  const shiftSummary = useMemo(() => SHIFTS.map(s => ({
-    ...s,
-    operators: operators.filter(o => o.shift === s.key),
-    onDuty: operators.filter(o => o.shift === s.key && o.status === 'on_duty').length,
-    standby: operators.filter(o => o.shift === s.key && o.status === 'standby').length,
-    onLeave: operators.filter(o => o.shift === s.key && o.status === 'on_leave').length,
-  })), [operators]);
 
   const loadSms = useCallback(() => {
     api.smsLog().then((d) => { setSmsLog(d.rows); setSmsDriver(d.driver); }).catch(() => {});
@@ -219,7 +180,6 @@ export default function Analytics() {
     { key: 'builder',    label: t('an.tab.builder'), show: true },
     { key: 'saidi',      label: t('an.tab.saidi'), show: true },
     { key: 'sms',        label: t('an.tab.sms'), show: true },
-    { key: 'operators',  label: t('an.tab.operators'), show: true },
     { key: 'feeders',    label: t('an.tab.feeders'), show: showCE || showFunctional },
     { key: 'mttr',       label: t('an.tab.mttr'), show: showManagement },
     { key: 'sla',        label: t('an.tab.sla'), show: showManagement },
@@ -541,79 +501,6 @@ export default function Analytics() {
       {/* ══════════════════════════════════════════════════════
           TAB: Operator Availability (3-shift)
       ══════════════════════════════════════════════════════ */}
-      {activeTab === 'operators' && (
-        <div style={{ display: 'grid', gap: 16 }}>
-          {/* Shift summary */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
-            {shiftSummary.map(sh => (
-              <div key={sh.key} style={{ background: 'var(--surface)', border: '1px solid var(--line-2)', borderRadius: 12, padding: '16px 18px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 14 }}>{t('an.shiftN', { s: t(`an.shift.${sh.key}`) })}</div>
-                    <div style={{ fontSize: 11, color: 'var(--muted)' }}>{sh.time}</div>
-                  </div>
-                  <div style={{ fontSize: 24, fontWeight: 800 }}>{sh.operators.length}</div>
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 10, background: '#17764822', color: '#177648', fontWeight: 600 }}>
-                    {t('an.nOnDuty', { n: sh.onDuty })}
-                  </span>
-                  {sh.standby > 0 && (
-                    <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 10, background: '#83640e22', color: '#83640e', fontWeight: 600 }}>
-                      {t('an.nStandby', { n: sh.standby })}
-                    </span>
-                  )}
-                  {sh.onLeave > 0 && (
-                    <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 10, background: 'var(--faint)', color: 'var(--muted)', fontWeight: 600 }}>
-                      {t('an.nLeave', { n: sh.onLeave })}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Operator roster */}
-          <div className="card">
-            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--line-2)' }}>
-              <h3 style={{ margin: 0, fontSize: 14 }}>{t('an.roster')}</h3>
-            </div>
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-                <thead>
-                  <tr style={{ background: 'var(--surface-2, #f5f7fb)' }}>
-                    {['', t('an.h.name'), t('an.h.role'), t('an.h.shift'), t('an.h.shiftTime'), t('col.zone'), t('col.status')].map(h => (
-                      <th key={h} style={{ padding: '9px 14px', textAlign: 'left', fontWeight: 600, fontSize: 12, borderBottom: '1px solid var(--line-2)' }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {operators.map((op, i) => {
-                    const sh = SHIFTS.find(s => s.key === op.shift);
-                    const statusLabel = tOr(`an.op.${op.status}`, op.status);
-                    const statusColor = { on_duty: '#177648', standby: '#83640e', on_leave: 'var(--muted)', off: 'var(--muted)' }[op.status] || 'var(--muted)';
-                    return (
-                      <tr key={op.id} style={{ background: i % 2 ? 'var(--surface-2, #f8fafc)' : 'transparent', borderBottom: '1px solid var(--line-2)' }}>
-                        <td style={{ padding: '9px 14px' }}><StatusDot s={op.status} /></td>
-                        <td style={{ padding: '9px 14px', fontWeight: 600 }}>{op.name}</td>
-                        <td style={{ padding: '9px 14px', color: 'var(--muted)', fontSize: 12 }}>{tOr(`an.oprole.${op.role}`, op.role)}</td>
-                        <td style={{ padding: '9px 14px' }}>
-                          <span style={{ fontSize: 11, fontWeight: 600, padding: '2px 7px', borderRadius: 10, background: 'var(--faint)' }}>{sh && t(`an.shift.${sh.key}`)}</span>
-                        </td>
-                        <td style={{ padding: '9px 14px', fontSize: 12, color: 'var(--muted)', fontFamily: 'monospace' }}>{sh?.time}</td>
-                        <td style={{ padding: '9px 14px', fontSize: 12 }}>{op.zone}</td>
-                        <td style={{ padding: '9px 14px' }}>
-                          <span style={{ fontSize: 12, fontWeight: 700, color: statusColor }}>{statusLabel}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ══════════════════════════════════════════════════════
           TAB: Feeder breakdown (CE / Functional only)

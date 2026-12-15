@@ -337,10 +337,33 @@ const shortSub = (s) => s.replace(/^33\/11 kV\s*/i, '').replace(/\s*S\/s$/i, '')
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const xLabel = (l, g) => (g === 'hour' ? l : `${+l.slice(8, 10)} ${(tt('fk.mon').split(',')[+l.slice(5, 7) - 1]) || MON[+l.slice(5, 7) - 1]}`);
 
+// Y axis with round steps (1, 2, 2.5, 5 x 10^n) and a minimum span, so a tiny
+// change (100.40 -> 100.44 %) is not stretched over the whole chart and every
+// tick label is different. Returns { lo, hi, ticks, dec }.
+const MIN_SPAN = { '%': 5, Nos: 4, min: 10 };
+export function niceAxis(lo, hi, unit) {
+  const minSpan = MIN_SPAN[unit] ?? Math.max(Math.abs(hi), Math.abs(lo), 1) * 0.1;
+  if (hi - lo < minSpan) {
+    const mid = (hi + lo) / 2;
+    lo = mid - minSpan / 2; hi = mid + minSpan / 2;
+    if (lo < 0 && (unit === 'Nos' || unit === 'min')) { hi -= lo; lo = 0; }
+  }
+  const raw = (hi - lo) / 4;
+  const p = 10 ** Math.floor(Math.log10(raw));
+  let step = [1, 2, 2.5, 5, 10].map((k) => k * p).find((s) => s >= raw * 0.999);
+  if (unit === 'Nos') step = Math.max(1, Math.round(step));
+  const a = Math.floor(lo / step + 1e-9) * step, b = Math.ceil(hi / step - 1e-9) * step;
+  const ticks = [];
+  for (let v = a; v <= b + step / 2; v += step) ticks.push(Number(v.toFixed(10)));
+  const dec = Math.max(0, -Math.floor(Math.log10(step) + 1e-9) + (String(step / p).includes('.') ? 1 : 0));
+  return { lo: a, hi: b, ticks, dec };
+}
+const AXIS_UNIT = { '%': '% of nominal', Nos: 'count', min: 'minutes', 'V·min': 'V·min', 'A·min': 'A·min' };
+
 function MiniLines({ labels: allLabels, granularity, lines: allLines, def, unit }) {
   const { t } = useT();
   const [hover, setHover] = useState(null);
-  const W = 560, H = 230, ML = 46, MR = 14, MT = 10, MB = 26;
+  const W = 560, H = 230, ML = 50, MR = 14, MT = 22, MB = 26;
   // Drop leading/trailing time steps with no data, so the lines use the full width.
   const has = (i) => allLines.some((l) => l.values[i] != null);
   let a = 0, z = allLabels.length - 1;
@@ -352,15 +375,13 @@ function MiniLines({ labels: allLabels, granularity, lines: allLines, def, unit 
   if (!labels.length || !vals.length) return <div className="muted kh-empty">{t('fk.noDataPeriod')}</div>;
   const zero = allZeroMessage(def, vals, granularity);
   if (zero) return <div className="kh-zero">{zero}</div>;
-  let lo = Math.min(...vals), hi = Math.max(...vals);
-  if (def.agg === 'sum') lo = Math.min(lo, 0);
-  const pad = (hi - lo || Math.abs(hi) * 0.1 || 1) * 0.1;
-  if (def.agg !== 'sum') lo -= pad;
-  hi += pad;
+  let dlo = Math.min(...vals), dhi = Math.max(...vals);
+  if (def.agg === 'sum') dlo = Math.min(dlo, 0);
+  const { lo, hi, ticks, dec } = niceAxis(dlo, dhi, unit);
+  const nominal = unit === '%' && lo <= 100 && hi >= 100;
   const n = labels.length;
   const x = (i) => ML + (n === 1 ? (W - ML - MR) / 2 : (i / (n - 1)) * (W - ML - MR));
   const y = (v) => MT + (1 - (v - lo) / (hi - lo)) * (H - MT - MB);
-  const ticks = [0, 1, 2, 3, 4].map((k) => lo + ((hi - lo) * k) / 4);
   // At most ~7 date labels, evenly spaced; the last one only if it has room.
   const step = Math.max(1, Math.ceil(n / 7));
   const showX = (i) => i % step === 0 || (i === n - 1 && (n - 1) % step >= step * 0.6);
@@ -375,9 +396,16 @@ function MiniLines({ labels: allLabels, granularity, lines: allLines, def, unit 
         {ticks.map((tk, i) => (
           <g key={i}>
             <line x1={ML} x2={W - MR} y1={y(tk)} y2={y(tk)} stroke="var(--line-2)" strokeWidth={0.6} />
-            <text x={ML - 6} y={y(tk) + 3.5} fontSize={10.5} textAnchor="end" fill="var(--muted)">{fmt(tk, unit)}</text>
+            <text x={ML - 6} y={y(tk) + 3.5} fontSize={10.5} textAnchor="end" fill="var(--muted)">{tk.toFixed(dec)}</text>
           </g>
         ))}
+        <text x={4} y={11} fontSize={10.5} fill="var(--muted)">{AXIS_UNIT[unit] || unit}</text>
+        {nominal && (
+          <g>
+            <line x1={ML} x2={W - MR} y1={y(100)} y2={y(100)} stroke="var(--muted)" strokeDasharray="5 4" strokeWidth={0.9} />
+            <text x={W - MR} y={y(100) - 4} fontSize={10} textAnchor="end" fill="var(--muted)">nominal 100%</text>
+          </g>
+        )}
         {labels.map((l, i) => showX(i) && (
           <text key={i} x={x(i)} y={H - 6} fontSize={10.5} textAnchor="middle" fill="var(--muted)">{xLabel(l.label, granularity)}</text>
         ))}
