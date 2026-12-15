@@ -125,9 +125,28 @@ async function linkEquipment(t, incidentId, loc) {
 // Pull lat/lon out of a SCADA event if it carries them; otherwise fall back to
 // resolving from the tag's asset. Real SCADA points are geo-tagged; the
 // simulator's tags aren't, so we tolerate both.
-function locateFromEvent(evt) {
+export function locateFromEvent(evt) {
   if (typeof evt.lat === 'number' && typeof evt.lon === 'number') {
-    return { ...resolveAsset(evt.lat, evt.lon), lat: evt.lat, lon: evt.lon };
+    const near = resolveAsset(evt.lat, evt.lon);
+    // A sender that names the feeder or substation (a SCADA tag list does)
+    // knows which breaker tripped: that identity wins, and lat/lon only place
+    // the incident on the map. The nearest transformer is a guess that can
+    // belong to another substation next door, so it is used only when the
+    // event names nothing, and its transformer only when it is on the named feeder.
+    if (evt.feeder || evt.substation) {
+      const sameFeeder = !!evt.feeder && near.feeder === evt.feeder;
+      return {
+        ...near,
+        dt_id: sameFeeder ? near.dt_id : null,
+        dt_name: sameFeeder ? near.dt_name : null,
+        distance_km: sameFeeder ? near.distance_km : null,
+        feeder: evt.feeder || null,
+        substation: evt.substation || (sameFeeder ? near.substation : null),
+        substation_code: sameFeeder || !evt.substation ? near.substation_code : null,
+        lat: evt.lat, lon: evt.lon,
+      };
+    }
+    return { ...near, lat: evt.lat, lon: evt.lon };
   }
   // Tag shape like "DEHRA.SE01.T2.MW" follows SUBSTATION.FEEDER.DEVICE.SIGNAL.
   // Without coordinates we can't geo-resolve, so we read the asset identity

@@ -14,13 +14,15 @@ export class ScadaEventError extends Error {}
 // Returns { duplicate, alarmId?, event? }.
 export async function raiseScadaEvent(body, who, auditAction) {
   const b = body || {};
-  const { tag, event = 'trip', lat } = b;
+  const { tag, event = 'trip' } = b;
   let { feeder, substation } = b;
   if (!tag) throw new ScadaEventError('tag is required');
   if (!['trip', 'reclose'].includes(event)) throw new ScadaEventError("event must be 'trip' or 'reclose'");
   // A network.json feeder code without a substation: fill in the substation's
   // full name (the incidents.substation format) so dedup and grouping line up.
-  if (feeder && !substation && typeof lat !== 'number') substation = substationForFeeder(feeder) || undefined;
+  // Also when the event carries lat/lon: the named feeder decides the
+  // substation, not the nearest transformer (realtime/scada.js locateFromEvent).
+  if (feeder && !substation) substation = substationForFeeder(feeder) || undefined;
   const evt = buildScadaEvent({ ...b, tag, event, feeder, substation });
   if (b.message) evt.message = b.message;
   const r = await submitScadaEvent(evt, { actor: who, auditAction });
