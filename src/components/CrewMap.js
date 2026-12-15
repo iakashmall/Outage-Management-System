@@ -481,7 +481,7 @@ export default function CrewMap({ jobs = [], crew = null, navRequest = null, foc
       return;
     }
     await OfflineManager.createPack(
-      { mapStyle: styleUrl, bounds: region.bbox, minZoom: 8, maxZoom: 14, metadata: { name: PACK_NAME, region: region.id } },
+      { mapStyle: styleUrl, bounds: region.bbox, minZoom: 8, maxZoom: 14, metadata: { name: PACK_NAME, region: region.id, bbox: region.bbox } },
       (_, status) => showStatus(status),
       (_, error) => setPack((p) => ({ ...p, error: error.message })),
     );

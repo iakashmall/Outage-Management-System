@@ -44,6 +44,7 @@ import { SUBMITTED_LABEL, VERIFY_WAIT_LABEL, awaitingVerification, RESTORED_CHOI
 import { startCrewTracking, stopCrewTracking, autoStartCrewTracking, setTrackingPausedByCrew, isLocationServiceOn } from './lib/backgroundLocation';
 import { flushLocations, getPendingLocationCount } from './lib/locationQueue';
 import { downloadPack } from './lib/offlineMap/areaStore';
+import { ensureRegionPack, ensureJobPacks, offlineMapStatus, downloadOfflineMapsNow } from './lib/offlineMap/mapPacks';
 import CrewMap from './components/CrewMap';
 import { usingMapTestServer } from './lib/mapServer';
 import SafetyChecklist from './components/SafetyChecklist';
@@ -65,6 +66,7 @@ import { HeaderAction } from './screens/HeaderAction';
 import { MessageComposer } from './screens/MessageComposer';
 import { PhotoCamera } from './screens/PhotoCamera';
 import { ProfileScreen } from './screens/ProfileScreen';
+import { OfflineMapBanner } from './screens/OfflineMapBanner';
 import { Icon, PressableScale, IconTile, IconCircle, NavBar, CardHeader, SegmentBar, Capsule, StatusTracker, ListRow, Callout } from './ui/kit';
 import { BlurView, BlurTargetView } from 'expo-blur';
 import { quiet, logError, installCrashHandler, uploadErrorLog } from './lib/errorLog';
@@ -289,6 +291,32 @@ function NativeAppScreen() {
   // Cancelled jobs leave My Jobs (and every count) for Pending Sync.
   const liveJobs = useMemo(() => jobs.filter((j) => !j.cancelled), [jobs]);
   const cancelledJobs = useMemo(() => jobs.filter((j) => j.cancelled && !dismissedCancelled.includes(j.id)), [jobs, dismissedCancelled]);
+  // Jobs still to do: the ones that need a map with no signal.
+  const openJobs = useMemo(() => liveJobs.filter((j) => !isJobDone(j)), [liveJobs]);
+  // Offline map reminder on the Dashboard (lib/offlineMap/mapPacks.js), re-read when the jobs change and every 15 s.
+  const [mapStatus, setMapStatus] = useState(null);
+  const [mapBusy, setMapBusy] = useState(false);
+  const openJobsKey = openJobs.map((j) => `${j.id}@${j.coordinates?.lat},${j.coordinates?.lon}`).join('|');
+  useEffect(() => {
+    if (!authenticated || !isAuthenticated() || !canUseMapServer()) {
+      setMapStatus(null);
+      return undefined;
+    }
+    let alive = true;
+    const check = () => offlineMapStatus(openJobs).then((next) => { if (alive) setMapStatus(next); });
+    check();
+    const timer = setInterval(check, 15000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [authenticated, openJobsKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const downloadMapsNow = useCallback(async () => {
+    setMapBusy(true);
+    try {
+      await downloadOfflineMapsNow(openJobs);
+    } finally {
+      setMapBusy(false);
+      setMapStatus(await offlineMapStatus(openJobs));
+    }
+  }, [openJobs]);
   const glimpseTimer = useRef(null);
   const showGlimpse = useCallback((g) => {
     setGlimpse(g);
@@ -604,6 +632,8 @@ function NativeAppScreen() {
         if (fromServer && isAuthenticated()) {
           // The dashboard sees the phone got each job; a new one rings.
           reportDelivered(items);
+          // A map around each job outside the crew's area, while there is still signal.
+          if (canUseMapServer()) ensureJobPacks(items.filter((j) => !j.cancelled && !isJobDone(j))).catch(quiet('map.jobPacks'));
           findNewJobs(myCrewId(), items).then((fresh) => {
             if (!fresh.length) return;
             alertNewJobs(fresh);
@@ -817,6 +847,7 @@ function NativeAppScreen() {
       .then((state) => {
         if (state.type === Network.NetworkStateType.WIFI) {
           downloadPack().catch(quiet('map.downloadPack'));
+          ensureRegionPack().catch(quiet('map.regionPack'));
         }
       })
       .catch(quiet('network.state'));
@@ -1133,6 +1164,7 @@ function NativeAppScreen() {
             <Text style={styles.eyebrow}>{WEEKDAYS[new Date().getDay()]}, {new Date().getDate()} {MONTHS[new Date().getMonth()]}</Text>
             <Text style={styles.title}>Today&apos;s field work</Text>
             <Text style={styles.subtitle}>Priority outages assigned to your crew.</Text>
+            <OfflineMapBanner status={mapStatus} busy={mapBusy} onDownload={downloadMapsNow} />
             <WorkOrderCard workOrder={workOrder} jobs={liveJobs} date={workDate} onPress={() => openPage({ tab: 'Today', jobId: null })} />
             <JobStats
               jobs={liveJobs}
