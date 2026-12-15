@@ -123,7 +123,11 @@ async function startupStep(name, fn) {
 // migrated, under one advisory lock with a short lock_timeout (infra/db.js).
 await startupStep('schema', () => ensureSchema());
 // First-run demo data, only on an empty database, one process at a time.
+// SEED_DEMO=false (set in docker-compose.deploy.yml) turns it off, so a real
+// deployment whose incidents were cleared does not get the demo data back.
+const seedDemo = !/^(off|false|0|no)$/i.test(process.env.SEED_DEMO || '');
 await startupStep('seed', async () => {
+  if (!seedDemo) return;
   const { n } = await db.one('SELECT count(*)::int AS n FROM incidents');
   if (n > 0) return;
   await db.task(async (t) => {

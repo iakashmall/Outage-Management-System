@@ -210,7 +210,7 @@ const page = () => `<!doctype html><meta charset=utf-8><title>Action.NET simulat
 <table><tr><th>Bay</th><th>OMS feeder</th><th>Breaker</th><th></th></tr>${bays.filter((b) => b.ss === 'HRD_03').map((b) => `<tr><td>${b.label}</td><td>${b.feeder || ''}</td><td class="${b.state === OPEN ? 'open' : ''}">${b.state === OPEN ? 'OPEN' : 'closed'}</td><td>
 <button onclick="go('trip?bay=${b.key}')">Trip</button><button onclick="go('reclose?bay=${b.key}')">Close</button>
 <button onclick="go('sag?bay=${b.key}&pct=70&sec=30')">Sag 70%</button><button onclick="go('swell?bay=${b.key}&pct=115&sec=120')">High V</button>
-<button onclick="go('overload?bay=${b.key}&x=1.6&sec=300')">Overload</button><button onclick="go('commfail?bay=${b.key}&sec=60')">Comm fail</button></td></tr>`).join('')}</table>
+<button onclick="go('overload?bay=${b.key}&x=2.5&sec=300')">Overload</button><button onclick="go('commfail?bay=${b.key}&sec=60')">Comm fail</button></td></tr>`).join('')}</table>
 <h3>Events</h3><pre>${events.slice(0, 20).map((e) => `${e.at}  ${e.msg}`).join('\n')}</pre>
 <script>function go(p){fetch('/'+p,{method:'POST'}).then(()=>setTimeout(()=>location.reload(),500))}</script>`;
 http.createServer((req, res) => {
