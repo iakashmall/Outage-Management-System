@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { OPCUAServer } from 'node-opcua-server';
 import { DataType, StatusCodes } from 'node-opcua-client';
 import { OPCUACertificateManager } from 'node-opcua-certificate-manager';
-import { startOpcuaLinks, stopOpcuaLinks, opcuaStatus, parseOpcuaConfig, valueToEvent, parseCsv, normalizeValue } from './opcuaLink.js';
+import { startOpcuaLinks, stopOpcuaLinks, opcuaStatus, parseOpcuaConfig, valueToEvent, parseCsv, normalizeValue, buildSamples, analogValue } from './opcuaLink.js';
 
 const PORT = 48401;
 // The client's certificate store: a throwaway folder, never backend/opcua-pki.
@@ -47,6 +47,10 @@ before(async () => {
   add('BINDAL.FDR1.CB', 'Boolean', false);   // closed
   add('BINDAL.FDR2.CB', 'Boolean', true);    // already open when the OMS connects
   add('GOVINDGARH.FDR4.DP', 'Int32', 2);     // double point: 1 open, 2 closed, 0 intermediate
+  add('BINDAL.FDR1.VR', 'Double', 6.35);     // kV phase-to-neutral
+  add('BINDAL.FDR1.VY', 'Double', 6.30);
+  add('BINDAL.FDR1.IR', 'Float', 180);       // A
+  add('BINDAL.FDR3.CB', 'Boolean', false);
   await server.start();
 });
 after(async () => {
@@ -204,4 +208,83 @@ test('no config file means no feed', async () => {
   const l = await startOpcuaLinks({ configPath: '/nonexistent/opcua.json', log: (m) => logs.push(m) });
   assert.equal(l.length, 0);
   assert.ok(logs.some((m) => m.includes('no OPC UA feed')));
+});
+
+test('analog config, values and samples', () => {
+  const { servers, errors } = parseOpcuaConfig({ servers: [{ name: 'A', endpoint: 'opc.tcp://h:4840', telemetryMs: 5000, tags: [
+    { nodeId: 'v1', kind: 'analog', feeder: 'Bindal F1', quantity: 'V_R', scale: 1000 },
+    { nodeId: 'i1', kind: 'analog', feeder: 'Bindal F1', quantity: 'i_r' },
+    { nodeId: 'x1', kind: 'analog', quantity: 'v_y' },
+    { nodeId: 'x2', kind: 'analog', feeder: 'F', quantity: 'mw' },
+    { nodeId: 'x3', kind: 'analog', feeder: 'Bindal F1', quantity: 'v_r' },
+    { nodeId: 'x4', kind: 'analog', feeder: 'G', quantity: 'v_b', scale: -1 },
+    { nodeId: 'x5', kind: 'meter' },
+  ] }] });
+  assert.equal(servers[0].telemetryMs, 5000);
+  assert.deepEqual(servers[0].analogs.map((a) => [a.nodeId, a.quantity, a.scale]), [['v1', 'v_r', 1000], ['i1', 'i_r', 1]]);
+  assert.equal(servers[0].tags.length, 0, 'analog-only server is valid');
+  assert.equal(errors.length, 5, errors.join('; '));
+  for (const m of [/x1: an analog needs a feeder/, /x2: quantity must be/, /x3: Bindal F1 v_r is listed twice/, /x4: scale/, /x5: kind/]) assert.ok(errors.some((e) => m.test(e)), String(m));
+
+  const good = { statusCode: StatusCodes.Good, value: { value: 6.35 } };
+  assert.equal(analogValue({ scale: 1000 }, good), 6350);
+  assert.equal(analogValue({ scale: 1 }, { statusCode: StatusCodes.Good, value: { value: -12 } }), 12, 'direction ignored');
+  assert.equal(analogValue({ scale: 1 }, { statusCode: StatusCodes.BadSensorFailure, value: { value: 1 } }), null);
+  assert.equal(analogValue({ scale: 1 }, { statusCode: StatusCodes.Good, value: { value: 'x' } }), null);
+
+  const analogs = [{ nodeId: 'v1', feeder: 'F1', quantity: 'v_r' }, { nodeId: 'i1', feeder: 'F1', quantity: 'i_r' }, { nodeId: 'v2', feeder: 'F2', quantity: 'v_r' }];
+  const now = Date.parse('2026-12-15T10:00:00Z');
+  const samples = buildSamples(analogs, new Map([['v1', { value: 6350, at: now }], ['i1', { value: 180, at: now - 99_000 }]]), now, 60_000);
+  assert.deepEqual(samples, [{ feeder: 'F1', ts: '2026-12-15T10:00:00.000Z', v_r: 6350, v_y: null, v_b: null, i_r: null, i_y: null, i_b: null, quality: 'GOOD', source: 'OPCUA' }],
+    'stale current left out, feeder with no value gives no sample');
+});
+
+test('analog values become feeder telemetry samples, a Bad value becomes missing', async () => {
+  await stopOpcuaLinks();
+  const batches = [];
+  await startOpcuaLinks({
+    log: () => {},
+    config: { servers: [{ name: 'Analogs', endpoint: `opc.tcp://127.0.0.1:${PORT}/ActionNET`, samplingMs: 100, telemetryMs: 1000, tags: [
+      { nodeId: 'ns=1;s=BINDAL.FDR1.VR', kind: 'analog', feeder: 'Bindal F1', quantity: 'v_r', scale: 1000 },
+      { nodeId: 'ns=1;s=BINDAL.FDR1.VY', kind: 'analog', feeder: 'Bindal F1', quantity: 'v_y', scale: 1000 },
+      { nodeId: 'ns=1;s=BINDAL.FDR1.IR', kind: 'analog', feeder: 'Bindal F1', quantity: 'i_r' },
+    ] }] },
+    ingest: async () => {},
+    storeSamples: async (b) => { batches.push(b); },
+  });
+  assert.ok(await until(() => batches.length >= 2, 20000), 'samples written every interval');
+  const s = batches.at(-1)[0];
+  assert.deepEqual([s.feeder, Math.round(s.v_r), Math.round(s.v_y), s.v_b, s.i_r, s.source], ['Bindal F1', 6350, 6300, null, 180, 'OPCUA'],
+    'unchanged values keep being written (OPC UA sends only changes)');
+  set('BINDAL.FDR1.IR', 'Float', 180, StatusCodes.BadSensorFailure);
+  assert.ok(await until(() => batches.at(-1)[0].i_r === null), 'a Bad current is written as missing');
+  const st = opcuaStatus().links[0];
+  assert.equal(st.analogs, 3);
+  assert.ok(st.samplesWritten >= 2 && st.badQualityTags === 1);
+  set('BINDAL.FDR1.IR', 'Float', 175);
+  await stopOpcuaLinks();
+});
+
+test('a trip is not lost while the database cannot store it', async () => {
+  await stopOpcuaLinks();
+  let down = true;
+  const stored = [];
+  await startOpcuaLinks({
+    log: () => {},
+    config: { servers: [{ name: 'Retry', endpoint: `opc.tcp://127.0.0.1:${PORT}/ActionNET`, samplingMs: 100, tags: [
+      { nodeId: 'ns=1;s=BINDAL.FDR3.CB', tag: 'BINDAL.FDR3.CB' }] }] },
+    ingest: async (b) => { if (down) throw new Error('database unavailable'); stored.push(b); },
+  });
+  assert.ok(await until(() => opcuaStatus().connected === 1, 20000));
+  await wait(500);
+  set('BINDAL.FDR3.CB', 'Boolean', true);
+  assert.ok(await until(() => opcuaStatus().links[0].events.retries >= 1), 'failed store is retried');
+  assert.equal(stored.length, 0);
+  set('BINDAL.FDR3.CB', 'Boolean', false);
+  await wait(300);
+  down = false;
+  assert.ok(await until(() => stored.length === 2, 10000), `trip and reclose stored once the database is back: ${stored.length}`);
+  assert.deepEqual(stored.map((b) => b.event), ['trip', 'reclose'], 'in order');
+  assert.equal(opcuaStatus().links[0].events.pending, 0);
+  await stopOpcuaLinks();
 });

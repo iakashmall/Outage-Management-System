@@ -1,5 +1,5 @@
 {
-  "_readme": "Live SCADA over OPC UA (e.g. Action.NET). Copy to opcua.json, fill in from the SCADA team's details, put the tag list in opcua-tags.csv (see opcua-tags.example.csv), set the password in backend/.env.deploy under the name in passwordEnv (never in this file), restart oms-backend. securityMode: None | Sign | SignAndEncrypt. securityPolicy: None | Basic256Sha256 | Aes128_Sha256_RsaOaep | Aes256_Sha256_RsaPss. openValues/closedValues: values meaning open (tripped) and closed; defaults true/1 and false/0; set both for double points (e.g. 1 open, 2 closed). The OMS only reads; it never writes a tag. See docs/OPCUA_CLIENT.md.",
+  "_readme": "Live SCADA over OPC UA (e.g. Action.NET). Copy to opcua.json, fill in from the SCADA team's details, put the tag list in opcua-tags.csv (see opcua-tags.example.csv), set the password in backend/.env.deploy under the name in passwordEnv (never in this file), restart oms-backend. securityMode: None | Sign | SignAndEncrypt. securityPolicy: None | Basic256Sha256 | Aes128_Sha256_RsaOaep | Aes256_Sha256_RsaPss. openValues/closedValues: values meaning open (tripped) and closed; defaults true/1 and false/0; set both for double points (e.g. 1 open, 2 closed). Analog rows (kind=analog, quantity v_r|v_y|v_b|i_r|i_y|i_b, scale) feed the feeder power-quality dashboard every telemetryMs. The OMS only reads; it never writes a tag. See docs/OPCUA_CLIENT.md.",
   "servers": [
     {
       "name": "Action.NET",
@@ -9,6 +9,7 @@
       "username": "oms_reader",
       "passwordEnv": "OPCUA_PASSWORD",
       "samplingMs": 500,
+      "telemetryMs": 10000,
       "tagsCsv": "opcua-tags.csv",
       "tags": [
         { "nodeId": "ns=2;s=BINDAL.FDR3.CB.STATUS", "tag": "BINDAL.FDR3.CB", "description": "11 kV feeder 3 breaker", "substation": "BINDAL", "feeder": "Bindal F3", "openValues": ["1"], "closedValues": ["0"], "customers": 1200 }
