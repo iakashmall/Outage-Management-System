@@ -1,10 +1,9 @@
 // Analytics.jsx — Enhanced OMS Analytics Dashboard
 // New features:
-//   • PFC Feeder KPIs: FVHI/FVHD/FVLI/FVLD/FCHI/FCHD/FCLI/FCLD/FVSM/FCSM/FVSV/FCSV/FMXV/FMNV/FMXC/FMNC/FLIF
-//   • Per-phase (R/Y/B/Total) values with _R/_Y/_B/_T suffix
-//   • Configurable time periods: daily/weekly/monthly/quarterly/yearly + user-defined
+//   • PFC feeder power-quality KPIs: the 'Feeder PQ KPIs (PFC)' tab (FeederKpiPanel, real
+//     feeder_telemetry data, its own period picker). The earlier sample tab with
+//     generated numbers was removed so no invented figures are shown.
 //   • SAIDI/SAIFI split: Planned / Unplanned / Total
-//   • Operator availability tracker — 3-shift mode
 //   • SMS gateway dispatch for linemen & officers
 //   • Escalation tracker (next-level if not restored in time)
 //   • Role-based view: Management / CE / Functional
@@ -23,82 +22,13 @@ import { useT, tOr, locale, t as tr } from '../lib/i18n.js';
 // ─────────────────────────────────────────────────────────────
 const MONTHS = ['Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec','Jan'];
 
-const PERIODS = [
-  { key: 'daily',     label: 'Today' },
-  { key: 'weekly',    label: 'This week' },
-  { key: 'monthly',   label: 'This month' },
-  { key: 'quarterly', label: 'This quarter' },
-  { key: 'yearly',    label: 'This year' },
-  { key: 'custom',    label: 'Custom range' },
-];
-
 const ROLES = [
   { key: 'management', label: 'Management' },
   { key: 'ce',         label: 'CE / SE' },
   { key: 'functional', label: 'Functional / AE' },
 ];
 
-const PHASES = ['R', 'Y', 'B', 'T'];
 
-const SHIFTS = [
-  { key: 'morning',   label: 'Morning',   time: '06:00–14:00' },
-  { key: 'afternoon', label: 'Afternoon', time: '14:00–22:00' },
-  { key: 'night',     label: 'Night',     time: '22:00–06:00' },
-];
-
-// ─────────────────────────────────────────────────────────────
-// Simulated feeder KPI data (production: replace with api.feederKPIs(feeder, period, from, to))
-// ─────────────────────────────────────────────────────────────
-function generateFeederKPIs(feederName, period) {
-  const seed = feederName ? feederName.charCodeAt(0) + feederName.length : 42;
-  const rng = (base, spread, s = seed) => +(base + (((s * 9301 + 49297) % 233280) / 233280) * spread).toFixed(2);
-
-  const phases = {};
-  PHASES.forEach((p, i) => {
-    const ps = seed + i * 17;
-    phases[p] = {
-      FVHI: Math.floor(rng(2, 8, ps)),
-      FVHD: Math.floor(rng(15, 120, ps + 1)),
-      FVLI: Math.floor(rng(1, 6, ps + 2)),
-      FVLD: Math.floor(rng(10, 90, ps + 3)),
-      FCHI: Math.floor(rng(3, 10, ps + 4)),
-      FCHD: Math.floor(rng(20, 150, ps + 5)),
-      FCLI: Math.floor(rng(1, 5, ps + 6)),
-      FCLD: Math.floor(rng(8, 60, ps + 7)),
-      FVSM: +rng(2.1, 8.5, ps + 8).toFixed(1),   // % sag
-      FCSM: +rng(1.8, 7.2, ps + 9).toFixed(1),
-      FVSV: Math.floor(rng(150, 800, ps + 10)),   // volt-minutes
-      FCSV: Math.floor(rng(100, 600, ps + 11)),   // amp-minutes
-      FMXV: +rng(103, 8, ps + 12).toFixed(1),    // % of nominal
-      FMNV: +rng(87, 8, ps + 13).toFixed(1),
-      FMXC: +rng(85, 30, ps + 14).toFixed(1),
-      FMNC: +rng(15, 25, ps + 15).toFixed(1),
-    };
-  });
-  // FLIF is a single RYB value (no per-phase breakdown per spec item q)
-  const loadMax = Math.max(phases.R.FMXC, phases.Y.FMXC, phases.B.FMXC);
-  const loadMin = Math.min(phases.R.FMNC, phases.Y.FMNC, phases.B.FMNC) || 1;
-  const FLIF = +((loadMax / loadMin) * 100).toFixed(1);
-
-  return { phases, FLIF };
-}
-
-// ─────────────────────────────────────────────────────────────
-// Simulated operator availability (production: replace with api.operatorAvailability())
-// ─────────────────────────────────────────────────────────────
-const SAMPLE_OPERATORS = [
-  { id: 1, name: 'Ravi Kumar',       role: 'SCADA Operator',    shift: 'morning',   status: 'on_duty',   zone: 'Haridwar' },
-  { id: 2, name: 'Priya Sharma',     role: 'OMS Dispatcher',    shift: 'morning',   status: 'on_duty',   zone: 'Haridwar' },
-  { id: 3, name: 'Anil Verma',       role: 'SCADA Operator',    shift: 'afternoon', status: 'standby',   zone: 'Rishikesh' },
-  { id: 4, name: 'Sunita Rawat',     role: 'OMS Dispatcher',    shift: 'afternoon', status: 'on_duty',   zone: 'Rishikesh' },
-  { id: 5, name: 'Deepak Singh',     role: 'Control Engineer',  shift: 'night',     status: 'on_duty',   zone: 'Dehradun' },
-  { id: 6, name: 'Meena Bisht',      role: 'SCADA Operator',    shift: 'night',     status: 'on_leave',  zone: 'Dehradun' },
-  { id: 7, name: 'Rajesh Negi',      role: 'Field Coordinator', shift: 'morning',   status: 'on_duty',   zone: 'Haridwar' },
-  { id: 8, name: 'Kavita Pandey',    role: 'Field Coordinator', shift: 'afternoon', status: 'on_duty',   zone: 'Rishikesh' },
-  { id: 9, name: 'Vikram Joshi',     role: 'Field Coordinator', shift: 'night',     status: 'standby',   zone: 'Dehradun' },
-];
-
-// Simulated SMS/escalation data
 // SMS log status / kind display (FR-OMS-021). 'logged' = recorded but no SMS
 // gateway is configured yet (SMS_DRIVER=console on the backend).
 const SMS_STATUS = {
@@ -111,49 +41,6 @@ const SMS_KIND = { feeder_manager: ['FEEDER MGR', '#b4235a'], escalation: ['ESCA
 const fmtMinutes = (m) => (m < 60 ? tr('an.fmtM', { m }) : m < 1440 ? tr('an.fmtHM', { h: Math.floor(m / 60), m: m % 60 }) : tr('an.fmtDH', { d: Math.floor(m / 1440), h: Math.floor((m % 1440) / 60) }));
 const fmtTs = (ts) => new Date(ts).toLocaleString(locale(), { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
 const EMPTY_SMS = { recipient: '', phone: '', message: '', feeder: '', incidentId: '' };
-
-// ─────────────────────────────────────────────────────────────
-// KPI metadata registry
-// ─────────────────────────────────────────────────────────────
-const KPI_META = [
-  { key: 'FVHI', label: 'Voltage High Incidents',  unit: 'Nos',           phases: true,  group: 'voltage_events' },
-  { key: 'FVHD', label: 'Voltage High Duration',   unit: 'min',           phases: true,  group: 'voltage_events' },
-  { key: 'FVLI', label: 'Voltage Low Incidents',   unit: 'Nos',           phases: true,  group: 'voltage_events' },
-  { key: 'FVLD', label: 'Voltage Low Duration',    unit: 'min',           phases: true,  group: 'voltage_events' },
-  { key: 'FCHI', label: 'Current High Incidents',  unit: 'Nos',           phases: true,  group: 'current_events' },
-  { key: 'FCHD', label: 'Current High Duration',   unit: 'min',           phases: true,  group: 'current_events' },
-  { key: 'FCLI', label: 'Current Low Incidents',   unit: 'Nos',           phases: true,  group: 'current_events' },
-  { key: 'FCLD', label: 'Current Low Duration',    unit: 'min',           phases: true,  group: 'current_events' },
-  { key: 'FVSM', label: 'Voltage Sag Magnitude',   unit: '% of nominal',  phases: true,  group: 'sag_stress' },
-  { key: 'FCSM', label: 'Current Sag Magnitude',   unit: '% of nominal',  phases: true,  group: 'sag_stress' },
-  { key: 'FVSV', label: 'Voltage Stress Value',    unit: 'V·min',         phases: true,  group: 'sag_stress' },
-  { key: 'FCSV', label: 'Current Stress Value',    unit: 'A·min',         phases: true,  group: 'sag_stress' },
-  { key: 'FMXV', label: 'Feeder Max Voltage',      unit: '% nominal',     phases: true,  group: 'extremes' },
-  { key: 'FMNV', label: 'Feeder Min Voltage',      unit: '% nominal',     phases: true,  group: 'extremes' },
-  { key: 'FMXC', label: 'Feeder Max Current',      unit: '% rated',       phases: true,  group: 'extremes' },
-  { key: 'FMNC', label: 'Feeder Min Current',      unit: '% rated',       phases: true,  group: 'extremes' },
-  { key: 'FLIF', label: 'Load Imbalance Factor',   unit: '% (RYB)',       phases: false, group: 'imbalance' },
-];
-
-const KPI_GROUPS = {
-  voltage_events: { label: 'Voltage Events', color: '#0a5de4' },
-  current_events: { label: 'Current Events', color: '#9a580b' },
-  sag_stress:     { label: 'Sag & Stress',   color: '#8b5cf6' },
-  extremes:       { label: 'Extremes',       color: '#0fb39d' },
-  imbalance:      { label: 'Imbalance',      color: '#c4271b' },
-};
-
-// Threshold for colour-coding
-function kpiStatus(key, val) {
-  if (key === 'FVHI' || key === 'FVLI') return val > 5 ? 'warn' : val > 2 ? 'med' : 'ok';
-  if (key === 'FCHI' || key === 'FCLI') return val > 8 ? 'warn' : val > 4 ? 'med' : 'ok';
-  if (key === 'FVHD' || key === 'FVLD' || key === 'FCHD' || key === 'FCLD') return val > 100 ? 'warn' : val > 50 ? 'med' : 'ok';
-  if (key === 'FVSM' || key === 'FCSM') return val > 7 ? 'warn' : val > 4 ? 'med' : 'ok';
-  if (key === 'FMXV') return val > 110 ? 'warn' : val > 106 ? 'med' : 'ok';
-  if (key === 'FMNV') return val < 85 ? 'warn' : val < 90 ? 'med' : 'ok';
-  if (key === 'FLIF') return val > 150 ? 'warn' : val > 120 ? 'med' : 'ok';
-  return 'ok';
-}
 
 // ─────────────────────────────────────────────────────────────
 // Small chart: Sparkbars
@@ -191,47 +78,10 @@ function Sparkbars({ data }) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Phase badge
-// ─────────────────────────────────────────────────────────────
-const PHASE_COLORS = { R: '#c4271b', Y: '#83640e', B: '#0a5de4', T: '#177648' };
-function PhasePill({ ph }) {
-  return (
-    <span style={{
-      display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-      width: 22, height: 22, borderRadius: 4, fontSize: 11, fontWeight: 700,
-      background: PHASE_COLORS[ph] + '22', color: PHASE_COLORS[ph], border: `1px solid ${PHASE_COLORS[ph]}44`,
-    }}>{ph}</span>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────
-// Status dot
-// ─────────────────────────────────────────────────────────────
-function StatusDot({ s }) {
-  const c = { on_duty: '#177648', standby: '#83640e', on_leave: '#9fb0c4', off: '#9fb0c4' }[s] || '#9fb0c4';
-  return <span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: c, flexShrink: 0 }} />;
-}
-
-// ─────────────────────────────────────────────────────────────
-// KPI value cell with colour coding
-// ─────────────────────────────────────────────────────────────
-function KPICell({ kpiKey, value, unit }) {
-  const st = kpiStatus(kpiKey, value);
-  const c = { warn: '#c4271b', med: '#9a580b', ok: 'var(--fg)' }[st];
-  return (
-    <td style={{ color: c, fontWeight: st !== 'ok' ? 600 : 400, fontVariantNumeric: 'tabular-nums', fontSize: 13 }}>
-      {value}<span style={{ fontSize: 10, color: 'var(--muted)', marginLeft: 2 }}>{unit}</span>
-    </td>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────
 // Main component
 // ─────────────────────────────────────────────────────────────
 export default function Analytics() {
   const { t } = useT();
-  const kpiLabel = (k) => t(`an.kpi.${k}`);
-  const unitLabel = (u) => tOr(`an.unit.${u}`, u);
   const feederLabel = (f) => (f === 'All feeders' ? t('an.allFeeders') : f);
   const [ind, setInd] = useState(null);
   const [monthly, setMonthly] = useState([]);
@@ -243,21 +93,14 @@ export default function Analytics() {
   const [drillZone, setDrillZone] = useState(null);
 
   // New state
-  const [activeTab, setActiveTab] = useState('kpi');
+  const [activeTab, setActiveTab] = useState('daily');
   const viewStripRef = useRef(null);
   const openView = (k) => { setActiveTab(k); focusAfter(viewStripRef.current); };
   const [role, setRole] = useState('management');
-  const [period, setPeriod] = useState('monthly');
-  const [customFrom, setCustomFrom] = useState('');
-  const [customTo, setCustomTo] = useState('');
-  const [selectedFeeder, setSelectedFeeder] = useState('All feeders');
-  const [activePhase, setActivePhase] = useState('T');
-  const [activeKpiGroup, setActiveKpiGroup] = useState('voltage_events');
   const [smsLog, setSmsLog] = useState([]);
   const [smsDriver, setSmsDriver] = useState('');
   const [escalations, setEscalations] = useState([]);
   const [smsSending, setSmsSending] = useState(false);
-  const [operators] = useState(SAMPLE_OPERATORS);
   const [smsComposeOpen, setSmsComposeOpen] = useState(false);
   const [smsDraft, setSmsDraft] = useState(EMPTY_SMS);
 
@@ -287,10 +130,6 @@ export default function Analytics() {
 
   const feederList = useMemo(() => ['All feeders', ...feeders.map(f => f.feeder)], [feeders]);
 
-  const feederKPIs = useMemo(() => {
-    return generateFeederKPIs(selectedFeeder === 'All feeders' ? '' : selectedFeeder, period);
-  }, [selectedFeeder, period]);
-
   // SAIDI/SAIFI split
   const saidiPlanned = ind?.planned?.saidi ?? 0;
   const saifiPlanned = ind?.planned?.saifi ?? 0;
@@ -300,13 +139,6 @@ export default function Analytics() {
   const saifiTotal = +(saifiPlanned + saidiUnplanned / (ind?.caidi || 1)).toFixed(3);
 
   // Operator shift summary
-  const shiftSummary = useMemo(() => SHIFTS.map(s => ({
-    ...s,
-    operators: operators.filter(o => o.shift === s.key),
-    onDuty: operators.filter(o => o.shift === s.key && o.status === 'on_duty').length,
-    standby: operators.filter(o => o.shift === s.key && o.status === 'standby').length,
-    onLeave: operators.filter(o => o.shift === s.key && o.status === 'on_leave').length,
-  })), [operators]);
 
   const loadSms = useCallback(() => {
     api.smsLog().then((d) => { setSmsLog(d.rows); setSmsDriver(d.driver); }).catch(() => {});
@@ -346,10 +178,8 @@ export default function Analytics() {
     { key: 'daily',      label: t('an.tab.daily'), show: true },
     { key: 'reports',    label: t('an.tab.reports'), show: true },
     { key: 'builder',    label: t('an.tab.builder'), show: true },
-    { key: 'kpi',        label: t('an.tab.kpi'), show: true },
     { key: 'saidi',      label: t('an.tab.saidi'), show: true },
     { key: 'sms',        label: t('an.tab.sms'), show: true },
-    { key: 'operators',  label: t('an.tab.operators'), show: true },
     { key: 'feeders',    label: t('an.tab.feeders'), show: showCE || showFunctional },
     { key: 'mttr',       label: t('an.tab.mttr'), show: showManagement },
     { key: 'sla',        label: t('an.tab.sla'), show: showManagement },
@@ -360,7 +190,7 @@ export default function Analytics() {
 
   // Make sure active tab is valid for current role
   useEffect(() => {
-    if (!TABS.find(t => t.key === activeTab)) setActiveTab(TABS[0]?.key || 'kpi');
+    if (!TABS.find(t => t.key === activeTab)) setActiveTab(TABS[0]?.key || 'daily');
   }, [role]);
 
   return (
@@ -394,26 +224,6 @@ export default function Analytics() {
           </div>
         </div>
 
-        {/* Period selector */}
-        <div role="group" aria-label={t('an.periodAria')} style={{ display: 'flex', gap: 6, marginTop: 14, flexWrap: 'wrap', alignItems: 'center' }}>
-          {PERIODS.map(p => (
-            <button key={p.key} aria-pressed={period === p.key} onClick={() => setPeriod(p.key)} style={{
-              padding: '4px 12px', border: `1.5px solid ${period === p.key ? '#0a5de4' : 'var(--line-2)'}`,
-              borderRadius: 20, fontSize: 12, fontWeight: period === p.key ? 600 : 400,
-              background: period === p.key ? '#0a5de420' : 'transparent',
-              color: period === p.key ? '#0a5de4' : 'var(--fg)', cursor: 'pointer',
-            }}>{t(`an.period.${p.key}`)}</button>
-          ))}
-          {period === 'custom' && (
-            <>
-              <input type="date" value={customFrom} onChange={e => setCustomFrom(e.target.value)}
-                style={{ padding: '3px 8px', border: '1px solid var(--line-2)', borderRadius: 6, fontSize: 12 }} />
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>{t('an.to')}</span>
-              <input type="date" value={customTo} onChange={e => setCustomTo(e.target.value)}
-                style={{ padding: '3px 8px', border: '1px solid var(--line-2)', borderRadius: 6, fontSize: 12 }} />
-            </>
-          )}
-        </div>
       </div>
 
       {/* ── Summary KPI strip ── */}
@@ -465,136 +275,6 @@ export default function Analytics() {
       {/* ══════════════════════════════════════════════════════
           TAB: PFC Feeder KPIs
       ══════════════════════════════════════════════════════ */}
-      {activeTab === 'kpi' && (
-        <div>
-          <div style={{ display: 'flex', gap: 10, marginBottom: 14, flexWrap: 'wrap', alignItems: 'center' }}>
-            {/* Feeder selector */}
-            <select aria-label={t('col.feeder')} value={selectedFeeder} onChange={e => setSelectedFeeder(e.target.value)}
-              style={{ padding: '6px 12px', border: '1px solid var(--line-2)', borderRadius: 6, fontSize: 13, background: 'var(--surface)' }}>
-              {feederList.map(f => <option key={f} value={f}>{feederLabel(f)}</option>)}
-            </select>
-
-            {/* Phase selector */}
-            <div role="group" aria-label={t('an.phaseAria')} style={{ display: 'flex', gap: 4 }}>
-              {PHASES.map(ph => (
-                <button key={ph} aria-pressed={activePhase === ph} onClick={() => setActivePhase(ph)} style={{
-                  width: 32, height: 32, borderRadius: 6, border: `2px solid ${activePhase === ph ? PHASE_COLORS[ph] : 'var(--line-2)'}`,
-                  background: activePhase === ph ? PHASE_COLORS[ph] + '22' : 'var(--surface)',
-                  fontWeight: 700, fontSize: 12, cursor: 'pointer', color: activePhase === ph ? PHASE_COLORS[ph] : 'var(--muted)',
-                }}>{ph}</button>
-              ))}
-            </div>
-
-            {/* Group filter */}
-            <div role="group" aria-label={t('an.kpiGroupAria')} style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-              {Object.entries(KPI_GROUPS).map(([gk, gv]) => (
-                <button key={gk} aria-pressed={activeKpiGroup === gk} onClick={() => setActiveKpiGroup(gk)} style={{
-                  padding: '4px 10px', borderRadius: 16, fontSize: 11, fontWeight: 600, cursor: 'pointer',
-                  border: `1.5px solid ${activeKpiGroup === gk ? gv.color : 'var(--line-2)'}`,
-                  background: activeKpiGroup === gk ? gv.color + '18' : 'transparent',
-                  color: activeKpiGroup === gk ? gv.color : 'var(--muted)',
-                }}>{t(`an.grp.${gk}`)}</button>
-              ))}
-            </div>
-          </div>
-
-          {/* KPI cards for current phase + group */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 12, marginBottom: 20 }}>
-            {KPI_META.filter(k => k.group === activeKpiGroup).map(meta => {
-              if (!meta.phases && meta.key === 'FLIF') {
-                const st = kpiStatus('FLIF', feederKPIs.FLIF);
-                const c = { warn: '#c4271b', med: '#9a580b', ok: '#177648' }[st];
-                return (
-                  <div key={meta.key} style={{
-                    background: 'var(--surface)', border: `1px solid ${c}44`, borderRadius: 10, padding: '14px 16px',
-                    borderLeft: `3px solid ${c}`,
-                  }}>
-                    <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--muted)', marginBottom: 6 }}>FLIF · {kpiLabel(meta.key)}</div>
-                    <div style={{ fontSize: 26, fontWeight: 800, color: c }}>
-                      {feederKPIs.FLIF}<span style={{ fontSize: 12, color: 'var(--muted)', marginLeft: 3 }}>{unitLabel(meta.unit)}</span>
-                    </div>
-                    <div style={{ fontSize: 10, color: 'var(--muted)', marginTop: 4 }}>{t('an.flifHint')}</div>
-                  </div>
-                );
-              }
-              const val = feederKPIs.phases?.[activePhase]?.[meta.key];
-              const st = kpiStatus(meta.key, val);
-              const c = { warn: '#c4271b', med: '#9a580b', ok: '#177648' }[st];
-              const gc = KPI_GROUPS[meta.group]?.color || '#0a5de4';
-              return (
-                <div key={meta.key} style={{
-                  background: 'var(--surface)', border: `1px solid var(--line-2)`, borderRadius: 10, padding: '14px 16px',
-                  borderLeft: `3px solid ${gc}`,
-                }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                    <span style={{ fontSize: 11, fontWeight: 700, color: gc }}>{meta.key}_{activePhase}</span>
-                    <PhasePill ph={activePhase} />
-                  </div>
-                  <div style={{ fontSize: 24, fontWeight: 800, color: c, fontVariantNumeric: 'tabular-nums', lineHeight: 1.1 }}>
-                    {val ?? '—'}<span style={{ fontSize: 11, color: 'var(--muted)', marginLeft: 3 }}>{unitLabel(meta.unit)}</span>
-                  </div>
-                  <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>{kpiLabel(meta.key)}</div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Full phase × KPI table */}
-          <div className="card">
-            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--line-2)', fontWeight: 700, fontSize: 14 }}>
-              {t('an.allPhases')} — {t(`an.grp.${activeKpiGroup}`)} · {feederLabel(selectedFeeder)}
-            </div>
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-                <thead>
-                  <tr style={{ background: 'var(--surface-2, #f5f7fb)' }}>
-                    <th style={{ padding: '10px 14px', textAlign: 'left', fontWeight: 600, fontSize: 12, borderBottom: '1px solid var(--line-2)' }}>{t('an.kpiCol')}</th>
-                    <th style={{ padding: '10px 14px', textAlign: 'left', fontWeight: 600, fontSize: 12, borderBottom: '1px solid var(--line-2)', color: 'var(--muted)' }}>{t('an.unitCol')}</th>
-                    {PHASES.map(ph => (
-                      <th key={ph} style={{ padding: '10px 14px', textAlign: 'right', fontWeight: 700, fontSize: 12, borderBottom: '1px solid var(--line-2)', color: PHASE_COLORS[ph] }}>
-                        {ph === 'T' ? `∑ ${t('an.total')}` : t('an.phaseN', { ph })}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {KPI_META.filter(k => k.group === activeKpiGroup && k.phases).map((meta, ri) => (
-                    <tr key={meta.key} style={{ background: ri % 2 === 0 ? 'transparent' : 'var(--surface-2, #f8fafc)' }}>
-                      <td style={{ padding: '9px 14px', fontWeight: 600, fontSize: 12 }}>
-                        <span style={{ color: KPI_GROUPS[meta.group]?.color }}>{meta.key}</span>
-                        <span style={{ color: 'var(--muted)', fontWeight: 400, marginLeft: 6 }}>{kpiLabel(meta.key)}</span>
-                      </td>
-                      <td style={{ padding: '9px 14px', color: 'var(--muted)', fontSize: 11 }}>{unitLabel(meta.unit)}</td>
-                      {PHASES.map(ph => (
-                        <td key={ph} style={{ padding: '9px 14px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                          {(() => {
-                            const val = feederKPIs.phases?.[ph]?.[meta.key];
-                            const st = kpiStatus(meta.key, val);
-                            const c = { warn: '#c4271b', med: '#9a580b', ok: 'var(--fg)' }[st];
-                            return <span style={{ color: c, fontWeight: st !== 'ok' ? 700 : 400 }}>{val}</span>;
-                          })()}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-                  {activeKpiGroup === 'imbalance' && (
-                    <tr>
-                      <td style={{ padding: '9px 14px', fontWeight: 600, fontSize: 12 }}>
-                        <span style={{ color: '#c4271b' }}>FLIF</span>
-                        <span style={{ color: 'var(--muted)', fontWeight: 400, marginLeft: 6 }}>{kpiLabel('FLIF')}</span>
-                      </td>
-                      <td style={{ padding: '9px 14px', color: 'var(--muted)', fontSize: 11 }}>{unitLabel('% (RYB)')}</td>
-                      <td colSpan={4} style={{ padding: '9px 14px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: kpiStatus('FLIF', feederKPIs.FLIF) === 'warn' ? '#c4271b' : 'var(--fg)' }}>
-                        {feederKPIs.FLIF}
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ══════════════════════════════════════════════════════
           TAB: SAIDI / SAIFI split
@@ -821,79 +501,6 @@ export default function Analytics() {
       {/* ══════════════════════════════════════════════════════
           TAB: Operator Availability (3-shift)
       ══════════════════════════════════════════════════════ */}
-      {activeTab === 'operators' && (
-        <div style={{ display: 'grid', gap: 16 }}>
-          {/* Shift summary */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 14 }}>
-            {shiftSummary.map(sh => (
-              <div key={sh.key} style={{ background: 'var(--surface)', border: '1px solid var(--line-2)', borderRadius: 12, padding: '16px 18px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 14 }}>{t('an.shiftN', { s: t(`an.shift.${sh.key}`) })}</div>
-                    <div style={{ fontSize: 11, color: 'var(--muted)' }}>{sh.time}</div>
-                  </div>
-                  <div style={{ fontSize: 24, fontWeight: 800 }}>{sh.operators.length}</div>
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 10, background: '#17764822', color: '#177648', fontWeight: 600 }}>
-                    {t('an.nOnDuty', { n: sh.onDuty })}
-                  </span>
-                  {sh.standby > 0 && (
-                    <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 10, background: '#83640e22', color: '#83640e', fontWeight: 600 }}>
-                      {t('an.nStandby', { n: sh.standby })}
-                    </span>
-                  )}
-                  {sh.onLeave > 0 && (
-                    <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 10, background: 'var(--faint)', color: 'var(--muted)', fontWeight: 600 }}>
-                      {t('an.nLeave', { n: sh.onLeave })}
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* Operator roster */}
-          <div className="card">
-            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--line-2)' }}>
-              <h3 style={{ margin: 0, fontSize: 14 }}>{t('an.roster')}</h3>
-            </div>
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
-                <thead>
-                  <tr style={{ background: 'var(--surface-2, #f5f7fb)' }}>
-                    {['', t('an.h.name'), t('an.h.role'), t('an.h.shift'), t('an.h.shiftTime'), t('col.zone'), t('col.status')].map(h => (
-                      <th key={h} style={{ padding: '9px 14px', textAlign: 'left', fontWeight: 600, fontSize: 12, borderBottom: '1px solid var(--line-2)' }}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {operators.map((op, i) => {
-                    const sh = SHIFTS.find(s => s.key === op.shift);
-                    const statusLabel = tOr(`an.op.${op.status}`, op.status);
-                    const statusColor = { on_duty: '#177648', standby: '#83640e', on_leave: 'var(--muted)', off: 'var(--muted)' }[op.status] || 'var(--muted)';
-                    return (
-                      <tr key={op.id} style={{ background: i % 2 ? 'var(--surface-2, #f8fafc)' : 'transparent', borderBottom: '1px solid var(--line-2)' }}>
-                        <td style={{ padding: '9px 14px' }}><StatusDot s={op.status} /></td>
-                        <td style={{ padding: '9px 14px', fontWeight: 600 }}>{op.name}</td>
-                        <td style={{ padding: '9px 14px', color: 'var(--muted)', fontSize: 12 }}>{tOr(`an.oprole.${op.role}`, op.role)}</td>
-                        <td style={{ padding: '9px 14px' }}>
-                          <span style={{ fontSize: 11, fontWeight: 600, padding: '2px 7px', borderRadius: 10, background: 'var(--faint)' }}>{sh && t(`an.shift.${sh.key}`)}</span>
-                        </td>
-                        <td style={{ padding: '9px 14px', fontSize: 12, color: 'var(--muted)', fontFamily: 'monospace' }}>{sh?.time}</td>
-                        <td style={{ padding: '9px 14px', fontSize: 12 }}>{op.zone}</td>
-                        <td style={{ padding: '9px 14px' }}>
-                          <span style={{ fontSize: 12, fontWeight: 700, color: statusColor }}>{statusLabel}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ══════════════════════════════════════════════════════
           TAB: Feeder breakdown (CE / Functional only)

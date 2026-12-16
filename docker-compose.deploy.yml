@@ -107,6 +107,7 @@ services:
       CUSTOMERS_SERVED_CONFIRMED: "false"  # set "true" once the utility supplies the real customer count
       ENABLE_SIMULATORS: "false"   # keep off: /complaints/simulate and /scada/simulate answer 404
       SIMULATOR: "off"   # the simulator mixes fake crew GPS, alarms and calls into real data
+      SEED_DEMO: "false"   # never insert the demo incidents/crews, even into an empty database
       # Built-in DNP3 test RTU for testing the live feed without hardware (with backend/config/dnp3.test.json).
       # Leave empty in production: OMS_DNP3_TEST_PORT=20000 docker compose ... up -d oms-backend
       DNP3_TEST_OUTSTATION_PORT: ${OMS_DNP3_TEST_PORT:-}

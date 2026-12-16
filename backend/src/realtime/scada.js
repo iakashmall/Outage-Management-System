@@ -125,9 +125,28 @@ async function linkEquipment(t, incidentId, loc) {
 // Pull lat/lon out of a SCADA event if it carries them; otherwise fall back to
 // resolving from the tag's asset. Real SCADA points are geo-tagged; the
 // simulator's tags aren't, so we tolerate both.
-function locateFromEvent(evt) {
+export function locateFromEvent(evt) {
   if (typeof evt.lat === 'number' && typeof evt.lon === 'number') {
-    return { ...resolveAsset(evt.lat, evt.lon), lat: evt.lat, lon: evt.lon };
+    const near = resolveAsset(evt.lat, evt.lon);
+    // A sender that names the feeder or substation (a SCADA tag list does)
+    // knows which breaker tripped: that identity wins, and lat/lon only place
+    // the incident on the map. The nearest transformer is a guess that can
+    // belong to another substation next door, so it is used only when the
+    // event names nothing, and its transformer only when it is on the named feeder.
+    if (evt.feeder || evt.substation) {
+      const sameFeeder = !!evt.feeder && near.feeder === evt.feeder;
+      return {
+        ...near,
+        dt_id: sameFeeder ? near.dt_id : null,
+        dt_name: sameFeeder ? near.dt_name : null,
+        distance_km: sameFeeder ? near.distance_km : null,
+        feeder: evt.feeder || null,
+        substation: evt.substation || (sameFeeder ? near.substation : null),
+        substation_code: sameFeeder || !evt.substation ? near.substation_code : null,
+        lat: evt.lat, lon: evt.lon,
+      };
+    }
+    return { ...near, lat: evt.lat, lon: evt.lon };
   }
   // Tag shape like "DEHRA.SE01.T2.MW" follows SUBSTATION.FEEDER.DEVICE.SIGNAL.
   // Without coordinates we can't geo-resolve, so we read the asset identity
@@ -290,7 +309,9 @@ export async function handleScadaEvent(evt, { cx = db, deferEffects = false } = 
   // Canonical feeder / substation (G9): a tag feeder ("DEHRA.FDR7") resolves
   // to its network code through the identity tables, or stays unknown.
   const located = await locate(evt);
-  const scope = await resolveScope(located);
+  // rawFeeder only for a feeder the tag list names; a feeder guessed from the
+  // tag text keeps falling back to the substation (G9).
+  const scope = await resolveScope(located, undefined, { rawFeeder: !!evt.feeder });
   const loc = { ...located, feeder: scope.feeder, substation: scope.substation, scope };
   const prediction = await predictDownstream({ feeder: loc.feeder, cim_mrid: evt.cim_mrid });
   prediction.customers_source = typeof evt.customers === 'number' ? 'event' : 'estimated';
@@ -320,7 +341,7 @@ export const scadaGroupKey = (evt) => {
 export async function handleScadaBatch(evts, t) {
   await Promise.all(evts.filter((e) => e.tag).map((e) => setTag(e.tag, e.limit_val ?? e.value ?? e.condition, e.quality || 'GOOD')));
   const located = { ...locateFromEvent(evts[0]), equipment: null };
-  const scope = await resolveScope(located, t);
+  const scope = await resolveScope(located, t, { rawFeeder: !!evts[0].feeder });
   const loc = { ...located, feeder: scope.feeder, substation: scope.substation, scope };
   const prediction = await predictDownstream({ feeder: loc.feeder });
   prediction.customers_source = typeof evts[0].customers === 'number' ? 'event' : 'estimated';
@@ -411,6 +432,7 @@ async function scadaTripTx(t, evt, loc, prediction) {
       zone: loc.substation || null,
       feeder: loc.feeder || null,
       substation: loc.substation || null,
+      scope_feeder_key: loc.scope?.feederKey?.startsWith('RAW:') ? loc.scope.feederKey : null,
       customers: incCustomers,
       cause: `SCADA ${evt.condition} on ${evt.tag || key}`,
       lat: loc.lat,

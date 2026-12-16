@@ -787,6 +787,10 @@ async function runMigrations(cx) {
   // migrates, and gets the FK on the first boot after it is applied.
   await cx.none(`
     ALTER TABLE incidents ADD COLUMN IF NOT EXISTS tripped_equipment_id BIGINT;
+    -- 'RAW:<name>' when a SCADA trip named a feeder that is not in the network
+    -- model (an unmodelled bay): that incident then stays its own feeder scope
+    -- and does not absorb other feeders' trips as a substation-wide one would.
+    ALTER TABLE incidents ADD COLUMN IF NOT EXISTS scope_feeder_key TEXT;
     DO $$
     BEGIN
       IF to_regclass('network.conducting_equipment') IS NOT NULL

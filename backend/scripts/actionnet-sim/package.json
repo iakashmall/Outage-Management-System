@@ -1,0 +1,11 @@
+{
+  "name": "actionnet-sim",
+  "private": true,
+  "description": "Action.NET OPC UA simulator for testing the OMS OPC UA client (test only)",
+  "type": "module",
+  "dependencies": {
+    "node-opcua-server": "^2.195.0",
+    "node-opcua-client": "^2.195.0",
+    "node-opcua-certificate-manager": "^2.195.0"
+  }
+}

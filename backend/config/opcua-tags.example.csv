@@ -1,4 +1,6 @@
-nodeId,tag,description,substation,feeder,openValues,closedValues,customers,cim_mrid,lat,lon
-ns=2;s=BINDAL.FDR1.CB.STATUS,BINDAL.FDR1.CB,11 kV feeder 1 breaker,BINDAL,Bindal F1,1,0,850,,,
-ns=2;s=BINDAL.FDR2.CB.STATUS,BINDAL.FDR2.CB,11 kV feeder 2 breaker,BINDAL,Bindal F2,true,false,,,,
-ns=2;s=GOVINDGARH.FDR4.CB.DP,GOVINDGARH.FDR4.CB,11 kV feeder 4 breaker (double point),GOVINDGARH,Govindgarh F4,1,2,400,,30.3165,78.0322
+nodeId,tag,description,substation,feeder,openValues,closedValues,customers,cim_mrid,lat,lon,kind,quantity,scale
+ns=2;s=BINDAL.FDR1.CB.STATUS,BINDAL.FDR1.CB,11 kV feeder 1 breaker,BINDAL,Bindal F1,1,0,850,,,,,,
+ns=2;s=BINDAL.FDR2.CB.STATUS,BINDAL.FDR2.CB,11 kV feeder 2 breaker,BINDAL,Bindal F2,true,false,,,,,,,
+ns=2;s=GOVINDGARH.FDR4.CB.DP,GOVINDGARH.FDR4.CB,11 kV feeder 4 breaker (double point),GOVINDGARH,Govindgarh F4,1,2,400,,30.3165,78.0322,,,
+ns=2;s=BINDAL.FDR1.VR,BINDAL.FDR1.VR,Feeder 1 R phase voltage (kV),BINDAL,Bindal F1,,,,,,,analog,v_r,1000
+ns=2;s=BINDAL.FDR1.IR,BINDAL.FDR1.IR,Feeder 1 R phase current (A),BINDAL,Bindal F1,,,,,,,analog,i_r,1
