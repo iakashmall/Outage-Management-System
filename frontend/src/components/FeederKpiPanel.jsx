@@ -463,6 +463,10 @@ function KpiHierarchy({ feeders, defs, phase, params, onOpenFeeder, onScope }) {
   // Time series of the children of the current scope. Tagged with the scope
   // it was fetched for: right after a drill, the previous scope's data (a
   // different shape) must not be read for the new one.
+  // Refetch the trends every minute (the server caches today's KPIs for 60 s), so a
+  // sag or overload during the day appears without reloading the page, as the totals do.
+  const [tick, setTick] = useState(0);
+  useEffect(() => { const id = setInterval(() => setTick((n) => n + 1), 60000); return () => clearInterval(id); }, []);
   const scope = `${params.period}|${params.date}|${params.from}|${params.to}|${sub}|${fdr}`;
   const series = loaded?.scope === scope ? loaded.data : null;
   useEffect(() => {
@@ -475,7 +479,7 @@ function KpiHierarchy({ feeders, defs, phase, params, onOpenFeeder, onScope }) {
     req.then((d) => { if (live) setLoaded({ scope, data: d }); })
       .catch(() => live && setLoaded({ scope, data: { labels: [], children: [], phasePoints: [] } }));
     return () => { live = false; };
-  }, [params, sub, fdr]);
+  }, [params, sub, fdr, tick]);
 
   const childName = t(`fk.ch.${level}`);
   const scopeValue = (d) => (level === 'phase'
