@@ -5,6 +5,7 @@ import { useT } from '../lib/i18n.js';
 import FeederRatingsCard from '../components/FeederRatingsCard.jsx';
 import FeederManagersCard from '../components/FeederManagersCard.jsx';
 import UptimeCard from '../components/UptimeCard.jsx';
+import ScadaConnectionCard from '../components/ScadaConnectionCard.jsx';
 
 export default function Admin() {
   const { t } = useT();
@@ -24,6 +25,7 @@ export default function Admin() {
         </div>
       </div>
 
+      <ScadaConnectionCard />
       <UptimeCard />
       <FeederManagersCard />
       <FeederRatingsCard />

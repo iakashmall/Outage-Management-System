@@ -274,7 +274,8 @@ class Link {
     this.badTags = new Set();
     this.latest = new Map();
     this.status = {
-      name: cfg.name, endpoint: cfg.endpoint, securityMode: cfg.securityMode, tags: cfg.tags.length, analogs: cfg.analogs.length,
+      name: cfg.name, endpoint: cfg.endpoint, securityMode: cfg.securityMode, securityPolicy: cfg.securityPolicy, tags: cfg.tags.length, analogs: cfg.analogs.length,
+      samplingMs: cfg.samplingMs, telemetryMs: cfg.telemetryMs, nextRetryAt: null,
       connected: false, since: null, lastValueAt: null, lastEvent: null, badQualityTags: 0, unknownValues: 0, error: null, reconnects: 0,
       samplesWritten: 0, lastSampleAt: null,
     };
@@ -344,7 +345,7 @@ class Link {
       group.on('changed', (item, dataValue, index) => this.onValue(all[index], dataValue));
       group.on('err', (msg) => this.log(`[opcua] ${c.name} monitoring: ${msg}`));
       this.group = group;
-      Object.assign(this.status, { connected: true, since: new Date().toISOString(), error: null });
+      Object.assign(this.status, { connected: true, since: new Date().toISOString(), error: null, nextRetryAt: null });
       this.delay = RECONNECT_MIN_MS;
       this.log(`[opcua] ${c.name} connected (${c.endpoint}, ${c.securityMode}), ${c.tags.length} tags`);
     } catch (e) {
@@ -368,7 +369,8 @@ class Link {
     if (this.stopped || this.timer) return;
     this.log(`[opcua] ${this.cfg.name} ${wasUp ? 'disconnected' : 'not connected'}: ${reason}; retry in ${Math.round(this.delay / 1000)} s`);
     this.status.reconnects++;
-    this.timer = setTimeout(() => { this.timer = null; this.start(); }, this.delay);
+    this.status.nextRetryAt = new Date(Date.now() + this.delay).toISOString();
+    this.timer = setTimeout(() => { this.timer = null; this.status.nextRetryAt = null; this.start(); }, this.delay);
     this.delay = Math.min(this.delay * 2, RECONNECT_MAX_MS);
   }
 
