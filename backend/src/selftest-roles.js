@@ -116,7 +116,10 @@ try {
   const sock = await socketClient(api.base);
   const w1 = await start('worker');
   {
-    const h = await health(w1);
+    // Jobs take their advisory locks one by one after start: wait (up to 10 s) until
+    // all have, instead of reading health once (that raced: jobs=10 of 11 in CI).
+    let h = await health(w1);
+    for (let i = 0; i < 50 && !same(h.jobs, ALL_JOBS); i++) { await sleep(200); h = await health(w1); }
     check('ROLE=worker: health says worker, every job and the queue consumer run here',
       h.role === 'worker' && same(h.jobs, ALL_JOBS) && h.intakeConsumer === true && typeof h.queue?.depth === 'number', `(jobs=${h.jobs?.length})`);
     const codes = await Promise.all([
