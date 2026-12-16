@@ -45,10 +45,10 @@ export default function PartsPicker({ onComplete, onCancel }) {
         ))}
       </View>
       <View style={s.navRow}>
-        <Pressable style={s.backBtn} onPress={onCancel}>
+        <Pressable accessibilityRole="button" style={s.backBtn} onPress={onCancel}>
           <Text style={s.backBtnText}>Back</Text>
         </Pressable>
-        <Pressable style={s.nextBtn} onPress={() => onComplete(usedParts)}>
+        <Pressable accessibilityRole="button" style={s.nextBtn} onPress={() => onComplete(usedParts)}>
           <Text style={s.nextBtnText}>
             {usedParts.length ? `Confirm ${usedParts.length} part(s)` : "No parts used — continue"}
           </Text>

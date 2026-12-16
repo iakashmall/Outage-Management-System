@@ -39,12 +39,19 @@ export async function syncMapAuthHeader() {
   return true;
 }
 
+// Counted: the Map tab holds the header while it is open, and an offline pack download (mapPacks.js) while it
+// runs. The header goes only when the last of them calls stopMapAuth().
+let users = 0;
+
 export function startMapAuth() {
+  users += 1;
   if (!timer) timer = setInterval(() => syncMapAuthHeader().catch(() => {}), CHECK_MS);
   return syncMapAuthHeader();
 }
 
 export function stopMapAuth() {
+  users = Math.max(0, users - 1);
+  if (users > 0) return;
   if (timer) clearInterval(timer);
   timer = null;
   lastValue = null;

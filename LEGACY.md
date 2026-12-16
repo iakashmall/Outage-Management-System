@@ -35,8 +35,9 @@ for reference:
 - `server/` (photo upload service): removed on 2026-10-27. It is not in
   tag `archive/adeeb-mobile-native-2026-09-02`; the last version is in
   master commit `1bdf489`.
-- `index.html`
-- `vite.config.js` (the root web build, `src/main.jsx` / `src/App.jsx`)
+- `index.html`, `vite.config.js`, `src/main.jsx`, `src/App.jsx`,
+  `src/app.css` (the root web build): removed on 2026-12-15 (branch
+  `improved`); the last version is in master commit `3b40719`.
 
 The deployed control room and API live in `frontend/` and `backend/`.
 

@@ -308,6 +308,9 @@ Traffic on these ports is not encrypted. Published Docker ports bypass `ufw`, so
     node:20-alpine node scripts/setup-crew-session-limit.mjs
   ```
   It only changes the sign-in flow for `field_crew` users; operators and passwords are not touched.
+  It also lets crews keep their sign-in through up to 30 days without signal (Keycloak offline sessions), so run it
+  again on a server set up before 15 Dec 2026. The backend then keeps one phone per crew login itself (it accepts
+  only the newest sign-in of each crew); `CREW_ONE_PHONE=off` in the backend's environment switches that off.
 - Photos and QR scans go straight into the `oms` database (table `job_photos`, about 100-200 KB per photo, and
   `asset_scans`). Taken offline, they wait on the phone and upload when it is back online.
 

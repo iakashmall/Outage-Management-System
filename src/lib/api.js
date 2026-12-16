@@ -12,6 +12,7 @@
 import { Platform } from "react-native";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { apiBase, loadServer } from "./server";
+import { quiet } from "./errorLog";
 const IS_WEB = Platform.OS === "web";
 const WEB_API_URL = "/api";
 const JOBS_CACHE_KEY = "oms-jobs-cache";
@@ -113,6 +114,8 @@ async function req(path, method = "GET", body, timeoutMs) {
     const text = await response.text().catch(() => "");
     let data = {};
     try { data = JSON.parse(text); } catch { /* plain-text error body */ }
+    // This crew login was since signed in on another phone (backend domain/crewSessions.js): sign out here.
+    if (response.status === 401 && data.code === "SESSION_REPLACED") (await session()).endSession("replaced");
     throw Object.assign(new Error(data.message || data.error || text || `HTTP ${response.status}`), { status: response.status, code: data.code });
   }
   return response.json();
@@ -260,6 +263,13 @@ export async function reportTrackingState(crewId, state, reason) {
   return req(`/mobile/crews/${crewId}/tracking`, "POST", { state, reason: reason ?? null });
 }
 
+// POST /api/mobile/crews/:crewId/app-errors  { errors: [...] }
+// Errors the app recorded on the phone (lib/errorLog.js). Demo mode sends nothing.
+export async function sendAppErrors(crewId, errors) {
+  if (!(await session()).isAuthenticated()) throw new Error("not signed in");
+  return req(`/mobile/crews/${encodeURIComponent(crewId)}/app-errors`, "POST", { errors });
+}
+
 export async function getJobMessages(jobId) {
   return req(`/mobile/jobs/${jobId}/messages`);
 }
@@ -365,7 +375,7 @@ export async function getAssetScans(jobId) {
 
 // The cached job list belongs to the crew that is signing out.
 export async function clearJobCache() {
-  await AsyncStorage.multiRemove([JOBS_CACHE_KEY, JOBS_CACHE_SYNCED_AT_KEY]).catch(() => {});
+  await AsyncStorage.multiRemove([JOBS_CACHE_KEY, JOBS_CACHE_SYNCED_AT_KEY]).catch(quiet("api.clearJobCache"));
 }
 
 export async function logout() {

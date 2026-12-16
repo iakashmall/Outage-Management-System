@@ -8,6 +8,7 @@
 // (app start, background task). It is memoized, so repeat calls are free.
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { API_PORT, DEFAULT_SERVER, KEYCLOAK_PORT, REALM } from "../config";
+import { quiet } from "./errorLog";
 
 const SERVER_KEY = "oms-server-host";
 // A bare hostname or IPv4 address. Ports are fixed (API_PORT, KEYCLOAK_PORT).
@@ -47,7 +48,7 @@ export async function setServer(input) {
   if (!next) throw new Error("Enter the server's IP address or hostname, e.g. 192.168.1.20");
   host = next;
   loadPromise = Promise.resolve(host);
-  await AsyncStorage.setItem(SERVER_KEY, host).catch(() => {});
+  await AsyncStorage.setItem(SERVER_KEY, host).catch(quiet("server.save"));
   return host;
 }
 

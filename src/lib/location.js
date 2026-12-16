@@ -3,6 +3,7 @@
 // photo uploads with GPS coordinates.
 import * as Location from "expo-location";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { quiet } from "./errorLog";
 
 const LAST_LOCATION_KEY = "oms-last-known-location";
 
@@ -48,7 +49,7 @@ export async function getLocation({ allowCached = true, fresh = false } = {}) {
     if (!(await permitted())) return {};
     const pos = (fresh ? null : await recentFix()) ?? (await freshFix());
     const location = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-    AsyncStorage.setItem(LAST_LOCATION_KEY, JSON.stringify(location)).catch(() => {});
+    AsyncStorage.setItem(LAST_LOCATION_KEY, JSON.stringify(location)).catch(quiet("location.saveLast"));
     return location;
   } catch {
     return allowCached ? getLastKnownLocation() : {};

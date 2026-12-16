@@ -7,6 +7,7 @@
 //
 // Also the page the crew had open (tab + job), to reopen it on the next start.
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { quiet } from "./errorLog";
 
 const DRAFT_PREFIX = "oms-job-draft:";
 const PAGE_KEY = "oms-last-page";
@@ -27,17 +28,17 @@ export function saveDraft(jobId, patch) {
   const run = (chains.get(jobId) || Promise.resolve()).then(async () => {
     const next = { ...(await loadDraft(jobId)), ...patch };
     await AsyncStorage.setItem(DRAFT_PREFIX + jobId, JSON.stringify(next));
-  }).catch(() => {});
+  }).catch(quiet("draft.save"));
   chains.set(jobId, run);
   return run;
 }
 
 export function clearDraft(jobId) {
-  return AsyncStorage.removeItem(DRAFT_PREFIX + jobId).catch(() => {});
+  return AsyncStorage.removeItem(DRAFT_PREFIX + jobId).catch(quiet("draft.clear"));
 }
 
 export function saveLastPage(page) {
-  return AsyncStorage.setItem(PAGE_KEY, JSON.stringify({ tab: page.tab, jobId: page.jobId || null })).catch(() => {});
+  return AsyncStorage.setItem(PAGE_KEY, JSON.stringify({ tab: page.tab, jobId: page.jobId || null })).catch(quiet("draft.saveLastPage"));
 }
 
 export async function loadLastPage() {

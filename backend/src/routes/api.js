@@ -36,6 +36,7 @@ import { notifyCrew } from '../realtime/crewNotify.js';
 import { raiseScadaEvent, ScadaEventError } from '../realtime/scadaIngest.js';
 import { dnp3Status, dnp3TestTrigger } from '../realtime/dnp3Link.js';
 import { opcuaStatus } from '../realtime/opcuaLink.js';
+import { parseAppErrors } from '../domain/appErrors.js';
 import { CALL_CATEGORIES, CALL_SEVERITY, cleanSubstation, deriveCallState } from '../domain/callState.js';
 import { nanoid } from 'nanoid';
 import { db } from '../infra/db.js';
@@ -1418,6 +1419,21 @@ api.post('/mobile/crews/:id/tracking', async (req, res) => {
   });
   bus.publish(TOPICS.CREW_UPDATED, updated);
   res.json({ changed: true });
+});
+
+// Errors the crew app recorded on the phone (src/lib/errorLog.js): written to
+// the backend log, one line each, so a problem on a crew's phone can be found
+// by crew id. Nothing is stored in the database.
+api.post('/mobile/crews/:id/app-errors', async (req, res) => {
+  const crewId = req.params.id;
+  if (!ownsCrew(req, crewId)) return res.status(403).json({ error: 'cannot report errors for another crew' });
+  if (!crewAllowed(req, res, crewId)) return;
+  const parsed = parseAppErrors(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  for (const e of parsed.errors) {
+    console.warn('[crew-app-error]', JSON.stringify({ crewId, user: actor(req), ...e }));
+  }
+  res.json({ stored: parsed.errors.length });
 });
 
 // Breadcrumb trail for dispatch, e.g. /mobile/crews/C003/track?from=...&to=...

@@ -137,10 +137,10 @@ export default function FaultDiagnosisWizard({ onComplete, onCancel }) {
         </>
       )}
       <View style={s.navRow}>
-        <Pressable style={s.backBtn} onPress={back}>
+        <Pressable accessibilityRole="button" style={s.backBtn} onPress={back}>
           <Text style={s.backBtnText}>{stepIndex === 0 ? "Cancel" : "Back"}</Text>
         </Pressable>
-        <Pressable style={[s.nextBtn, !canNext && s.nextBtnOff]} disabled={!canNext} onPress={next}>
+        <Pressable accessibilityRole="button" style={[s.nextBtn, !canNext && s.nextBtnOff]} disabled={!canNext} onPress={next}>
           <Text style={s.nextBtnText}>{isLast ? "Confirm diagnosis" : "Next"}</Text>
           <Icon name={isLast ? "checkmark" : "chevron-forward"} size={18} color="#fff" style={{ marginLeft: 4 }} />
         </Pressable>

@@ -186,14 +186,14 @@ function StartDay({ crew, lastMembers, busy, onCancel, onSubmit }) {
             placeholderTextColor="#9aa8bb"
           />
           {members.length > 1 ? (
-            <Pressable style={s.removeBtn} onPress={() => setMembers((list) => list.filter((_, j) => j !== i))} accessibilityLabel="Remove crew member">
+            <Pressable accessibilityRole="button" style={s.removeBtn} onPress={() => setMembers((list) => list.filter((_, j) => j !== i))} accessibilityLabel="Remove crew member">
               <Text style={s.removeText}>×</Text>
             </Pressable>
           ) : null}
         </View>
       ))}
       {members.length < 20 ? (
-        <Pressable onPress={() => setMembers((list) => [...list, ""])}>
+        <Pressable accessibilityRole="button" onPress={() => setMembers((list) => [...list, ""])}>
           <Text style={s.link}>+ Add crew member</Text>
         </Pressable>
       ) : null}
@@ -207,10 +207,10 @@ function StartDay({ crew, lastMembers, busy, onCancel, onSubmit }) {
       <TextInput style={[s.input, s.multiline]} value={note} onChangeText={setNote} multiline placeholder="e.g. vehicle low on fuel, refuelling at depot" placeholderTextColor="#9aa8bb" />
 
       <View style={s.navRow}>
-        <Pressable style={s.backBtn} onPress={onCancel}>
+        <Pressable accessibilityRole="button" style={s.backBtn} onPress={onCancel}>
           <Text style={s.backBtnText}>Back</Text>
         </Pressable>
-        <Pressable style={[s.nextBtn, !ready && s.nextBtnOff]} disabled={!ready} onPress={() => onSubmit({ members, checks, note })}>
+        <Pressable accessibilityRole="button" style={[s.nextBtn, !ready && s.nextBtnOff]} disabled={!ready} onPress={() => onSubmit({ members, checks, note })}>
           <Text style={s.nextBtnText}>{busy ? "Starting…" : "Start day"}</Text>
         </Pressable>
       </View>
@@ -251,7 +251,7 @@ function EndDay({ crew, open, summary, busy, onCancel, onSubmit }) {
                 {CARRY_REASONS.map((r) => {
                   const on = reasons[job.id] === r.value;
                   return (
-                    <Pressable key={r.value} style={[s.chip, on && s.chipOn]} onPress={() => setReasons((v) => ({ ...v, [job.id]: r.value }))}>
+                    <Pressable accessibilityRole="button" key={r.value} style={[s.chip, on && s.chipOn]} onPress={() => setReasons((v) => ({ ...v, [job.id]: r.value }))}>
                       <Text style={[s.chipText, on && s.chipTextOn]}>{r.label}</Text>
                     </Pressable>
                   );
@@ -270,10 +270,10 @@ function EndDay({ crew, open, summary, busy, onCancel, onSubmit }) {
       <TextInput style={[s.input, s.multiline]} value={remarks} onChangeText={setRemarks} multiline placeholder="Anything the control room should know for tomorrow" placeholderTextColor="#9aa8bb" />
       {missing.length ? <Text style={s.warn}>Pick a reason for {missing.map((j) => j.id).join(", ")}.</Text> : null}
       <View style={s.navRow}>
-        <Pressable style={s.backBtn} onPress={onCancel}>
+        <Pressable accessibilityRole="button" style={s.backBtn} onPress={onCancel}>
           <Text style={s.backBtnText}>Back</Text>
         </Pressable>
-        <Pressable style={[s.nextBtn, missing.length > 0 && s.nextBtnOff]} disabled={missing.length > 0} onPress={() => setStep("signoff")}>
+        <Pressable accessibilityRole="button" style={[s.nextBtn, missing.length > 0 && s.nextBtnOff]} disabled={missing.length > 0} onPress={() => setStep("signoff")}>
           <Text style={s.nextBtnText}>Next: sign off</Text>
         </Pressable>
       </View>
