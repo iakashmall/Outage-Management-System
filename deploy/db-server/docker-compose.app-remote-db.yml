@@ -1,0 +1,30 @@
+# Override for an OMS app server whose database is on the database server (docs/DB_SERVER_20_PLAN.md).
+# Use it on top of the normal deploy file, from the OMS deploy folder:
+#   docker compose -f docker-compose.deploy.yml -f deploy/db-server/docker-compose.app-remote-db.yml up -d
+# Required in the environment, besides what docker-compose.deploy.yml needs:
+#   OMS_DB_HOST          the database server, e.g. 192.168.10.20
+#   OMS_REDIS_PASSWORD   the Redis password set on the database server
+# The local postgres and redis are switched off (profile "local-db"), not deleted: their volumes stay for a rollback.
+
+services:
+  postgres:
+    profiles: ["local-db"]
+  redis:
+    profiles: ["local-db"]
+
+  keycloak:
+    depends_on: !reset {}
+    environment:
+      KC_DB_URL: jdbc:postgresql://${OMS_DB_HOST:?set OMS_DB_HOST}:5432/keycloak
+      KC_DB_POOL_MAX_SIZE: "20"
+
+  oms-backend:
+    depends_on: !override
+      keycloak: { condition: service_started }
+    environment: &remote-db
+      DATABASE_URL: postgres://oms:${OMS_DB_PASSWORD:?set a strong password in the environment}@${OMS_DB_HOST:?set OMS_DB_HOST}:5432/oms
+      REDIS_URL: redis://:${OMS_REDIS_PASSWORD:?set OMS_REDIS_PASSWORD}@${OMS_DB_HOST:?set OMS_DB_HOST}:6379
+
+  oms-worker:
+    depends_on: !reset {}
+    environment: *remote-db
