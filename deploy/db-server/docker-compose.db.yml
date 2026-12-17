@@ -20,7 +20,11 @@ services:
     mem_limit: 3g
     # Two app servers, each with an API (pool 10) and a worker (10 + queue 8), plus two Keycloaks (20 each):
     # about 105 connections at the most. The image's default (75) is too low.
-    command: ["postgres", "-c", "max_connections=200"]
+    # TCP keepalives: if an app server dies without closing its connections (power cut, network loss), Postgres
+    # notices within about a minute and frees its sessions and their advisory locks, so the other server takes over
+    # the background jobs and the SCADA link (OPC UA) instead of waiting for the OS default of about two hours.
+    command: ["postgres", "-c", "max_connections=200",
+              "-c", "tcp_keepalives_idle=30", "-c", "tcp_keepalives_interval=10", "-c", "tcp_keepalives_count=3"]
     environment:
       POSTGRES_DB: oms
       POSTGRES_USER: oms

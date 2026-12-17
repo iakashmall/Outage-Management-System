@@ -116,12 +116,14 @@ try {
   const sock = await socketClient(api.base);
   const w1 = await start('worker');
   {
-    // Jobs take their advisory locks one by one after start: wait (up to 10 s) until
-    // all have, instead of reading health once (that raced: jobs=10 of 11 in CI).
+    // Jobs take their advisory locks one by one after start, and the health stats (queue depth) are refreshed
+    // in the background: wait (up to 10 s) until all are there, instead of reading health once (that raced:
+    // jobs=10 of 11 in CI, then jobs=11 with the queue depth not yet filled in).
+    const ready = (h) => h.jobs && same(h.jobs, ALL_JOBS) && h.intakeConsumer === true && typeof h.queue?.depth === 'number';
     let h = await health(w1);
-    for (let i = 0; i < 50 && !(h.jobs && same(h.jobs, ALL_JOBS)); i++) { await sleep(200); h = await health(w1); }
+    for (let i = 0; i < 50 && !ready(h); i++) { await sleep(200); h = await health(w1); }
     check('ROLE=worker: health says worker, every job and the queue consumer run here',
-      h.role === 'worker' && same(h.jobs, ALL_JOBS) && h.intakeConsumer === true && typeof h.queue?.depth === 'number', `(jobs=${h.jobs?.length})`);
+      h.role === 'worker' && same(h.jobs, ALL_JOBS) && h.intakeConsumer === true && typeof h.queue?.depth === 'number', `(jobs=${h.jobs?.length}, consumer=${h.intakeConsumer}, depth=${h.queue?.depth})`);
     const codes = await Promise.all([
       fetch(w1.base + '/api/incidents').then((r) => r.status),
       fetch(w1.base + '/api/complaints', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).then((r) => r.status),

@@ -144,6 +144,13 @@ The two servers work together through the shared database without any extra setu
 - each background job runs in exactly one worker across both servers (advisory locks)
 - live updates reach browsers on either server (the bus relay uses Postgres LISTEN/NOTIFY)
 - the intake queue is shared, so each SCADA event and complaint is processed once
+- the SCADA link (OPC UA, `backend/config/opcua.json`) runs on one server at a time: the server holding the lock
+  `opcua-link` connects, the other is standby and takes over within seconds when the active one stops. Admin, *SCADA
+  connection* shows which server holds it. Put the same `opcua.json` on both servers
+- Postgres on .20 uses TCP keepalives (`docker-compose.db.yml`), so a server that dies without closing its connections
+  (power cut) loses its locks within about a minute. On a database server started before this was added, apply it
+  without a restart: `docker exec "$PG" psql -U oms -d oms -c "ALTER SYSTEM SET tcp_keepalives_idle = 30" -c "ALTER SYSTEM SET tcp_keepalives_interval = 10" -c "ALTER SYSTEM SET tcp_keepalives_count = 3" -c "SELECT pg_reload_conf()"`
+  (new connections use it; restart the apps' backends once to renew theirs)
 
 **HAProxy:** use sticky sessions (`balance source`, or a cookie) for :8443 and :18080. Each server's Keycloak keeps
 login sessions in its own memory, and Socket.IO's fallback transport needs the same server for a whole connection.
