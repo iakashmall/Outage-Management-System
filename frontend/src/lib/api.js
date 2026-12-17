@@ -17,6 +17,18 @@ export async function req(method, path, body, retried = false) {
   if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { data, status: r.status });
   return data;
 }
+// Admin CIM upload: the XML file as raw bytes (routes/networkCim.js).
+async function uploadCimFile(region, file, retried = false) {
+  const r = await fetch(`${BASE}/network/cim/uploads?${new URLSearchParams({ region, name: file.name })}`, {
+    method: 'POST', headers: { 'content-type': 'application/xml', ...(await freshAuthHeader()) }, body: file,
+  });
+  if (r.status === 401 && !retried) {
+    try { await refreshToken(true); return uploadCimFile(region, file, true); } catch { /* sign-in redirect triggered */ }
+  }
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(data.message || data.error || r.statusText), { data, status: r.status });
+  return data;
+}
 async function exportReliabilityReport(format, filters = {}) {
   const params = new URLSearchParams({ format, ...filters });
   const r = await fetch(`${BASE}/reports/reliability?${params}`, {
@@ -73,6 +85,11 @@ async function reqWithHeaders(path, retried = false) {
   return { data, headers: r.headers };
 }
 export const api = {
+  cimRegions: () => req('GET', '/network/cim/regions'),
+  cimUploads: () => req('GET', '/network/cim/uploads'),
+  cimUpload: (id) => req('GET', `/network/cim/uploads/${id}`),
+  cimImport: (id) => req('POST', `/network/cim/uploads/${id}/import`),
+  uploadCim: uploadCimFile,
   // Live view: unfinished incidents + those opened/resolved in the last 24 h (the server's default).
   incidents: () => req('GET', '/incidents'),
   // Full history: Analytics only.

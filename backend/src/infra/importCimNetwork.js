@@ -692,14 +692,21 @@ export async function previousImport(region, sha256) {
  *   dryRun     check and count everything, write nothing
  *   force      import even when this exact file was imported before (otherwise it is skipped: nothing to do)
  */
-export async function importCim(path, { epsgOverride = null, region = REGION, mode = 'replace', substation = null, dryRun = false, force = false } = {}) {
+export async function importCim(path, opts = {}) {
   const target = requireExplicitDatabase();
+  return importCimBuffer(readFileSync(path), basename(path), { ...opts, target });
+}
+
+/**
+ * The same import from the file's bytes (the Admin upload screen, infra/cimUploads.js). Inside the app the
+ * database is the app's own connection, so DATABASE_URL is not required; `target` is only reported back.
+ */
+export async function importCimBuffer(buf, fileName, { epsgOverride = null, region = REGION, mode = 'replace', substation = null, dryRun = false, force = false, target = null } = {}) {
   if (!MODES.includes(mode)) throw new CimImportError(`mode must be one of ${MODES.join(', ')}`);
-  const buf = readFileSync(path);
   const sha256 = createHash('sha256').update(buf).digest('hex');
   if (!force) {
     const prev = await previousImport(region, sha256);
-    if (prev) return { target, sha256, skipped: true, previous: prev, fileName: basename(path) };
+    if (prev) return { target, sha256, skipped: true, previous: prev, fileName };
   }
   const scoped = SCOPED_REGIONS.includes(region);
   const elements = parseCimText(buf.toString('utf8'));
@@ -713,7 +720,7 @@ export async function importCim(path, { epsgOverride = null, region = REGION, mo
     epsgOverride, qualifyFeeders: scoped, keepBare, external: part?.external,
     fallbackEpsg: await regionEpsg(region), allowNoPoints: mode === 'merge',
   });
-  const res = await writeModel(model, { fileName: basename(path), sha256, region, mode, scope: part?.scope ?? null, dryRun });
+  const res = await writeModel(model, { fileName, sha256, region, mode, scope: part?.scope ?? null, dryRun });
   if (dryRun) return { target, sha256, crs: model.crs, bbox: model.bbox, warnings: model.warnings, scopeHow: part?.how ?? null, substations: part?.substations ?? [], ...res };
   // feeder_identity / substation_identity are a cache of the network names (SCADA tags, complaints and incidents are
   // resolved through them). They were only rebuilt at the next app start, so after an import an alias such as the

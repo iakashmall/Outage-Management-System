@@ -22,6 +22,7 @@ import { createRouter } from '../domain/roadRouter.js';
 import { createCrewRoutes } from '../domain/crewRoutes.js';
 import { mapProxy } from './mapProxy.js';
 import { createMapRegionRoutes } from './mapRegions.js';
+import { networkCimRouter } from './networkCim.js';
 import { sendReportNow } from '../realtime/scheduledReports.js';
 import { resolve as resolveAsset, substations as netSubstations } from '../infra/geo.js';
 import { cacheGet, cacheSet, cacheDel } from '../infra/redis.js';
@@ -92,6 +93,7 @@ api.use(plannedOutageRoutes);
 api.use(feederKpiRoutes);
 // OMS-03 workload balancing (/dispatch/*, POST /crews, PATCH /crews/:id).
 api.use(dispatchRoutes);
+api.use('/network/cim', networkCimRouter()); // Admin: upload and import a substation CIM file (system_admin)
 
 // Who did it, for audit_log and the other "by" columns: the verified token's
 // username (requireAuth), never a client header -- x-user is ignored.

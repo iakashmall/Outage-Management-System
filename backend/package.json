@@ -36,6 +36,7 @@
     "test:complaint-cim": "node src/selftest-complaint-cim.js",
     "test:network-source": "node src/selftest-network-source.js",
     "test:equipment-master": "node src/selftest-equipment-master.js",
+    "test:cim-uploads": "node src/selftest-cim-uploads.js",
     "import:scada-master": "node src/infra/importScadaMaster.js",
     "import:cim:latest": "node src/infra/importCimLatest.js",
     "import:cim:haridwar": "node src/infra/importCimHaridwar.js",

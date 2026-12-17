@@ -33,6 +33,8 @@ import { publicOutages } from './domain/publicStatus.js';
 import { startSimulator } from './realtime/simulator.js';
 import { startScadaConsumer } from './realtime/scada.js';
 import { startIntakeWorker } from './realtime/intakeWorker.js';
+import { startCimUploadWorker } from './infra/cimUploads.js';
+import { mountCimUploadParser } from './routes/networkCim.js';
 import { healthHandler, setHealthInfo, startHealthRefresher } from './routes/health.js';
 import { scadaIntakeTestHooks } from './infra/scadaIntake.js';
 import { startRestorationPublisher } from './realtime/restoration.js';
@@ -148,6 +150,7 @@ let intakeConsumer = null;
 async function startBackgroundJobs(phase) {
   if (phase === 'boot') {
     intakeConsumer = startIntakeWorker(); // WP2: shared by every worker (SKIP LOCKED), not exclusive
+    startCimUploadWorker(); // Admin CIM uploads: check and import, one at a time across workers (infra/cimUploads.js)
     await runExclusive('scada-bus-intake', startScadaConsumer); // SCADA fault events on the bus -> intake queue
     await runExclusive('restoration', startRestorationPublisher); // Phase 2: restoration commands back to the DMS
     await runExclusive('feeder-kpi', async () => { await ensureRatings(); startFeederKpiJobs(); });
@@ -208,6 +211,7 @@ if (!RUNS_HTTP_API) {
     filter: (req, res) => !req.path.startsWith('/api/map') && compression.filter(req, res),
   }));
   mountIntakeParsers(app); // 64 KB on complaints, SCADA and calls; must come before the app-wide parser
+  mountCimUploadParser(app); // a CIM file (up to 50 MB) as raw bytes, also before the app-wide parser
   app.use(express.json({ limit: '12mb' })); // photo uploads need the large limit
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   app.use('/portal', express.static(path.join(__dirname, '..', 'public')));

@@ -17,6 +17,8 @@ PG=$(container postgres); BE=$(container oms-backend)
 psql_oms() { docker exec -i "$PG" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U "$POSTGRES_USER" -d oms -v ON_ERROR_STOP=1 -X "$@"' _ "$@"; }
 ```
 
+> **From the screen (whole substation files):** Admin → *Network data (CIM): import a substation file* does steps 3 and 4 without SSH: upload, check (a dry run in the worker), Import, history. Only `system_admin`. The network migrations of step 2 must already be applied. Take a backup before replacing a substation (one-click undo comes later). Survey parts (`--mode merge`) stay on the command line.
+
 ## 1. Back up first (required)
 
 The migration marks every `region = 'haridwar'` row that no CIM substation file wrote as superseded. On the first run, that is every existing Haridwar row (the survey data). It also adds a trigger that does the same to any later Haridwar row written without an import scope, such as a re-run of the survey importer. That change cannot be told apart from a later one, so take a backup and record the counts.

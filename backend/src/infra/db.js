@@ -791,6 +791,31 @@ async function runMigrations(cx) {
     -- model (an unmodelled bay): that incident then stays its own feeder scope
     -- and does not absorb other feeders' trips as a substation-wide one would.
     ALTER TABLE incidents ADD COLUMN IF NOT EXISTS scope_feeder_key TEXT;
+    -- CIM files uploaded in Admin (infra/cimUploads.js). The file is kept (proof, re-check, re-import); a worker
+    -- checks it (dry run) and, when an admin confirms, imports it. status drives the work:
+    --   checking -> ready | refused | skipped | failed;  importing -> imported | failed
+    CREATE TABLE IF NOT EXISTS cim_uploads (
+      id            BIGSERIAL PRIMARY KEY,
+      region        TEXT NOT NULL,
+      file_name     TEXT NOT NULL,
+      sha256        TEXT NOT NULL,
+      size_bytes    INTEGER NOT NULL,
+      data          BYTEA,                 -- NULL once older than the last 5 imported versions of its substation
+      uploaded_by   TEXT NOT NULL,
+      uploaded_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+      status        TEXT NOT NULL DEFAULT 'checking'
+                    CHECK (status IN ('checking', 'ready', 'refused', 'skipped', 'failed', 'importing', 'imported')),
+      scope         TEXT,                  -- the substation it covers (import scope), known after the check
+      preview       JSONB,                 -- the dry run: substation, new or replace, counts before and after, warnings
+      result        JSONB,                 -- the import's own result
+      error         TEXT,
+      import_run_id BIGINT,                -- network.import_runs.id of the import
+      imported_by   TEXT,
+      imported_at   TIMESTAMPTZ,
+      updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS cim_uploads_work_idx ON cim_uploads (id) WHERE status IN ('checking', 'importing');
+    CREATE INDEX IF NOT EXISTS cim_uploads_recent_idx ON cim_uploads (uploaded_at DESC);
     DO $$
     BEGIN
       IF to_regclass('network.conducting_equipment') IS NOT NULL
