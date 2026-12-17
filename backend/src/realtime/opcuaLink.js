@@ -58,6 +58,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { hostname } from 'node:os';
 import { RetryQueue } from './retryQueue.js';
 
 const DEFAULT_CONFIG = fileURLToPath(new URL('../../config/opcua.json', import.meta.url));
@@ -438,6 +439,7 @@ export async function startOpcuaLinks({ configPath = process.env.OPCUA_CONFIG ||
 }
 
 export async function stopOpcuaLinks() {
+  clearInterval(publishTimer); publishTimer = null;
   const l = links;
   links = [];
   await Promise.all(l.map((x) => x.stop()));
@@ -448,3 +450,46 @@ export async function stopOpcuaLinks() {
 export function opcuaStatus() {
   return { configured: links.length, connected: links.filter((l) => l.status.connected).length, links: links.map((l) => l.snapshot()) };
 }
+
+// ---- One SCADA connection across app servers ----
+// With two app servers on one database (docs/DB_SERVER_20_PLAN.md), each backend would otherwise open its own
+// session to the SCADA server: two certificates to trust and every analog sample stored twice. So when a config
+// is present the link runs as an exclusive job (infra/jobs.js): the server holding the lock "opcua-link"
+// connects; the other waits as standby and takes over when the lock is released (that server stopped or lost
+// the database). The active server publishes its link status in Redis so the standby can show it.
+const SHARED_KEY = 'opcua-link-status';
+let mode = 'single';          // single: no lock (dev, tests); standby: waiting for the lock; active: holds it
+let sharedCache = null;       // { cacheGet, cacheSet } (infra/redis.js)
+let publishTimer = null;
+const serverName = (env = process.env) => env.OMS_SERVER_NAME || hostname();
+
+export const opcuaConfigured = (configPath = process.env.OPCUA_CONFIG || DEFAULT_CONFIG) => existsSync(configPath);
+
+export async function startOpcuaExclusive({ runExclusive, start = () => startOpcuaLinks(), cache, log = console.log,
+  publishMs = Number(process.env.OPCUA_STATUS_PUBLISH_MS) || 5000 } = {}) {
+  sharedCache = cache || await import('../infra/redis.js');
+  mode = 'standby';
+  log(`[opcua] SCADA link: waiting for the lock (one app server connects at a time) - this server: ${serverName()}`);
+  await runExclusive('opcua-link', async () => {
+    mode = 'active';
+    log(`[opcua] SCADA link: this server (${serverName()}) is active`);
+    await start();
+    const publish = () => Promise.resolve(sharedCache.cacheSet(SHARED_KEY,
+      { server: serverName(), at: new Date().toISOString(), status: opcuaStatus() }, Math.max(5, Math.ceil((publishMs * 4) / 1000)))).catch(() => {});
+    publish();
+    clearInterval(publishTimer);
+    publishTimer = setInterval(publish, publishMs);
+    publishTimer.unref?.();
+  });
+}
+
+// What /scada/links shows: this server's links when it runs them, or the active server's (from Redis) on a standby.
+export async function opcuaStatusShared() {
+  const own = { ...opcuaStatus(), mode, server: serverName() };
+  if (mode !== 'standby') return own;
+  const remote = sharedCache ? await Promise.resolve(sharedCache.cacheGet(SHARED_KEY)).catch(() => null) : null;
+  if (!remote?.status) return { ...own, activeServer: null };
+  return { ...remote.status, mode, server: own.server, activeServer: remote.server, reportedAt: remote.at };
+}
+
+export function resetOpcuaModeForTests() { mode = 'single'; sharedCache = null; clearInterval(publishTimer); publishTimer = null; }

@@ -28,6 +28,7 @@ export default function ScadaConnectionCard() {
     return () => { alive = false; clearInterval(id); clearInterval(tick); };
   }, []);
   const links = data?.opcua?.links || [];
+  const mode = data?.opcua?.mode, active = data?.opcua?.activeServer, me = data?.opcua?.server;
   return (
     <div className="card" style={{ marginTop: 16 }} data-testid="scada-connection-card">
       <div className="card-h">
@@ -35,7 +36,16 @@ export default function ScadaConnectionCard() {
         <span className="eyebrow">{tOr('adm.scadaRefresh', 'live, every 5 s')}</span>
       </div>
       {err && <p className="scada-err">{tOr('adm.scadaLoadErr', 'Could not read the link status')}: {err}</p>}
-      {data && !links.length && (
+      {data && mode && mode !== 'single' && (
+        <p className="muted" data-testid="scada-link-where" style={{ padding: '10px 14px 0', margin: 0 }}>
+          {mode === 'active'
+            ? `${tOr('adm.scadaActive', 'This server holds the SCADA link')} (${me}). ${tOr('adm.scadaActiveNote', 'Another app server takes over if this one stops.')}`
+            : active
+              ? `${tOr('adm.scadaStandby', 'The SCADA link runs on')} ${active}. ${tOr('adm.scadaStandbyNote', 'This server')} (${me}) ${tOr('adm.scadaStandbyNote2', 'is standby and takes over if that one stops.')}`
+              : `${tOr('adm.scadaStandbyNone', 'This server')} (${me}) ${tOr('adm.scadaStandbyNone2', 'is standby for the SCADA link, and no active server is reporting. It takes over within about a minute if none holds the link.')}`}
+        </p>
+      )}
+      {data && !links.length && mode !== 'standby' && (
         <p className="muted" style={{ padding: '10px 14px', margin: 0 }}>
           {tOr('adm.scadaNone', 'No OPC UA feed configured (backend/config/opcua.json).')}
         </p>

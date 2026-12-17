@@ -147,6 +147,9 @@ export default function App() {
     return () => { alive = false; clearInterval(id); };
   }, []);
   const opc = scada?.opcua;
+  // Two app servers: one holds the SCADA link (active), the other waits (standby) and shows the active one's state.
+  const opcOn = opc?.configured > 0 || opc?.mode === 'standby';
+  const opcWhere = opc?.mode === 'standby' && opc.activeServer ? `\n${tOr('app.opcOn', 'Link runs on')} ${opc.activeServer}` : '';
   const opcStale = (l) => l.connected && l.lastValueAt && Date.now() - Date.parse(l.lastValueAt) > 120000;
   const { items } = useToasts();
   // A crew on duty who can't be tracked is an operational risk: say so on
@@ -219,16 +222,22 @@ export default function App() {
             <span className={`dot ${up ? 'up' : 'down'}`} />
             {up ? t('app.connLive') : t('app.reconnecting')}
           </div>
+          {opc?.mode === 'standby' && !(opc.configured > 0) && (
+            <div className="conn" style={{ marginLeft: 8 }} data-testid="opcua-badge"
+              title={tOr('app.opcNoActiveTitle', 'This server is standby for the SCADA link and no active server is reporting')}>
+              <span className="dot down" />{tOr('app.opcNoActive', 'SCADA OPC UA: no active server')}
+            </div>
+          )}
           {opc?.configured > 0 && (
             <div className="conn" style={{ marginLeft: 8 }} data-testid="opcua-badge"
-              title={opc.links.map((l) => `${l.name} (${l.endpoint}): ${l.connected ? `${tOr('app.opcUp', 'connected')} (${l.securityMode})` : `${l.error || tOr('app.scadaDown', 'not connected')}${l.nextRetryAt ? ` - ${tOr('app.opcRetry', 'retrying')}` : ''}`}`).join('\n')}>
+              title={opc.links.map((l) => `${l.name} (${l.endpoint}): ${l.connected ? `${tOr('app.opcUp', 'connected')} (${l.securityMode})` : `${l.error || tOr('app.scadaDown', 'not connected')}${l.nextRetryAt ? ` - ${tOr('app.opcRetry', 'retrying')}` : ''}`}`).join('\n') + opcWhere}>
               <span className={`dot ${opc.connected === opc.configured ? (opc.links.some(opcStale) ? 'warn' : 'up') : 'down'}`} />
               {opc.connected === opc.configured
                 ? tOr('app.opcLive', 'SCADA OPC UA live')
                 : `${tOr('app.opcDown', 'SCADA OPC UA reconnecting')} ${opc.connected}/${opc.configured}`}
             </div>
           )}
-          {scada && (scada.configured > 0 || !(opc?.configured > 0)) && (
+          {scada && (scada.configured > 0 || !opcOn) && (
             <div className="conn" style={{ marginLeft: 8 }}
               title={scada.links.map((l) => `${l.name} (${l.host}:${l.port}): ${l.connected ? t('app.scadaUp') : (l.error || t('app.scadaDown'))}`).join('\n') || t('app.scadaNoneTitle')}>
               <span className={`dot ${!scada.configured ? '' : scada.connected === scada.configured ? 'up' : 'down'}`} />
