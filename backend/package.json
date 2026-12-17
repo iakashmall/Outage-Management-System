@@ -35,6 +35,8 @@
     "test:haridwar-identity": "node src/selftest-haridwar-identity.js",
     "test:complaint-cim": "node src/selftest-complaint-cim.js",
     "test:network-source": "node src/selftest-network-source.js",
+    "test:equipment-master": "node src/selftest-equipment-master.js",
+    "import:scada-master": "node src/infra/importScadaMaster.js",
     "import:cim:latest": "node src/infra/importCimLatest.js",
     "import:cim:haridwar": "node src/infra/importCimHaridwar.js",
     "network:remove": "node src/infra/removeNetworkRows.js",
