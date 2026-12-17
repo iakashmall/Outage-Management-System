@@ -7,6 +7,8 @@ import { createClient } from 'redis';
 // gives the rest of the app (and Phase 2, when it lands) a real client to
 // plug into instead of the in-memory placeholder that was here before.
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:16379';
+// For logs: the URL without its password (redis://:secret@host -> redis://:***@host), as index.js does for DATABASE_URL.
+const REDIS_URL_SAFE = (() => { try { const u = new URL(REDIS_URL); if (u.password) u.password = '***'; return u.toString(); } catch { return '(unparseable REDIS_URL)'; } })();
 
 // F4 (load-test findings, 3 Nov 2026): a Redis outage must cost
 // milliseconds, not seconds. Every cache call is bounded by
@@ -47,7 +49,7 @@ export async function connectRedis() {
   if (connected) return redis;
   if (connecting) return connecting;
   connecting = redis.connect()
-    .then(() => { connected = true; everConnected = true; console.log(`[redis] connected → ${REDIS_URL}`); })
+    .then(() => { connected = true; everConnected = true; console.log(`[redis] connected → ${REDIS_URL_SAFE}`); })
     .catch((err) => { console.warn(`[redis] unavailable (${err.message}) — continuing without cache`); })
     .finally(() => { connecting = null; });
   return connecting;

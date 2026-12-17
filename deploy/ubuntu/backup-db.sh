@@ -9,11 +9,14 @@
 set -euo pipefail
 BACKUP_DIR="${OMS_BACKUP_DIR:-$HOME/oms-backups}"
 KEEP_DAYS="${OMS_BACKUP_KEEP_DAYS:-14}"
+# The compose project holding the postgres container: "oms" on an all-in-one server, "oms-db" on the database server
+# (deploy/db-server/docker-compose.db.yml): OMS_COMPOSE_PROJECT=oms-db bash deploy/ubuntu/backup-db.sh
+PROJECT="${OMS_COMPOSE_PROJECT:-oms}"
 
 # Find the Postgres container of the "oms" compose project. No docker compose here, so cron does not need the
 # passwords exported: pg_dump uses the password the container itself was started with.
-PG=$(docker ps -q --filter label=com.docker.compose.project=oms --filter label=com.docker.compose.service=postgres)
-if [ -z "$PG" ]; then echo "$(date '+%F %T') ERROR: the OMS postgres container is not running" >&2; exit 1; fi
+PG=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=postgres)
+if [ -z "$PG" ]; then echo "$(date '+%F %T') ERROR: the OMS postgres container (project $PROJECT) is not running" >&2; exit 1; fi
 
 mkdir -p "$BACKUP_DIR"
 STAMP=$(date +%F_%H%M)

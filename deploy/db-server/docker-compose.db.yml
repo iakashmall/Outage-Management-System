@@ -1,0 +1,56 @@
+# The shared OMS database server (192.168.10.20): Postgres (databases "oms" and "keycloak") and Redis, used by the
+# OMS apps on the two app servers. Nothing else of the OMS runs here. Runbook: docs/DB_SERVER_20_PLAN.md.
+# Required in the environment (no defaults): OMS_DB_PASSWORD, OMS_REDIS_PASSWORD. Run from the repository root:
+#   docker compose -f deploy/db-server/docker-compose.db.yml up -d
+# Its own project name, so it can never share containers or volumes with an OMS app stack on the same machine.
+name: oms-db
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    # The SAME image as docker-compose.deploy.yml: a dump restores only into the same PostgreSQL / TimescaleDB.
+    image: timescale/timescaledb-ha:pg16
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 3g
+    # Two app servers, each with an API (pool 10) and a worker (10 + queue 8), plus two Keycloaks (20 each):
+    # about 105 connections at the most. The image's default (75) is too low.
+    command: ["postgres", "-c", "max_connections=200"]
+    environment:
+      POSTGRES_DB: oms
+      POSTGRES_USER: oms
+      POSTGRES_PASSWORD: ${OMS_DB_PASSWORD:?set the same password the app servers use}
+    ports:
+      # Reached by the app servers. Allow only their addresses in the server's firewall (runbook step 1).
+      - "5432:5432"
+    volumes:
+      - pgdata:/home/postgres/pgdata/data          # the image's real data dir (not /var/lib/postgresql/data)
+      - ../../db/init:/docker-entrypoint-initdb.d:ro   # first boot: keycloak database + OMS extensions
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oms"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 256m
+    # Shared by both app servers, so a cache cleared on one is cleared for both and live SCADA tag values are the
+    # same on both. Reachable from the network, so it needs a password (hex: it goes into a URL).
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru",
+              "--requirepass", "${OMS_REDIS_PASSWORD:?set a Redis password}"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+
+volumes:
+  pgdata:
+  redisdata:
