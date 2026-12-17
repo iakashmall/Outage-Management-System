@@ -42,6 +42,11 @@ export const PHASES = ['R', 'Y', 'B'];
 export const SUFFIXES = ['R', 'Y', 'B', 'T'];
 export const DEAD_PCT = 10;          // below this % of nominal V = no supply
 export const FLIF_MIN_LOAD_PCT = 5;  // ignore imbalance on a nearly unloaded feeder
+// Hysteresis for V/I high/low incidents, in % of nominal: an excursion ends only
+// when the value is back inside the limit by this margin. A value hovering on a
+// limit (measurement noise) then counts as ONE incident, not one per dip.
+// Durations still count only the time actually beyond the limit.
+export const HYST_PCT = 2;
 
 // Defaults for an 11 kV feeder; every value is overridable per feeder.
 export const DEFAULT_RATING = Object.freeze({
@@ -100,13 +105,14 @@ function normSample(s) {
 
 // One breach tracker: counts rising edges and accumulates minutes in breach.
 function tracker() { return { inExc: false, incidents: 0, minutes: 0 }; }
-function step(tr, breach, continuous, dtMin) {
+// breach = beyond the limit; hold = not yet back inside it by the hysteresis margin.
+function step(tr, breach, hold, continuous, dtMin) {
   if (!continuous) tr.inExc = false;
   if (breach) {
     if (!tr.inExc) tr.incidents += 1;
     tr.inExc = true;
     tr.minutes += dtMin;
-  } else {
+  } else if (!(tr.inExc && hold)) {
     tr.inExc = false;
   }
 }
@@ -142,9 +148,17 @@ export function computeFeederKpis(samples, rating, opts) {
     CH: (s, p) => s.i[p] != null && s.i[p] > iHi,
     CL: (s, p) => s.i[p] != null && s.i[p] < iLo,
   };
+  const vDb = R.v_nominal_v * HYST_PCT / 100, iDb = R.i_nominal_a * HYST_PCT / 100;
+  const holds = {
+    VH: (s, p) => s.v[p] != null && s.v[p] > vHi - vDb,
+    VL: (s, p) => s.v[p] != null && s.v[p] < vLo + vDb,
+    CH: (s, p) => s.i[p] != null && s.i[p] > iHi - iDb,
+    CL: (s, p) => s.i[p] != null && s.i[p] < iLo + iDb,
+  };
   const trk = {};
   for (const k of Object.keys(tests)) for (const sfx of SUFFIXES) trk[`${k}_${sfx}`] = tracker();
   const breach = (k, s, sfx) => (sfx === 'T' ? PHASES.some((p) => tests[k](s, p)) : tests[k](s, sfx));
+  const hold = (k, s, sfx) => (sfx === 'T' ? PHASES.some((p) => holds[k](s, p)) : holds[k](s, sfx));
 
   // Seed the trackers from the prior sample: an excursion already running at
   // `from` continues rather than counting as a new incident.
@@ -174,7 +188,7 @@ export function computeFeederKpis(samples, rating, opts) {
     }
     liveMinutes += dtMin;
 
-    for (const k of Object.keys(tests)) for (const sfx of SUFFIXES) step(trk[`${k}_${sfx}`], breach(k, s, sfx), continuous, dtMin);
+    for (const k of Object.keys(tests)) for (const sfx of SUFFIXES) step(trk[`${k}_${sfx}`], breach(k, s, sfx), hold(k, s, sfx), continuous, dtMin);
 
     for (const p of PHASES) {
       const v = s.v[p], i = s.i[p];

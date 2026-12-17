@@ -51,6 +51,7 @@ Only GOOD and SUBSTITUTED samples are used.
    After upgrading, recompute stored days: `POST /api/analytics/feeder-kpi/rollup {from, to}`.
 3. **_T (total)**: incidents/durations = any phase in breach; stress = R+Y+B;
    max = highest phase; min and sag = lowest phase.
+   **Hysteresis:** a V/I high or low incident ends only when the value is back inside the limit by 2 % of nominal (`HYST_PCT`), so a value hovering on a limit counts once, not once per noisy dip. Durations count only the time actually beyond the limit.
 4. **Voltage sag (FVSM)**: residual voltage between 10 % and `v_sag_pct` (90 %) of
    nominal, IEC 61000-4-30 style. Reported as the deepest residual. Empty = no sag.
 5. **Current sag (FCSM)**: a drop of more than `i_sag_drop_pct` (30 %) against the
