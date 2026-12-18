@@ -24,7 +24,7 @@ import { seed } from './infra/seed.js';
 import { api } from './routes/api.js';
 import { repo } from './infra/repo.js';
 import { requireAuth, socketAuth } from './routes/auth.js';
-import { errorHandler } from './routes/errors.js';
+import { errorHandler, describeError } from './routes/errors.js';
 import { requestLog } from './routes/requestLog.js';
 import { mountIntakeParsers } from './routes/intake.js';
 import { bus, initBus, NOT_BROADCAST } from './domain/bus.js';
@@ -89,7 +89,7 @@ console.log(`[role] ${ROLE}`);
 // a fatal error now exits with code 1.
 let startupDone = false;
 function logFatal(kind, err) {
-  console.error(`[fatal] ${kind} at ${new Date().toISOString()}:`, err?.stack || err);
+  console.error(`[fatal] ${kind} at ${new Date().toISOString()}: ${describeError(err)}\n`, err?.stack || err);
   if (!startupDone) {
     console.error('[fatal] startup did not finish: exiting with code 1');
     process.exit(1);
@@ -236,20 +236,18 @@ if (!RUNS_HTTP_API) {
     promise.catch(() => { if (publicData?.promise === promise) publicData = null; }); // do not cache a failure
     return promise;
   };
+  // A failure goes to errorHandler (it used to answer 500 "lookup failed" and log nothing):
+  // a busy or unreachable database gets 503 + Retry-After, and the log says why.
   app.get('/api/public/outage-status', publicRateLimit, async (req, res) => {
-    try {
-      const { ref, zone } = req.query;
-      // only active incidents, only safe public fields (domain/publicStatus.js);
-      // planned outages (OMS-01) are labelled as planned, with their window
-      const [plannedRows, live] = await publicSnapshot();
-      const planned = new Map(plannedRows.map((p) => [p.incident_id, p]));
-      // The live view holds every unfinished incident (all publicOutages shows); it used to load every
-      // incident ever, on a page any customer can hit during a storm.
-      const safe = publicOutages(live, planned, { ref, zone });
-      res.json({ count: safe.length, outages: safe });
-    } catch (e) {
-      res.status(500).json({ error: 'lookup failed' });
-    }
+    const { ref, zone } = req.query;
+    // only active incidents, only safe public fields (domain/publicStatus.js);
+    // planned outages (OMS-01) are labelled as planned, with their window
+    const [plannedRows, live] = await publicSnapshot();
+    const planned = new Map(plannedRows.map((p) => [p.incident_id, p]));
+    // The live view holds every unfinished incident (all publicOutages shows); it used to load every
+    // incident ever, on a page any customer can hit during a storm.
+    const safe = publicOutages(live, planned, { ref, zone });
+    res.json({ count: safe.length, outages: safe });
   });
   app.use('/api', requireAuth, api);
 

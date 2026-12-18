@@ -14,6 +14,9 @@
 import { nanoid } from 'nanoid';
 import { db } from './db.js';
 import { bus, TOPICS } from '../domain/bus.js';
+import { quietFailure } from '../routes/errors.js';
+
+const cleanupFailed = quietFailure('relay.cleanup');
 
 const CHANNEL = 'oms_bus';
 const ORIGIN = nanoid(10);
@@ -97,7 +100,7 @@ export async function enableBusRelay() {
   await listen();
 
   const cleanup = setInterval(() => {
-    db.none("DELETE FROM bus_relay WHERE created_at < now() - interval '1 hour'").catch(() => {});
+    db.none("DELETE FROM bus_relay WHERE created_at < now() - interval '1 hour'").catch(cleanupFailed);
   }, 5 * 60000);
   cleanup.unref?.();
   console.log(`[relay] cross-process bus relay on (origin ${ORIGIN})`);

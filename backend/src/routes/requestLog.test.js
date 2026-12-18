@@ -42,7 +42,7 @@ test('every answer has an X-Request-Id; error bodies carry the same id; success 
     const boom = await fetch(s.base + '/api/boom');
     const b2 = await boom.json();
     assert.equal(boom.status, 500);
-    assert.deepEqual(b2, { error: 'internal server error', requestId: boom.headers.get('x-request-id') });
+    assert.deepEqual(b2, { error: 'internal server error', reason: 'internal', requestId: boom.headers.get('x-request-id') });
   } finally { s.close(); }
 });
 

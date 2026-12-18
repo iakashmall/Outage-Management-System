@@ -18,6 +18,7 @@ import { Dnp3Master, Dnp3TestOutstation, _internal as dnp3Internal } from './rea
 import { computeIndices, customersServed } from './domain/indices.js';
 import { feederAllocations, substationForFeeder } from './domain/prediction.js';
 import { sendRestorationCallbacks } from './realtime/notifier.js';
+import { errorHandler } from './routes/errors.js';
 
 // Complaint phones are encrypted with ENCRYPTION_KEY (pgcrypto). CI doesn't set
 // one; a throwaway key keeps the callback test's complaint contact readable.
@@ -40,6 +41,7 @@ app.use(express.json());
 // (assign, status, audit) be exercised without standing up Keycloak.
 app.use((req, res, next) => { req.user = { username: 'test-harness', roles: ['system_admin', 'oms_operator'] }; next(); });
 app.use('/api', api);
+app.use(errorHandler); // as in index.js: route errors come back as JSON with a status and reason
 
 const server = app.listen(Number(process.env.PORT), async () => {
   const base = `http://127.0.0.1:${process.env.PORT}/api`;
@@ -592,6 +594,21 @@ const server = app.listen(Number(process.env.PORT), async () => {
       !!before && before.tripped_equipment_id == null && before.lat == null && second?.deduplicated === true && second.incidentId === first.incidentId
       && Number(after.tripped_equipment_id) === Number(eq2.id) && Math.abs(after.lat - 29.96) < 1e-9 && after.geog != null,
       after && `${after.tripped_equipment_id} ${after.lat},${after.lon}`);
+  }
+
+  // Error handling: a value Postgres refuses is the caller's mistake (400 with the reason), not a
+  // 500, and the web app's error reports are accepted and checked.
+  {
+    const someInc = (await j('GET', '/incidents')).body.find((i) => i.status !== 'resolved') || inc.body[0];
+    const nul = await j('POST', `/incidents/${someInc.id}/messages`, { body: 'note with a NUL \u0000 character' });
+    check('a value Postgres refuses (NUL in text) is a 400 with the reason, not a 500',
+      nul.status === 400 && nul.body.reason === 'invalid_value' && /NUL/.test(nul.body.error), `${nul.status} ${JSON.stringify(nul.body)}`);
+    const ok = await j('POST', `/incidents/${someInc.id}/messages`, { body: 'normal note' });
+    check('the same route still works with good input', ok.status === 201, `${ok.status}`);
+    const sent = await j('POST', '/web-errors', { errors: [{ where: 'incidents:render', message: 'TypeError: x is undefined', stack: 'at A', platform: 'web', count: 2 }] });
+    check('POST /web-errors accepts a web app error report', sent.status === 200 && sent.body.stored === 1, `${sent.status} ${JSON.stringify(sent.body)}`);
+    const badReport = await j('POST', '/web-errors', { errors: 'nope' });
+    check('POST /web-errors refuses a malformed report with 400', badReport.status === 400, `${badReport.status}`);
   }
 
   console.log('\n  OMS backend self-test\n  ' + '-'.repeat(40));

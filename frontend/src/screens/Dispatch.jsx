@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
+import { quiet as logFailure } from '../lib/errorReport.js'; // 'quiet' is a parameter name below
 import { useLiveIncidents } from '../lib/liveIncidents.js';
 import { dispatchApi } from '../lib/dispatchApi.js';
 import { CrewDot, Icon, SevBadge, crewBusyText, timeAgo, useLiveRefresh, toast } from '../lib/ui.jsx';
@@ -48,7 +49,7 @@ export default function Dispatch() {
   const loadWorkload = (quiet) => dispatchApi.workload()
     .then((w) => { setWl(w); wlErr.current = null; })
     .catch((e) => { if (!quiet || wlErr.current !== e.message) toast(t('dsp.toastWorkload', { msg: e.message }), 'err'); wlErr.current = e.message; });
-  const loadHistory = () => dispatchApi.history().then(setHistory).catch(() => {});
+  const loadHistory = () => dispatchApi.history().then(setHistory).catch(logFailure('dispatch.history'));
   const historySoon = () => { clearTimeout(historyTimer.current); historyTimer.current = setTimeout(loadHistory, 400); };
   const loadLive = (quiet) => { api.crews().then(setCrews); loadWorkload(quiet); };
   const load = () => { loadLive(false); loadHistory(); };

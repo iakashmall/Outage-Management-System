@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { api } from '../lib/api.js';
+import { quiet } from '../lib/errorReport.js';
 import { useLiveRefresh, toast, SrTable, RowButton, focusAfter } from '../lib/ui.jsx';
 import FeederKpiPanel from '../components/FeederKpiPanel.jsx';
 import StandardReports from '../components/StandardReports.jsx';
@@ -141,8 +142,8 @@ export default function Analytics() {
   // Operator shift summary
 
   const loadSms = useCallback(() => {
-    api.smsLog().then((d) => { setSmsLog(d.rows); setSmsDriver(d.driver); }).catch(() => {});
-    api.escalations().then(setEscalations).catch(() => {});
+    api.smsLog().then((d) => { setSmsLog(d.rows); setSmsDriver(d.driver); }).catch(quiet('analytics.sms-log'));
+    api.escalations().then(setEscalations).catch(quiet('analytics.escalations'));
   }, []);
   useEffect(() => {
     if (activeTab !== 'sms') return undefined;

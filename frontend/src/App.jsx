@@ -19,12 +19,15 @@ import { useT, t, setLang, LANGS, tOr } from './lib/i18n.js';
 import IncidentSearch from './components/IncidentSearch.jsx';
 import ProfileMenu from './components/ProfileMenu.jsx';
 import AboutOverlay from './components/AboutOverlay.jsx';
+import { reporter, reportError, quiet } from './lib/errorReport.js';
 
 // Isolates a screen crash so it shows an inline message instead of blanking the
 // whole app. Resets when you navigate to another screen (keyed by `tab`).
+// The crash, with React's component stack, is reported to the backend log (lib/errorReport.js).
 class ScreenBoundary extends Component {
   constructor(p) { super(p); this.state = { err: null }; }
   static getDerivedStateFromError(err) { return { err }; }
+  componentDidCatch(err, info) { reportError('render', err, info?.componentStack); }
   render() {
     if (this.state.err) {
       return (
@@ -120,6 +123,9 @@ function LiveTape() {
 export default function App() {
   const { t, lang } = useT();
   const [tab, setTab] = useState('dashboard');
+  // Every reported error names the screen it happened on. Set while rendering (not in an effect),
+  // so a screen that crashes on its first render is already named.
+  reporter.setScreen(tab);
   // Choosing a screen in the rail moves focus to that screen, so the next Tab
   // reaches its first control instead of the header controls again (WCAG 2.4.1, 2.4.3).
   const mainRef = useRef(null);
@@ -141,7 +147,7 @@ export default function App() {
   const [scada, setScada] = useState(null);
   useEffect(() => {
     let alive = true;
-    const load = () => api.scadaLinks().then((s) => alive && setScada(s)).catch(() => {});
+    const load = () => api.scadaLinks().then((s) => alive && setScada(s)).catch(quiet('scada-links'));
     load();
     const id = setInterval(load, 15000);
     return () => { alive = false; clearInterval(id); };
