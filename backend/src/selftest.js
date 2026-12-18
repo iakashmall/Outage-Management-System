@@ -257,11 +257,19 @@ const server = app.listen(Number(process.env.PORT), async () => {
   await j('PATCH', `/incidents/${rid}/status`, { status: 'pending' });
   const resolvedInc = (await j('PATCH', `/incidents/${rid}/status`, { status: 'resolved' })).body;
 
+  // The publisher sends to this app's mock DMS (/api/dms/restore), which is a simulator: on only with
+  // ENABLE_SIMULATORS=true, 404 otherwise (as in production).
+  const simFlagBeforeDms = process.env.ENABLE_SIMULATORS;
+  delete process.env.ENABLE_SIMULATORS;
+  check('mock DMS /dms/restore is 404 without ENABLE_SIMULATORS',
+    (await j('POST', '/dms/restore', { idempotencyKey: 'selftest-off', incidentId: rid })).status === 404);
+  process.env.ENABLE_SIMULATORS = 'true';
   const pub1 = await publishRestoration(resolvedInc);
   check('restoration command published to DMS on resolve (INT-002)', pub1.skipped === false && pub1.response?.accepted === true, JSON.stringify(pub1.response));
 
   const pub2 = await publishRestoration(resolvedInc);
   check('restoration command is idempotent — no duplicate send', pub2.skipped === true);
+  if (simFlagBeforeDms === undefined) delete process.env.ENABLE_SIMULATORS; else process.env.ENABLE_SIMULATORS = simFlagBeforeDms;
   check('operator resolve sets resolved_at', !!resolvedInc.resolved_at && !resolvedInc.restored_by);
 
   // ---- Phase 2 — P2.2 DNP3-over-IP protocol adapter (INT-003) ----

@@ -7,6 +7,7 @@
 // Pure functions: the route loads incidents and saved specs.
 import { causeCategory, deviceOf, durationMin } from './standardReports.js';
 
+import { csvCell } from './csvCell.js';
 const day = (t) => (t ? new Date(t).toISOString().slice(0, 10) : '');
 
 // type: text | number | date. agg (numbers only, when grouped): sum | avg.
@@ -125,7 +126,7 @@ export function runReport(incidents, rawSpec, now = Date.now()) {
   return { spec, grouped: true, columns, rows, totals, total: rows.length, outages: scoped.length, feeders };
 }
 
-const cell = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+const cell = csvCell; // quoting + formula defusing (domain/csvCell.js)
 export function reportCsv(result, name = 'Custom report') {
   const head = `${cell(name)}\nGenerated,${new Date().toISOString()}\nFrom,${result.spec.from || 'all'}\nTo,${result.spec.to || 'all'}\n` +
     (result.spec.filters.length ? `Filters,${cell(result.spec.filters.map((f) => `${FIELDS[f.field].label} ${OPS[f.op]} ${f.value}`).join('; '))}\n` : '') + '\n';

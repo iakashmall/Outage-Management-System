@@ -23,7 +23,13 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
 const who = (req) => req.user?.username || 'unknown';
 
 const periodQuery = (q) => ({ period: q.period || 'daily', date: q.date, from: q.from, to: q.to });
-const bad = (res, e) => res.status(400).json({ error: e.message });
+// The KPI validators throw plain Error with a message meant for the user; anything else is a bug: log it
+// and answer without its internals.
+const bad = (res, e) => {
+  if (e?.constructor === Error) return res.status(400).json({ error: e.message });
+  console.error('[feeder-kpi] unexpected error', e);
+  return res.status(500).json({ error: 'internal server error' });
+};
 
 feederKpiRoutes.get('/analytics/feeder-kpi/defs', (req, res) => {
   res.json({ defs: KPI_DEFS, suffixes: SUFFIXES, periods: PERIODS, feeders: feederCatalog(),
