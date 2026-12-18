@@ -1,4 +1,4 @@
-and move on furhter witht he changes      # Deploy: equipment master table structure
+# Deploy: equipment master table structure
 
 What this deploys: the empty structure of the equipment master (design: `docs-out/Equipment_Master_Table.docx`,
 `docs/superpowers/specs/2026-12-16-equipment-master-design.md`). It adds the schema `master` with 7 tables plus the empty `base_entity` template, 12 functions
