@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api.js';
+import { quiet } from '../lib/errorReport.js';
 import { toast } from '../lib/ui.jsx';
 import { useT, tOr, locale } from '../lib/i18n.js';
 
@@ -58,7 +59,7 @@ export default function ReportBuilder() {
     api.reportFields().then((r) => { setFields(r.fields); setOps(r.ops); }).catch((e) => setErr(e.message));
     loadSaved();
   }, []);
-  const loadSaved = () => api.savedReports().then(setSaved).catch(() => {});
+  const loadSaved = () => api.savedReports().then(setSaved).catch(quiet('reports.saved'));
 
   // Rerun the preview shortly after the last change.
   useEffect(() => {

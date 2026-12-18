@@ -55,6 +55,7 @@ import { sendSmsVia, maskPhone, smsDriverName } from '../realtime/sms.js';
 import { listEscalations } from '../realtime/escalation.js';
 import { slaDueAt } from '../domain/sla.js';
 import * as wo from '../domain/workOrder.js';
+import { describeError } from './errors.js';
 
 export const api = Router();
 
@@ -754,11 +755,10 @@ api.post('/alarms/:id/ack', requireRole(...ALARM_ACK_ROLES), async (req, res) =>
 });
 
 // Report spec errors: the validators throw plain Error with a message meant for the user. Anything else
-// (a TypeError, a database error) is a bug: log it and answer without its internals.
+// (a TypeError, a database error) goes on to routes/errors.js, which answers and logs why.
 function badSpec(res, e) {
   if (e?.constructor === Error) return res.status(400).json({ error: e.message });
-  console.error('[reports] unexpected error', e);
-  return res.status(500).json({ error: 'internal server error' });
+  throw e;
 }
 
 // ---------- mock DMS endpoint (Phase 2, INT-002) ----------
@@ -800,7 +800,7 @@ async function ingestScadaEvent(req, res, auditAction) {
     res.status(202).json({ accepted: true, event: r.event });
   } catch (e) {
     if (e instanceof ScadaEventError) return res.status(400).json({ error: e.message });
-    console.error("[scada] ingest failed", e); res.status(500).json({ error: "internal server error" });
+    throw e; // routes/errors.js: bad data -> 400 with the reason, busy database -> 503, a bug -> 500 + stack
   }
 }
 
@@ -1296,7 +1296,7 @@ api.post('/report-builder/sms', FM_WRITE, async (req, res) => {
     await sendReportNow();
     res.json({ sent: true });
   } catch (err) {
-    console.error('[send-now] failed:', err.message);
+    console.error(`[send-now] failed: ${describeError(err)}\n`, err?.stack || err);
     res.status(500).json({ sent: false, error: err.message });
   }
 });
@@ -1445,6 +1445,19 @@ api.post('/mobile/crews/:id/app-errors', async (req, res) => {
   if (parsed.error) return res.status(400).json({ error: parsed.error });
   for (const e of parsed.errors) {
     console.warn('[crew-app-error]', JSON.stringify({ crewId, user: actor(req), ...e }));
+  }
+  res.json({ stored: parsed.errors.length });
+});
+
+// Errors the web app caught in a browser (frontend/src/lib/errorReport.js): a screen that
+// crashed, an uncaught error or rejected promise, a background load that failed. Same format and
+// limits as the crew app's above; written to the backend log, one line each, with the user, so an
+// operator's "the screen went blank" can be found and explained. Nothing is stored in the database.
+api.post('/web-errors', async (req, res) => {
+  const parsed = parseAppErrors(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  for (const e of parsed.errors) {
+    console.warn('[web-app-error]', JSON.stringify({ user: actor(req), ...e }));
   }
   res.json({ stored: parsed.errors.length });
 });

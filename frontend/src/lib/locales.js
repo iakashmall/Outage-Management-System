@@ -25,6 +25,9 @@ export const en = {
   'app.language': 'Language',
   'app.errTitle': 'This screen hit an error',
   'app.errBody': 'The rest of the app is still working - pick another tab, or reload.',
+  'app.crashTitle': 'The OMS hit an error',
+  'app.crashBody': 'It has been reported to the server. Reload the page to continue.',
+  'app.reload': 'Reload',
 
   // navigation
   'nav.dashboard': 'Dashboard',
@@ -141,6 +144,9 @@ export const hi = {
   'app.language': 'भाषा',
   'app.errTitle': 'इस स्क्रीन में त्रुटि हुई',
   'app.errBody': 'बाकी ऐप काम कर रहा है - कोई दूसरा टैब चुनें या पेज फिर से लोड करें।',
+  'app.crashTitle': 'OMS में त्रुटि हुई',
+  'app.crashBody': 'इसकी सूचना सर्वर को भेज दी गई है। जारी रखने के लिए पेज फिर से लोड करें।',
+  'app.reload': 'फिर से लोड करें',
 
   'nav.dashboard': 'डैशबोर्ड',
   'nav.map': 'नेटवर्क मानचित्र',

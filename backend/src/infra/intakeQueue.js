@@ -27,6 +27,10 @@
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { db, workerDb } from './db.js';
+import { quietFailure } from '../routes/errors.js';
+
+// Waking the waiting HTTP request is best effort: it also gives up after its own timeout.
+const notifyFailed = quietFailure('queue.notify-done');
 
 const envInt = (name, dflt) => {
   const n = Number(process.env[name]);
@@ -412,7 +416,7 @@ export function startIntakeConsumer(handlers, opts = {}) {
         console.error(`[queue] item ${item.id} (${item.kind}) rejected, moved to dead letter: ${err.message}`);
         await deadLetter(item.id, err.message, item.claim);
         // wake an HTTP request waiting for this item (it then reads the reason)
-        if (item.payload?.qid) await notifyDone(pool, item.payload.qid).catch(() => {});
+        if (item.payload?.qid) await notifyDone(pool, item.payload.qid).catch(notifyFailed);
         return;
       }
       await failed(item, err?.message || String(err));

@@ -60,6 +60,11 @@ import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostname } from 'node:os';
 import { RetryQueue } from './retryQueue.js';
+import { quietFailure } from '../routes/errors.js';
+
+// The shared status in Redis only feeds /scada/links on a standby server: a failure must not stop the link.
+const publishFailed = quietFailure('opcua.publish-status');
+const readSharedFailed = quietFailure('opcua.read-shared-status');
 
 const DEFAULT_CONFIG = fileURLToPath(new URL('../../config/opcua.json', import.meta.url));
 const DEFAULT_PKI = fileURLToPath(new URL('../../opcua-pki', import.meta.url));
@@ -475,7 +480,7 @@ export async function startOpcuaExclusive({ runExclusive, start = () => startOpc
     log(`[opcua] SCADA link: this server (${serverName()}) is active`);
     await start();
     const publish = () => Promise.resolve(sharedCache.cacheSet(SHARED_KEY,
-      { server: serverName(), at: new Date().toISOString(), status: opcuaStatus() }, Math.max(5, Math.ceil((publishMs * 4) / 1000)))).catch(() => {});
+      { server: serverName(), at: new Date().toISOString(), status: opcuaStatus() }, Math.max(5, Math.ceil((publishMs * 4) / 1000)))).catch(publishFailed);
     publish();
     clearInterval(publishTimer);
     publishTimer = setInterval(publish, publishMs);
@@ -487,7 +492,7 @@ export async function startOpcuaExclusive({ runExclusive, start = () => startOpc
 export async function opcuaStatusShared() {
   const own = { ...opcuaStatus(), mode, server: serverName() };
   if (mode !== 'standby') return own;
-  const remote = sharedCache ? await Promise.resolve(sharedCache.cacheGet(SHARED_KEY)).catch(() => null) : null;
+  const remote = sharedCache ? await Promise.resolve(sharedCache.cacheGet(SHARED_KEY)).catch(readSharedFailed) : null;
   if (!remote?.status) return { ...own, activeServer: null };
   return { ...remote.status, mode, server: own.server, activeServer: remote.server, reportedAt: remote.at };
 }

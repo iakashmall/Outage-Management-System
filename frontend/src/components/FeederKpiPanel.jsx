@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { SrTable, RowButton } from '../lib/ui.jsx';
 import { api } from '../lib/api.js';
+import { quiet } from '../lib/errorReport.js';
 import { useT, t as tt, tOr, locale } from '../lib/i18n.js';
 import { TrendChart, WorstBars, allZeroMessage } from './KpiCharts.jsx';
 import FeederPdfPicker from './FeederPdfPicker.jsx';
@@ -107,7 +108,7 @@ export default function FeederKpiPanel() {
   useEffect(() => {
     if (mode !== 'one' || !feeder) return undefined;
     let live = true;
-    const load = () => api.feederKpiSeries(params).then((d) => { if (live) setSeries(d); }).catch(() => {});
+    const load = () => api.feederKpiSeries(params).then((d) => { if (live) setSeries(d); }).catch(quiet('feeder-kpi.series'));
     setSeries(null);
     load();
     const tm = setInterval(() => { const r = dataRef.current?.range; if (r && new Date(r.to) > new Date()) load(); }, 60_000);

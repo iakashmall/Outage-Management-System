@@ -12,6 +12,7 @@ import { bus } from '../domain/bus.js';
 import { repo } from '../infra/repo.js';
 import { sendSmsVia } from './sms.js';
 import { overallStatus } from '../domain/uptime.js';
+import { quietFailure } from '../routes/errors.js';
 
 const TIMEOUT_MS = 3000;
 export const intervalS = () => Math.max(10, Number(process.env.UPTIME_INTERVAL_S) || 30);
@@ -93,7 +94,8 @@ export function startUptimeMonitor() {
   tick();
   setInterval(tick, every * 1000).unref?.();
   // keep 400 days (a full year of evidence plus margin), pruned daily
-  const prune = () => db.none("DELETE FROM uptime_checks WHERE ts < now() - interval '400 days'").catch(() => {});
+  const pruneFailed = quietFailure('uptime.prune');
+  const prune = () => db.none("DELETE FROM uptime_checks WHERE ts < now() - interval '400 days'").catch(pruneFailed);
   prune(); setInterval(prune, 86400000).unref?.();
   console.log(`  [uptime] recording health every ${every}s · alerts to ${(process.env.UPTIME_ALERT_TO || '').split(',').filter(Boolean).length} number(s) (UPTIME_ALERT_TO)`);
 }
