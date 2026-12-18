@@ -80,13 +80,13 @@
     "node-cron": "^4.6.0",
     "node-opcua-certificate-manager": "^2.195.0",
     "node-opcua-client": "^2.195.0",
-    "nodemailer": "^9.0.5",
+    "nodemailer": "^10.6.7",
     "pdfkit": "^0.20.2",
     "pg-promise": "^11",
     "redis": "^6.2.1",
     "sharp": "^0.35.4",
     "socket.io": "^4.7.5",
-    "vite": "8.2.2"
+    "vite": "8.2.6"
   },
   "engines": {
     "node": ">=22.5.0"
