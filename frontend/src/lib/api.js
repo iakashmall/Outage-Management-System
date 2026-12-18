@@ -1,5 +1,5 @@
 import { io } from 'socket.io-client';
-import { freshAuthHeader, refreshToken } from './auth.js';
+import { authHeader, freshAuthHeader, refreshToken } from './auth.js';
 
 const BASE = '/api';
 export async function req(method, path, body, retried = false) {
@@ -200,5 +200,16 @@ export const api = {
   
 };
 
-// singleton socket
-export const socket = io('/', { transports: ['websocket', 'polling'], autoConnect: true });
+// singleton socket. The server refuses a connection without a valid Keycloak token ("unauthorized"); auth is
+// a function so every (re)connect sends the current token. A refused connection is not retried by Socket.IO
+// itself, so renew the token and try again (also covers this module loading before the sign-in finished).
+const bearer = (h) => (h.Authorization || '').replace(/^Bearer /, '');
+export const socket = io('/', {
+  transports: ['websocket', 'polling'],
+  autoConnect: true,
+  auth: (cb) => cb({ token: bearer(authHeader()) }),
+});
+socket.on('connect_error', (err) => {
+  if (err.message !== 'unauthorized') return; // network errors: Socket.IO reconnects by itself
+  setTimeout(async () => { await freshAuthHeader(); socket.connect(); }, 2000);
+});

@@ -23,7 +23,7 @@ import { db, ensureSchema } from './infra/db.js';
 import { seed } from './infra/seed.js';
 import { api } from './routes/api.js';
 import { repo } from './infra/repo.js';
-import { requireAuth } from './routes/auth.js';
+import { requireAuth, socketAuth } from './routes/auth.js';
 import { errorHandler } from './routes/errors.js';
 import { mountIntakeParsers } from './routes/intake.js';
 import { bus, initBus, NOT_BROADCAST } from './domain/bus.js';
@@ -243,7 +243,13 @@ if (!RUNS_HTTP_API) {
   app.use(errorHandler);
 
   const http = createServer(app);
-  const io = new Server(http, { cors: { origin: '*' } });
+  // Socket.IO needs a Keycloak token (routes/auth.js socketAuth). Browser origins: SOCKET_CORS_ORIGINS
+  // (comma-separated, e.g. https://oms.example.in), or any origin when unset. The dashboard is served from
+  // the same origin and the crew app is native (no Origin header), so neither needs an entry; the token,
+  // not the origin, is what keeps strangers out.
+  const socketOrigins = (process.env.SOCKET_CORS_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean);
+  const io = new Server(http, { cors: { origin: socketOrigins.length ? socketOrigins : '*' } });
+  io.use(socketAuth);
 
   // Bridge every domain event straight to WebSocket subscribers.
   // The frontend and mobile app both listen on these topic names.

@@ -176,6 +176,9 @@ const server = app.listen(Number(process.env.PORT), async () => {
   check('POST /calls/:id/reject is 403 without a permitted role', await j2('POST', '/calls/CALL-006/reject', { reason: 'not valid' }) === 403);
   check('POST /calls/:id/to-incident is 403 without a permitted role', await j2('POST', '/calls/CALL-006/to-incident') === 403);
   check('GET /calls stays readable without those roles', await j2('GET', '/calls') === 200);
+  check('POST /alarms/:id/ack is 403 for a crew role', await j2('POST', '/alarms/ALM-001/ack') === 403);
+  check('POST /alarms/ack-all is 403 for a crew role', await j2('POST', '/alarms/ack-all') === 403);
+  check('GET /alarms stays readable for a crew role', await j2('GET', '/alarms') === 200);
   check('POST /scada/fault is 403 for a crew role (OMS-02)', await j2('POST', '/scada/fault', { tag: 'X.Y.CB1.TRIP' }) === 403);
   server2.close();
   const savedSimFlag = process.env.ENABLE_SIMULATORS;

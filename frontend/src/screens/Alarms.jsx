@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api.js';
+import { currentUser } from '../lib/auth.js';
 import { Icon, timeAgo, useLiveRefresh, toast } from '../lib/ui.jsx';
 import { useT, t as tt } from '../lib/i18n.js';
 
@@ -40,6 +41,8 @@ export default function Alarms({ openIncident } = {}) {
   const unacked = totals.unacked ?? alarms.filter((a) => !a.ack).length;
   const counts = [1, 2, 3].map((p, i) => totals.byPriority[i] ?? alarms.filter((a) => a.priority === p && !a.ack).length);
 
+  // Same roles as POST /alarms/:id/ack and /alarms/ack-all (backend ALARM_ACK_ROLES); others only read.
+  const canAck = currentUser().roles.some((r) => ['oms_operator', 'scada_operator', 'system_admin'].includes(r));
   const ack = async (id) => { try { await api.ackAlarm(id); toast(tt('al.ackedToast')); load(); } catch (e) { toast(e.message, 'err'); } };
   const ackAll = async () => { try { await api.ackAll(); toast(tt('al.allAckedToast')); load(); } catch (e) { toast(e.message, 'err'); } };
 
@@ -56,7 +59,7 @@ export default function Alarms({ openIncident } = {}) {
             <button className={show === 'active' ? 'on' : ''} onClick={() => setShow('active')}>{t('al.active')}</button>
             <button className={show === 'all' ? 'on' : ''} onClick={() => setShow('all')}>{t('al.all')}</button>
           </div>
-          <button className="btn btn-primary" disabled={!unacked} onClick={ackAll}>
+          <button className="btn btn-primary" disabled={!unacked || !canAck} onClick={ackAll}>
             <Icon name="check" size={16} /> {t('al.ackAll', { n: unacked })}
           </button>
         </div>
@@ -103,7 +106,7 @@ export default function Alarms({ openIncident } = {}) {
                     <td className="muted">{timeAgo(a.ts)}</td>
                     <td>{a.ack
                       ? <span className="muted" style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}><Icon name="check" size={14} /> {t('al.acked')}</span>
-                      : <button className="btn btn-sm" onClick={() => ack(a.id)}>{t('al.ack')}</button>}</td>
+                      : <button className="btn btn-sm" disabled={!canAck} onClick={() => ack(a.id)}>{t('al.ack')}</button>}</td>
                   </tr>
                 );
               })}
