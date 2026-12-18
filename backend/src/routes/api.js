@@ -744,12 +744,22 @@ api.get('/alarms', async (req, res) => {
   return sendCachedList(req, res, `alarms:${hours}:${limit}`, produce);
 });
 
-api.post('/alarms/:id/ack', async (req, res) => {
+// Acknowledging alarms: operators, SCADA operators and admins (was any signed-in user, crew included).
+const ALARM_ACK_ROLES = ['oms_operator', 'scada_operator', 'system_admin'];
+api.post('/alarms/:id/ack', requireRole(...ALARM_ACK_ROLES), async (req, res) => {
   const a = await repo.updateAlarm(req.params.id, { ack: 1 });
   await repo.audit(actor(req), 'alarm.ack', req.params.id);
   bus.publish(TOPICS.ALARM_ACKED, a);
   res.json(a);
 });
+
+// Report spec errors: the validators throw plain Error with a message meant for the user. Anything else
+// (a TypeError, a database error) is a bug: log it and answer without its internals.
+function badSpec(res, e) {
+  if (e?.constructor === Error) return res.status(400).json({ error: e.message });
+  console.error('[reports] unexpected error', e);
+  return res.status(500).json({ error: 'internal server error' });
+}
 
 // ---------- mock DMS endpoint (Phase 2, INT-002) ----------
 // Stands in for the utility's real DMS REST interface so the restoration
@@ -758,13 +768,16 @@ api.post('/alarms/:id/ack', async (req, res) => {
 // A real DMS integration would replace DMS_RESTORATION_URL in .env with the
 // utility's actual endpoint; this route then becomes dead code, kept only
 // for local dev/demo.
+// Only with ENABLE_SIMULATORS=true (off in production: 404, like the other simulators). The key set is
+// capped so a long-running dev server cannot grow it without bound.
 const seenIdempotencyKeys = new Set();
-api.post('/dms/restore', async (req, res) => {
+api.post('/dms/restore', requireSimulators, async (req, res) => {
   const { idempotencyKey, incidentId, feeder, action } = req.body || {};
   if (!idempotencyKey || !incidentId) return res.status(400).json({ error: 'idempotencyKey and incidentId are required' });
   if (seenIdempotencyKeys.has(idempotencyKey)) {
     return res.json({ accepted: true, duplicate: true, message: 'already processed - idempotent no-op' });
   }
+  if (seenIdempotencyKeys.size >= 10000) seenIdempotencyKeys.delete(seenIdempotencyKeys.values().next().value);
   seenIdempotencyKeys.add(idempotencyKey);
   console.log(`[mock-dms] restoration command: ${action} on ${feeder || incidentId}`);
   res.json({ accepted: true, duplicate: false, switchState: 'CLOSED', ts: new Date().toISOString() });
@@ -818,7 +831,7 @@ api.post('/scada/dnp3-test/:index/:action', requireRole('scada_operator', 'syste
   res.status(202).json({ accepted: true, index, action, note: 'The DNP3 link picks this up on its next poll.' });
 });
 
-api.post('/alarms/ack-all', async (req, res) => {
+api.post('/alarms/ack-all', requireRole(...ALARM_ACK_ROLES), async (req, res) => {
   // NOTE: was `.forEach(async ...)` - that pattern doesn't await, so it's a
   // correctness bug once repo calls are async. Use a real loop instead.
   for (const a of await repo.unackedAlarms()) {
@@ -1210,7 +1223,7 @@ const specFrom = (b) => ({ columns: b.columns, filters: b.filters, groupBy: b.gr
 api.get('/report-builder/fields', (req, res) => res.json({ fields: fieldList(), ops: OPS }));
 api.post('/report-builder/run', async (req, res) => {
   let result;
-  try { result = runReport(await repo.incidents(), specFrom(req.body || {})); } catch (e) { return res.status(400).json({ error: e.message }); }
+  try { result = runReport(await repo.incidents(), specFrom(req.body || {})); } catch (e) { return badSpec(res, e); }
   if (req.query.format === 'csv') {
     const name = String(req.body?.name || 'Custom report').slice(0, 80);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -1226,7 +1239,7 @@ api.post('/report-builder/saved', FM_WRITE, async (req, res) => {
   const name = String(req.body?.name || '').trim().slice(0, 80);
   if (!name) return res.status(400).json({ error: 'Give the report a name' });
   let spec;
-  try { spec = validateSpec(specFrom(req.body?.spec || {})); } catch (e) { return res.status(400).json({ error: e.message }); }
+  try { spec = validateSpec(specFrom(req.body?.spec || {})); } catch (e) { return badSpec(res, e); }
   const same = await db.oneOrNone('SELECT id FROM saved_reports WHERE lower(name) = lower($1)', [name]);
   const row = same
     ? await db.one('UPDATE saved_reports SET name = $2, spec = $3, created_by = $4, created_at = now() WHERE id = $1 RETURNING id, name, spec, created_by, created_at', [same.id, name, spec, actor(req)])
@@ -1243,7 +1256,7 @@ api.delete('/report-builder/saved/:id', FM_WRITE, async (req, res) => {
 api.post('/report-builder/sms', FM_WRITE, async (req, res) => {
   const name = String(req.body?.name || 'Custom report').trim().slice(0, 60);
   let list;
-  try { list = feederSummaries(await repo.incidents(), specFrom(req.body?.spec || {}), name); } catch (e) { return res.status(400).json({ error: e.message }); }
+  try { list = feederSummaries(await repo.incidents(), specFrom(req.body?.spec || {}), name); } catch (e) { return badSpec(res, e); }
   const sent = [], noManager = [];
   for (const { feeder, body } of list) {
     const r = await smsFeederManager({ feeder, body, subject: `Report: ${name}`, by: actor(req) });

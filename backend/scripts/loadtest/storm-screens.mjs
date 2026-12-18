@@ -65,7 +65,7 @@ function throttle(fn, ms) {
 // Screens
 const sockets = [];
 for (let i = 0; i < Number(nScreens); i++) {
-  const s = io(BASE, { transports: ['websocket'], forceNew: true });
+  const s = io(BASE, { transports: ['websocket'], forceNew: true, auth: { token } });
   sockets.push(s);
   await load(['/api/incidents', '/api/crews', '/api/indicators']); // first load
   const onInc = mode === 'old'

@@ -14,6 +14,9 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { apiBase, loadServer } from "./server";
 import { quiet } from "./errorLog";
 const IS_WEB = Platform.OS === "web";
+// On a server error, add the first 8 characters of the backend's request id, so the crew can quote it and an
+// admin can find the call in the backend log (docker compose logs oms-backend | grep <ref>).
+const withRef = (msg, status, data) => (status >= 500 && data?.requestId ? `${msg} (ref ${String(data.requestId).slice(0, 8)})` : msg);
 const WEB_API_URL = "/api";
 const JOBS_CACHE_KEY = "oms-jobs-cache";
 const JOBS_CACHE_SYNCED_AT_KEY = "oms-jobs-cache-synced-at";
@@ -116,7 +119,7 @@ async function req(path, method = "GET", body, timeoutMs) {
     try { data = JSON.parse(text); } catch { /* plain-text error body */ }
     // This crew login was since signed in on another phone (backend domain/crewSessions.js): sign out here.
     if (response.status === 401 && data.code === "SESSION_REPLACED") (await session()).endSession("replaced");
-    throw Object.assign(new Error(data.message || data.error || text || `HTTP ${response.status}`), { status: response.status, code: data.code });
+    throw Object.assign(new Error(withRef(data.message || data.error || text || `HTTP ${response.status}`, response.status, data), { status: response.status, code: data.code, requestId: data.requestId });
   }
   return response.json();
 }
@@ -403,7 +406,7 @@ async function plannedReq(path, method = "GET", body) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw Object.assign(new Error(data.message || data.error || `HTTP ${response.status}`), { status: response.status, code: data.code });
+    throw Object.assign(new Error(withRef(data.message || data.error || `HTTP ${response.status}`, response.status, data), { status: response.status, code: data.code, requestId: data.requestId });
   }
   return data;
 }

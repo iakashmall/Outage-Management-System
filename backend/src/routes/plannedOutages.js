@@ -202,7 +202,8 @@ r.post('/planned-outages/:id/switching-plan/draft', operator, needActor, async (
   try {
     trace = await traceSection(workMrid);
   } catch (e) {
-    return res.status(409).json({ code: 'NETWORK_UNAVAILABLE', message: `network model not available (${e.message}); build the plan manually` });
+    console.error('[planned-outage] network trace failed', e);
+    return res.status(409).json({ code: 'NETWORK_UNAVAILABLE', message: 'network model not available; build the plan manually' });
   }
   if (!trace.found) return res.status(404).json({ code: 'EQUIPMENT_NOT_FOUND', message: trace.reason });
   const steps = draftFromTrace(trace, { crewId, workLabel: req.body?.workLabel });
@@ -249,7 +250,8 @@ r.post('/incidents/:id/switching-plan/draft', operator, needActor, async (req, r
   try {
     trace = await traceSection(workMrid);
   } catch (e) {
-    return res.status(409).json({ code: 'NETWORK_UNAVAILABLE', message: `network model not available (${e.message}); build the plan manually` });
+    console.error('[planned-outage] network trace failed', e);
+    return res.status(409).json({ code: 'NETWORK_UNAVAILABLE', message: 'network model not available; build the plan manually' });
   }
   if (!trace.found) return res.status(404).json({ code: 'EQUIPMENT_NOT_FOUND', message: trace.reason });
   // The first save creates the plan, in the same transaction (repo.withPlan).

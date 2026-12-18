@@ -21,9 +21,9 @@ export function errorHandler(err, req, res, next) {
   }
   if (isPoolTimeout(err)) {
     // Expected under load, so one line without the stack.
-    console.error(`[db busy] ${req.method} ${req.originalUrl}: ${err.message}`);
+    console.error(`[db busy] ${req.id || '-'} ${req.method} ${req.originalUrl.split('?')[0]}: ${err.message}`);
   } else {
-    console.error(`[unhandled route error] ${req.method} ${req.originalUrl}:`, err?.stack || err);
+    console.error(`[unhandled route error] ${req.id || '-'} ${req.method} ${req.originalUrl.split('?')[0]}:`, err?.stack || err);
   }
   if (res.headersSent) return next(err);
   if (isPoolTimeout(err)) return res.status(503).json({ error: 'database busy, try again' });
