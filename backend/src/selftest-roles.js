@@ -17,6 +17,10 @@ if (!process.env.DATABASE_URL || (!/scratch/i.test(process.env.DATABASE_URL) && 
   process.exit(2);
 }
 const { db } = await import('./infra/db.js');
+// Socket.IO needs a Keycloak token: serve our own signing keys and mint one (same harness as the load tests).
+const { startFakeIdp } = await import('../scripts/loadtest/lib.mjs');
+const idp = await startFakeIdp();
+const TOKEN = idp.mint('selftest.roles', ['oms_operator']);
 
 let fails = 0, passes = 0;
 const check = (name, ok, extra = '') => {
@@ -38,7 +42,7 @@ async function start(role, extraEnv = {}) {
   const port = await freePort();
   const child = spawn(process.execPath, ['src/index.js'], {
     cwd: new URL('..', import.meta.url),
-    env: { ...process.env, ROLE: role, PORT: String(port), SIMULATOR: 'off', FEEDER_TELEMETRY_SIM: 'off',
+    env: { ...process.env, KEYCLOAK_JWKS_URI: idp.jwksUri, ROLE: role, PORT: String(port), SIMULATOR: 'off', FEEDER_TELEMETRY_SIM: 'off',
       JOB_LOCK_RETRY_MS: '1000', QUEUE_POLL_MS: '100', ...extraEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -60,11 +64,18 @@ const jobLocks = () => db.any(`SELECT l.pid, count(*)::int n FROM pg_locks l
 const same = (a, b) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
 
 // Minimal Socket.IO (EIO 4) client over HTTP long-polling: no extra dependency.
-async function socketClient(base) {
+// The connect packet carries the handshake auth: 40{"token":...}. The server answers 40{sid} or 44{message}.
+async function socketConnect(base, token) {
   const url = (sid) => `${base}/socket.io/?EIO=4&transport=polling${sid ? `&sid=${sid}` : ''}`;
   const open = await (await fetch(url())).text();
   const sid = JSON.parse(open.slice(1)).sid;
-  await fetch(url(sid), { method: 'POST', body: '40' });
+  await fetch(url(sid), { method: 'POST', body: '40' + (token === undefined ? '' : JSON.stringify({ token })) });
+  const reply = await (await fetch(url(sid), { signal: AbortSignal.timeout(10000) })).text();
+  return { url, sid, reply };
+}
+async function socketClient(base) {
+  const { url, sid, reply } = await socketConnect(base, TOKEN);
+  if (!reply.startsWith('40')) throw new Error(`socket connect refused: ${reply}`);
   const events = [];
   let alive = true;
   (async () => {
@@ -110,6 +121,16 @@ try {
     check('ROLE=api: no simulator ran, though SIMULATOR is on (no new alarms in 4 s)', alarmsAfter === alarmsBefore, `(${alarmsBefore} -> ${alarmsAfter})`);
     check('ROLE=api: REST API and Socket.IO are served',
       (await fetch(api.base + '/api/incidents')).status === 401 && (await fetch(api.base + '/socket.io/?EIO=4&transport=polling')).status === 200);
+  }
+
+  // ---- Socket.IO login: no token or a bad one is refused, a valid one is accepted ----
+  {
+    const none = (await socketConnect(api.base)).reply;
+    const bad = (await socketConnect(api.base, 'not-a-token')).reply;
+    const good = (await socketConnect(api.base, TOKEN)).reply;
+    check('Socket.IO: refused without a token, refused with a bad token, accepted with a valid one',
+      none.startsWith('44') && none.includes('unauthorized') && bad.startsWith('44') && good.startsWith('40'),
+      `(none=${none.slice(0, 40)} bad=${bad.slice(0, 40)} good=${good.slice(0, 4)})`);
   }
 
   // ---- ROLE=worker: health only; consumes the queue; events reach the api ----
@@ -190,5 +211,6 @@ for (const p of procs) if (p.exitCode === null && p.signalCode === null) await s
 if (fails) for (const p of procs) console.log(`--- ${p.role} output (tail) ---\n${p.output.slice(-2000)}`);
 console.log('  ----------------------------------------');
 console.log(`  ${passes}/${passes + fails} passed`);
+idp.close();
 await db.$pool.end().catch(() => {});
 process.exit(fails ? 1 : 0);

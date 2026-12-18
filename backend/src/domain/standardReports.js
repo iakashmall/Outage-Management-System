@@ -9,6 +9,7 @@
 //   closed     Closed Cases              resolved / closed outages with restore time and SLA result
 import { filterIncidents } from './indices.js';
 
+import { csvCell } from './csvCell.js';
 export const REPORTS = {
   history: 'Outage History',
   cause: 'Cause Analysis',
@@ -170,7 +171,7 @@ export function buildStandardReport(kind, incidents, filters = {}, now = Date.no
 }
 
 // CSV for any report: a header block, then one table (two for "worst").
-const cell = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+const cell = csvCell; // quoting + formula defusing (domain/csvCell.js)
 const table = (rows) => {
   if (!rows.length) return 'No rows\n';
   const cols = Object.keys(rows[0]);

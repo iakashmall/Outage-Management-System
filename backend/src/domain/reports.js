@@ -1,13 +1,11 @@
 import PDFDocument from 'pdfkit';
+import { csvCell } from './csvCell.js';
 
 // ---------- CSV ----------
 // Hand-rolled rather than pulling in a CSV library: the data shape here is
 // simple (flat key/value pairs), and a correct RFC-4180 escaper is about
 // 4 lines — not worth a new dependency for.
-function csvEscape(value) {
-  const s = String(value ?? '');
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-}
+const csvEscape = csvCell; // quoting + formula defusing (domain/csvCell.js)
 
 export function buildCsv(indices, meta) {
   const rows = [

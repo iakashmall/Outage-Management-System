@@ -1,5 +1,5 @@
 import { io } from 'socket.io-client';
-import { freshAuthHeader, refreshToken } from './auth.js';
+import { authHeader, freshAuthHeader, refreshToken } from './auth.js';
 
 const BASE = '/api';
 export async function req(method, path, body, retried = false) {
@@ -14,7 +14,12 @@ export async function req(method, path, body, retried = false) {
     try { await refreshToken(true); return req(method, path, body, true); } catch { /* sign-in redirect triggered */ }
   }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { data, status: r.status });
+  // requestId: the backend's id for this call (also in its log line). On a server error, show its first 8
+  // characters so a user can quote it and an admin can find the call: docker compose logs oms-backend | grep <ref>.
+  if (!r.ok) {
+    const ref = r.status >= 500 && data.requestId ? ` (ref ${String(data.requestId).slice(0, 8)})` : '';
+    throw Object.assign(new Error((data.error || r.statusText) + ref), { data, status: r.status, requestId: data.requestId });
+  }
   return data;
 }
 async function exportReliabilityReport(format, filters = {}) {
@@ -200,5 +205,16 @@ export const api = {
   
 };
 
-// singleton socket
-export const socket = io('/', { transports: ['websocket', 'polling'], autoConnect: true });
+// singleton socket. The server refuses a connection without a valid Keycloak token ("unauthorized"); auth is
+// a function so every (re)connect sends the current token. A refused connection is not retried by Socket.IO
+// itself, so renew the token and try again (also covers this module loading before the sign-in finished).
+const bearer = (h) => (h.Authorization || '').replace(/^Bearer /, '');
+export const socket = io('/', {
+  transports: ['websocket', 'polling'],
+  autoConnect: true,
+  auth: (cb) => cb({ token: bearer(authHeader()) }),
+});
+socket.on('connect_error', (err) => {
+  if (err.message !== 'unauthorized') return; // network errors: Socket.IO reconnects by itself
+  setTimeout(async () => { await freshAuthHeader(); socket.connect(); }, 2000);
+});
