@@ -34,7 +34,9 @@ services:
       - "5432:5432"
     volumes:
       - pgdata:/home/postgres/pgdata/data          # the image's real data dir (not /var/lib/postgresql/data)
-      - ../../db/init:/docker-entrypoint-initdb.d:ro   # first boot: keycloak database + OMS extensions
+      # First boot: keycloak database + OMS extensions. Only 00-init.sql: db/init/01-replication.sh would create a
+      # 'replicator' login with a default password allowed from any address, and this port is open to the network.
+      - ../../db/init/00-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U oms"]
       interval: 5s

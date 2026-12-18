@@ -67,6 +67,15 @@ docker exec "$PG" psql -U oms -d oms -Atc "show max_connections" -c "select stri
 
 `deploy/db-server/.env` is git-ignored. Compose reads it because it sits next to the compose file.
 
+**If .20 was first started before this fix** (the compose file then mounted all of `db/init`), remove the replication
+login that the old first boot created. It has a default password and was allowed from any address:
+```bash
+docker exec "$PG" psql -U oms -d oms -Atc "select count(*) from pg_roles where rolname='replicator'"   # 1 = remove it:
+docker exec "$PG" psql -U oms -d oms -c "DROP ROLE IF EXISTS replicator"
+docker exec "$PG" sh -c 'sed -i "/^host\s\+replication\s\+replicator\s/d" "$PGDATA/pg_hba.conf"'
+docker exec "$PG" psql -U oms -d oms -c "select pg_reload_conf()"
+```
+
 **Firewall on .20:** allow inbound TCP 5432 and 6379 **only** from 192.168.10.30 and from the address that
 122.184.90.67 connects from. Postgres requires the password from any address. Redis requires its own password.
 
