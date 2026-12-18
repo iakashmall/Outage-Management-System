@@ -744,7 +744,9 @@ api.get('/alarms', async (req, res) => {
   return sendCachedList(req, res, `alarms:${hours}:${limit}`, produce);
 });
 
-api.post('/alarms/:id/ack', async (req, res) => {
+// Acknowledging alarms: operators, SCADA operators and admins (was any signed-in user, crew included).
+const ALARM_ACK_ROLES = ['oms_operator', 'scada_operator', 'system_admin'];
+api.post('/alarms/:id/ack', requireRole(...ALARM_ACK_ROLES), async (req, res) => {
   const a = await repo.updateAlarm(req.params.id, { ack: 1 });
   await repo.audit(actor(req), 'alarm.ack', req.params.id);
   bus.publish(TOPICS.ALARM_ACKED, a);
@@ -818,7 +820,7 @@ api.post('/scada/dnp3-test/:index/:action', requireRole('scada_operator', 'syste
   res.status(202).json({ accepted: true, index, action, note: 'The DNP3 link picks this up on its next poll.' });
 });
 
-api.post('/alarms/ack-all', async (req, res) => {
+api.post('/alarms/ack-all', requireRole(...ALARM_ACK_ROLES), async (req, res) => {
   // NOTE: was `.forEach(async ...)` - that pattern doesn't await, so it's a
   // correctness bug once repo calls are async. Use a real loop instead.
   for (const a of await repo.unackedAlarms()) {
