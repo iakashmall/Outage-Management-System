@@ -311,6 +311,23 @@ Traffic on these ports is not encrypted. Published Docker ports bypass `ufw`, so
   It also lets crews keep their sign-in through up to 30 days without signal (Keycloak offline sessions), so run it
   again on a server set up before 15 Dec 2026. The backend then keeps one phone per crew login itself (it accepts
   only the newest sign-in of each crew); `CREW_ONE_PHONE=off` in the backend's environment switches that off.
+- Login protection (realm `oms-upcl`): brute-force lockout (10 wrong passwords lock a login for 1 min, growing to
+  15 min, unlocking by itself), password policy (10+ characters, not the username or e-mail), and no password grants
+  on `oms-web`, `oms-mobile` and the realm's `admin-cli` (tokens only from the login page). Settings:
+  `infra/login-protection.json`. A fresh server gets them from `patch-realm.py`; a server whose Keycloak already
+  imported the realm needs this once (`--dry-run` first shows what changes, `--undo` switches it back off):
+  ```bash
+  docker run --rm --network host -v "$PWD:/repo" -w /repo/backend \
+    -e KEYCLOAK_URL=http://127.0.0.1:18081 -e KEYCLOAK_ADMIN_PASSWORD="$OMS_KC_ADMIN_PASSWORD" \
+    node:20-alpine node scripts/setup-login-protection.mjs --dry-run
+  ```
+  Then the same without `--dry-run`. Existing passwords keep working; the policy applies when a password is set or
+  changed, so new crew passwords (also `CREW_PASSWORD` for `setup-mobile-keycloak.mjs`, default `crew123`) need 10+
+  characters. A locked-out user: admin console, Users, the user, "Unlock" (or wait up to 15 min). Test scripts that
+  log in with a password (`check-crew-workflow.mjs`) need a token (`OPERATOR_TOKEN` / `CREW_TOKEN`) on such a server.
+- The public outage lookup (`/api/public/outage-status`, no login) has one shared ceiling for all customers
+  (`PUBLIC_RATE_LIMIT_PER_MIN`, default 12000) and reuses its data for 5 s (`PUBLIC_STATUS_CACHE_MS`), so a flood of
+  lookups costs at most one database read every 5 s.
 - Photos and QR scans go straight into the `oms` database (table `job_photos`, about 100-200 KB per photo, and
   `asset_scans`). Taken offline, they wait on the phone and upload when it is back online.
 

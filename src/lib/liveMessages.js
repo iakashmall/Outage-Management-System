@@ -9,6 +9,7 @@
 import { Platform } from "react-native";
 import { io } from "socket.io-client";
 import { apiBase } from "./server";
+import { getFreshAccessToken } from "./auth";
 
 const MESSAGE_TOPIC = "oms.message.posted";
 
@@ -19,12 +20,23 @@ const MESSAGE_TOPIC = "oms.message.posted";
 export function watchMessages(onChange, onConnection = () => {}) {
   // On web the page is served by Vite, which only proxies /api.
   if (Platform.OS === "web") return () => {};
-  const socket = io(apiBase().replace(/\/api$/, ""), { transports: ["websocket"], reconnectionDelayMax: 10000 });
+  // The server refuses a connection without a valid Keycloak token ("unauthorized"); auth is a function so
+  // every (re)connect sends a fresh one. A refused connection is not retried by Socket.IO itself: try again
+  // in 15 s (the poll keeps messages coming meanwhile).
+  let closed = false;
+  const socket = io(apiBase().replace(/\/api$/, ""), {
+    transports: ["websocket"],
+    reconnectionDelayMax: 10000,
+    auth: (cb) => { getFreshAccessToken().then((token) => cb({ token }), () => cb({ token: null })); },
+  });
+  socket.on("connect_error", (err) => {
+    if (err.message === "unauthorized") setTimeout(() => { if (!closed) socket.connect(); }, 15000);
+  });
   socket.on(MESSAGE_TOPIC, () => onChange());
   socket.on("connect", () => {
     onConnection(true);
     onChange();
   });
   socket.on("disconnect", () => onConnection(false));
-  return () => socket.disconnect();
+  return () => { closed = true; socket.disconnect(); };
 }
