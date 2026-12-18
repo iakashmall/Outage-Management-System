@@ -1,0 +1,15 @@
+{
+  "_comment": "Login protection for realm oms-upcl on servers (audit item 4). Applied by deploy/ubuntu/patch-realm.py (fresh import) and backend/scripts/setup-login-protection.mjs (running Keycloak). Not applied to the laptop dev realm (infra/keycloak-realm.json), where test docs still use password grants.",
+  "realm": {
+    "bruteForceProtected": true,
+    "permanentLockout": false,
+    "failureFactor": 10,
+    "waitIncrementSeconds": 60,
+    "maxFailureWaitSeconds": 900,
+    "maxDeltaTimeSeconds": 43200,
+    "quickLoginCheckMilliSeconds": 1000,
+    "minimumQuickLoginWaitSeconds": 60,
+    "passwordPolicy": "length(10) and notUsername and notEmail"
+  },
+  "noDirectGrantClients": ["oms-web", "oms-mobile", "admin-cli"]
+}

@@ -49,3 +49,16 @@ test('rateLimit: per key, fixed window, 429 with Retry-After, 0 disables', () =>
   assert.equal(run('a'), 200);
   delete process.env.TEST_RL;
 });
+
+test('rateLimit keyOf: one shared bucket for everyone (public outage lookup)', () => {
+  process.env.TEST_RL_SHARED = '2';
+  const mw = rateLimit('t2', { envVar: 'TEST_RL_SHARED', defaultPerMin: 100, keyOf: () => 'all' });
+  const run = (ip) => {
+    const res = { code: 200, headers: {}, set(k, v) { this.headers[k] = v; }, status(c) { this.code = c; return this; }, json() { return this; } };
+    let passed = false;
+    mw({ ip }, res, () => { passed = true; });
+    return passed ? 200 : res.code;
+  };
+  assert.deepEqual([run('1.1.1.1'), run('2.2.2.2'), run('3.3.3.3')], [200, 200, 429]);
+  delete process.env.TEST_RL_SHARED;
+});

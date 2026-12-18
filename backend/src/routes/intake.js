@@ -108,7 +108,8 @@ export function requireSimulators(req, res, next) {
 // it stops a runaway client, not a storm. 0 turns a limit off.
 //   INTAKE_RATE_LIMIT_PER_MIN  complaints and calls, default 6000 (100 a second)
 //   SCADA_RATE_LIMIT_PER_MIN   SCADA events,         default 120000 (2000 a second)
-export function rateLimit(group, { envVar, defaultPerMin, windowMs = 60_000 }) {
+// keyOf(req) overrides the client key (default: the token's username, else the remote address).
+export function rateLimit(group, { envVar, defaultPerMin, windowMs = 60_000, keyOf = null }) {
   const hits = new Map(); // key -> { start, count }
   let sweptAt = Date.now();
   return (req, res, next) => {
@@ -120,7 +121,7 @@ export function rateLimit(group, { envVar, defaultPerMin, windowMs = 60_000 }) {
       for (const [k, v] of hits) if (now - v.start >= windowMs) hits.delete(k);
       sweptAt = now;
     }
-    const key = `${group}:${req.user?.username || req.ip}`;
+    const key = `${group}:${keyOf ? keyOf(req) : (req.user?.username || req.ip)}`;
     let h = hits.get(key);
     if (!h || now - h.start >= windowMs) { h = { start: now, count: 0 }; hits.set(key, h); }
     h.count += 1;
@@ -135,3 +136,9 @@ export function rateLimit(group, { envVar, defaultPerMin, windowMs = 60_000 }) {
 
 export const intakeRateLimit = rateLimit('intake', { envVar: 'INTAKE_RATE_LIMIT_PER_MIN', defaultPerMin: 6000 });
 export const scadaRateLimit = rateLimit('scada', { envVar: 'SCADA_RATE_LIMIT_PER_MIN', defaultPerMin: 120000 });
+// The public outage lookup (no login). One shared budget for everyone: behind Caddy/nginx every customer has the
+// proxy's address, so a per-address limit would be one bucket anyway. A ceiling against floods, not a per-user
+// quota; the lookup's data is also cached for a few seconds (index.js), so the database sees at most one read per
+// cache period however many customers ask.
+//   PUBLIC_RATE_LIMIT_PER_MIN  default 12000 (200 a second, all customers together)
+export const publicRateLimit = rateLimit('public', { envVar: 'PUBLIC_RATE_LIMIT_PER_MIN', defaultPerMin: 12000, keyOf: () => 'all' });

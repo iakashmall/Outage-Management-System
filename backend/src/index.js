@@ -25,7 +25,7 @@ import { api } from './routes/api.js';
 import { repo } from './infra/repo.js';
 import { requireAuth } from './routes/auth.js';
 import { errorHandler } from './routes/errors.js';
-import { mountIntakeParsers } from './routes/intake.js';
+import { mountIntakeParsers, publicRateLimit } from './routes/intake.js';
 import { bus, initBus, NOT_BROADCAST } from './domain/bus.js';
 import { connectRedis } from './infra/redis.js';
 import { startPlannedNotices } from './realtime/plannedNotices.js';
@@ -221,16 +221,28 @@ if (!RUNS_HTTP_API) {
     try { await db.any('SELECT 1 FROM incidents LIMIT 1'); res.json({ status: 'ready' }); }
     catch (e) { res.status(503).json({ status: 'not ready', error: e.message }); }
   });
-  // Public, no-login outage status lookup for customers.
-  app.get('/api/public/outage-status', async (req, res) => {
+  // Public, no-login outage status lookup for customers. Rate-limited (one shared ceiling, routes/intake.js), and
+  // its two reads are shared for PUBLIC_STATUS_CACHE_MS (default 5000): a flood of lookups costs one database read
+  // per period. Every request still filters by its own ref/zone.
+  const PUBLIC_CACHE_MS = Number(process.env.PUBLIC_STATUS_CACHE_MS ?? 5000);
+  let publicData = null; // { at, promise }
+  const publicSnapshot = () => {
+    if (publicData && Date.now() - publicData.at < PUBLIC_CACHE_MS) return publicData.promise;
+    const promise = Promise.all([repo.plannedOutages(), repo.incidentsLive({ hours: 1 })]);
+    publicData = { at: Date.now(), promise };
+    promise.catch(() => { if (publicData?.promise === promise) publicData = null; }); // do not cache a failure
+    return promise;
+  };
+  app.get('/api/public/outage-status', publicRateLimit, async (req, res) => {
     try {
       const { ref, zone } = req.query;
       // only active incidents, only safe public fields (domain/publicStatus.js);
       // planned outages (OMS-01) are labelled as planned, with their window
-      const planned = new Map((await repo.plannedOutages()).map((p) => [p.incident_id, p]));
+      const [plannedRows, live] = await publicSnapshot();
+      const planned = new Map(plannedRows.map((p) => [p.incident_id, p]));
       // The live view holds every unfinished incident (all publicOutages shows); it used to load every
       // incident ever, on a page any customer can hit during a storm.
-      const safe = publicOutages(await repo.incidentsLive({ hours: 1 }), planned, { ref, zone });
+      const safe = publicOutages(live, planned, { ref, zone });
       res.json({ count: safe.length, outages: safe });
     } catch (e) {
       res.status(500).json({ error: 'lookup failed' });
