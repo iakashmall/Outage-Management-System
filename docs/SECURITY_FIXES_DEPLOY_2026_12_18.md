@@ -7,14 +7,15 @@ pull requests against `master`; nothing has been deployed to any server yet.
 
 | | |
 |---|---|
-| PRs | #101 Socket.IO login + alarm ack roles, #102 request ID + access log, #103 small fixes, #104 package updates |
-| Merge order | #101, #102, then #103 (rebased after #102: both add a test file to the same `test:unit` line), #104 |
+| PRs | #101 Socket.IO login + alarm ack roles, #102 request ID + access log, #103 small fixes, #104 package updates, #106 login protection |
+| Merge order | #101, #102, then #103 (rebased after #102: both add a test file to the same `test:unit` line), #104, #106 |
 | Servers | app A 192.168.10.30, app B 122.184.90.67 (public address), DB on 192.168.10.20 |
 | Redeploy | backend + web on both app servers, **and a new crew APK** (the old APK loses live updates, see 3) |
 | Database | no schema change, no migration, no data change |
 | New settings | none required. Optional: `SOCKET_CORS_ORIGINS`, `ACCESS_LOG` (see 2) |
 | Must stay | `ENABLE_SIMULATORS: "false"` in `docker-compose.deploy.yml` (now also hides the mock DMS) |
-| Still open | .20 replicator cleanup (section 0); items 4 and 6 need a team decision (section 5) |
+| One-time Keycloak step | run `setup-login-protection.mjs` once per Keycloak (section 3b) |
+| Still open | .20 replicator cleanup (section 0); item 6 (HTTPS) and the rest of item 7 need a team decision (section 6) |
 
 ## 0. First, on .20 (independent of the PRs)
 
@@ -71,6 +72,20 @@ when convenient.
   `maplibre-gl` 5.24.2, `sharp`, `socket.io`/`ws`, `body-parser`.
 - The crew app shares the lockfile: the next EAS build picks the updates up.
 
+### #106 Login protection (Keycloak) + public lookup ceiling
+- Realm `oms-upcl` on servers (settings in `infra/login-protection.json`):
+  - brute-force protection: 10 wrong passwords lock that login for 1 min, growing to 15 min, unlocking by itself;
+    an admin can unlock at once (admin console, Users, the user, "Unlock")
+  - password policy: 10+ characters, not the username or e-mail. Existing passwords keep working; the policy is
+    checked when a password is set or changed, also by an admin
+  - no password grants on `oms-web`, `oms-mobile` and the realm's `admin-cli`: tokens only from the login page.
+    The web app and the crew app never used password grants, so logins are unchanged for users
+- The laptop dev realm is not changed (test docs still use password grants there).
+- `/api/public/outage-status` (no login): one shared ceiling for all callers, `PUBLIC_RATE_LIMIT_PER_MIN` (default
+  12000), and its data is reused for 5 s (`PUBLIC_STATUS_CACHE_MS`).
+- Trade-off: crew login names are guessable (`crew01`...), so someone could keep one locked by typing wrong
+  passwords (each lock is temporary, at most 15 min). That is how Keycloak's per-user lockout works.
+
 ## 2. Settings
 
 None are required. Optional, in the `oms-backend` environment block (`&backend-env`) of `docker-compose.deploy.yml`:
@@ -95,6 +110,22 @@ docker compose -f docker-compose.deploy.yml -f deploy/db-server/docker-compose.a
 ```
 
 (If a server still runs its own database, drop the second `-f`.)
+
+**3b. Keycloak login protection (once per Keycloak, after #106 is merged and pulled).** The realm file is only read
+when Keycloak first starts, so a running Keycloak needs this script. From the deploy folder:
+
+```bash
+docker run --rm --network host -v "$PWD:/repo" -w /repo/backend \
+  -e KEYCLOAK_URL=http://127.0.0.1:18081 -e KEYCLOAK_ADMIN_PASSWORD="$OMS_KC_ADMIN_PASSWORD" \
+  node:20-alpine node scripts/setup-login-protection.mjs --dry-run    # shows what would change
+# then the same command without --dry-run; running it again prints "already" for everything
+```
+
+Since the .20 move both app servers' Keycloaks share the `keycloak` database on .20, so the settings are stored once:
+run it on one app server, then the dry run on the other should print "already" everywhere. `--undo` switches it all
+back off. After it, new crew passwords need 10+ characters (also `CREW_PASSWORD` if `setup-mobile-keycloak.mjs` is
+run again; its default `crew123` is refused). Test scripts that log in with a password (`check-crew-workflow.mjs`)
+need `OPERATOR_TOKEN` / `CREW_TOKEN` on the servers.
 
 **Crew app.** Build a new APK from `master` (EAS, root Expo app) and install it on the crew phones. Until a phone has
 the new APK, its live socket is refused (the old APK sends no token). Messages still arrive through the app's
@@ -131,6 +162,13 @@ In the browser:
 Crew phone with the new APK: log in, post a message from the dashboard to that crew: it arrives within a few seconds
 (live), not only after 15 s.
 
+Login protection (after 3b):
+- Web and crew logins work as before.
+- `curl -s -d grant_type=password -d client_id=oms-web -d username=x -d password=y http://127.0.0.1:18081/realms/oms-upcl/protocol/openid-connect/token`
+  answers `unauthorized_client ... not allowed for direct access grants`.
+- Optional: with a test login, type a wrong password 10 times on the login page; the right one then fails until
+  an admin unlocks it or 1 min passes.
+
 **Finding a failed call.** A user reports an error with `(ref 1a2b3c4d)`:
 `docker compose -f docker-compose.deploy.yml logs oms-backend | grep 1a2b3c4d`
 
@@ -142,13 +180,8 @@ The database does not need restoring. The new crew APK works with the old backen
 
 ## 6. Not done yet: needs a team decision
 
-From the same audit; these change how people log in or how the servers run, so they were not changed:
+From the same audit, not changed (the team decides):
 
-- **Login protection (audit item 4)**: Keycloak brute-force protection on the `oms-upcl` realm, a password policy,
-  and turning off "Direct access grants" on the `oms-web` client. App B is on a public address, so at least
-  brute-force protection should be on before go-live. It is a realm setting (Keycloak admin console on
-  127.0.0.1:18081 via SSH tunnel); `infra/keycloak-realm.deploy.json` is only read on the first import, so change it
-  in both places.
 - **HTTPS for the crew app and Keycloak production mode (audit item 6)**: the crew app talks to plain
   `http://<server>:4000` and logs in through `http://<server>:18080`, so crew passwords and tokens travel unencrypted
   over mobile data. Keycloak runs `start-dev`. Needs a certificate decision (the phones must trust it) and a crew app
