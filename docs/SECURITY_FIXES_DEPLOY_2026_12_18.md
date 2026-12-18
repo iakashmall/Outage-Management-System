@@ -194,6 +194,8 @@ Login protection (after 3b):
 No schema change, so rollback is images only: re-tag the `pre-update` images and start them with `--no-build`,
 as in `deploy/ubuntu/DEPLOY.md` ("Rollback"), including `oms-worker` (it is built from the same backend Dockerfile).
 The database does not need restoring. The new crew APK works with the old backend too (an old backend ignores the token).
+The Keycloak login protection (3b) is stored in Keycloak, not in the images, so it stays after an image rollback;
+that is fine with the old code too. To switch it off as well, run the 3b command with `--undo`.
 
 ## 6. Not done yet: needs a team decision
 
