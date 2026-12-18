@@ -25,6 +25,7 @@ import { api } from './routes/api.js';
 import { repo } from './infra/repo.js';
 import { requireAuth } from './routes/auth.js';
 import { errorHandler } from './routes/errors.js';
+import { requestLog } from './routes/requestLog.js';
 import { mountIntakeParsers } from './routes/intake.js';
 import { bus, initBus, NOT_BROADCAST } from './domain/bus.js';
 import { connectRedis } from './infra/redis.js';
@@ -181,7 +182,8 @@ setHealthInfo(() => ({
 if (RUNS_JOBS) await startBackgroundJobs('boot');
 
 const app = express();
-if (RUNS_HTTP_API) app.use(cors());
+app.use(requestLog()); // request ID (X-Request-Id, requestId in error bodies) + one log line per call
+if (RUNS_HTTP_API) app.use(cors({ exposedHeaders: ['X-Request-Id'] }));
 startHealthRefresher(); // F3: /api/health answers from stats refreshed in the background
 // Test-only (selftest-scada-intake.js, F2): die after a SCADA batch commits and
 // before its requests are answered. Ignored when NODE_ENV=production.

@@ -14,7 +14,12 @@ export async function req(method, path, body, retried = false) {
     try { await refreshToken(true); return req(method, path, body, true); } catch { /* sign-in redirect triggered */ }
   }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { data, status: r.status });
+  // requestId: the backend's id for this call (also in its log line). On a server error, show its first 8
+  // characters so a user can quote it and an admin can find the call: docker compose logs oms-backend | grep <ref>.
+  if (!r.ok) {
+    const ref = r.status >= 500 && data.requestId ? ` (ref ${String(data.requestId).slice(0, 8)})` : '';
+    throw Object.assign(new Error((data.error || r.statusText) + ref), { data, status: r.status, requestId: data.requestId });
+  }
   return data;
 }
 async function exportReliabilityReport(format, filters = {}) {

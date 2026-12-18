@@ -12,6 +12,14 @@ x-logging: &logging
     max-size: "10m"
     max-file: "3"
 
+# The backend and worker keep more (10 x 50 MB each): they write one access-log line per API call
+# (backend/src/routes/requestLog.js), and a failed call should still be findable days later.
+x-logging-app: &logging-app
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "10"
+
 services:
   postgres:
     image: timescale/timescaledb-ha:pg16
@@ -89,7 +97,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     restart: unless-stopped
-    logging: *logging
+    logging: *logging-app
     mem_limit: 1536m
     depends_on:
       postgres: { condition: service_healthy }
@@ -149,7 +157,7 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     restart: unless-stopped
-    logging: *logging
+    logging: *logging-app
     mem_limit: 1g
     depends_on:
       postgres: { condition: service_healthy }
