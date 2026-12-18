@@ -1,0 +1,157 @@
+# Security fixes of 18 Dec 2026: what changed and how to redeploy
+
+Handoff for Aishanya (and her Claude Code). Source: the read-only security audit of 17 Dec. Everything below is in
+pull requests against `master`; nothing has been deployed to any server yet.
+
+## Handoff summary (read this first)
+
+| | |
+|---|---|
+| PRs | #101 Socket.IO login + alarm ack roles, #102 request ID + access log, #103 small fixes, #104 package updates |
+| Merge order | #101, #102, then #103 (rebased after #102: both add a test file to the same `test:unit` line), #104 |
+| Servers | app A 192.168.10.30, app B 122.184.90.67 (public address), DB on 192.168.10.20 |
+| Redeploy | backend + web on both app servers, **and a new crew APK** (the old APK loses live updates, see 3) |
+| Database | no schema change, no migration, no data change |
+| New settings | none required. Optional: `SOCKET_CORS_ORIGINS`, `ACCESS_LOG` (see 2) |
+| Must stay | `ENABLE_SIMULATORS: "false"` in `docker-compose.deploy.yml` (now also hides the mock DMS) |
+| Still open | .20 replicator cleanup (section 0); items 4 and 6 need a team decision (section 5) |
+
+## 0. First, on .20 (independent of the PRs)
+
+PR #100 (merged) stopped the DB server from creating a `replicator` login. .20 was set up **before** that fix, so the
+login probably exists there, with the public default password `repl_pass_2026`, allowed from any address. Run on .20
+(also in `docs/DB_SERVER_20_PLAN.md`, step 1):
+
+```bash
+PG=$(docker ps -q --filter label=com.docker.compose.project=oms-db --filter label=com.docker.compose.service=postgres)
+docker exec "$PG" psql -U oms -d oms -Atc "select count(*) from pg_roles where rolname='replicator'"   # 1 = remove it:
+docker exec "$PG" psql -U oms -d oms -c "DROP ROLE IF EXISTS replicator"
+docker exec "$PG" sh -c 'sed -i "/^host\s\+replication\s\+replicator\s/d" "$PGDATA/pg_hba.conf"'
+docker exec "$PG" psql -U oms -d oms -c "select pg_reload_conf()"
+```
+
+Then check the firewall on .20: TCP 5432 and 6379 open **only** to the two app servers.
+
+The app servers' own Postgres (`docker-compose.deploy.yml`) also mounts `db/init`, so it may have the same login, but
+its port 5432 is not published (only containers on that Docker network reach it). Low risk; clean it up the same way
+when convenient.
+
+## 1. What changed, per PR
+
+### #101 Socket.IO requires a login; alarm acknowledge needs a role
+- Before: anyone who could reach port 4000 could open a Socket.IO connection and receive every live event (incidents,
+  alarms, crew GPS positions) without logging in.
+- Now: the Socket.IO handshake must carry a valid Keycloak access token (`auth: { token }`), checked exactly like the
+  REST API (`verifyToken` in `backend/src/routes/auth.js`). Without one the connection is refused with
+  `unauthorized`. The web dashboard (`frontend/src/lib/api.js`) and crew app (`src/lib/liveMessages.js`) send their
+  token on every (re)connect and retry after a refusal.
+- `POST /api/alarms/:id/ack` and `POST /api/alarms/ack-all`: only `oms_operator`, `scada_operator`, `system_admin`
+  (was any logged-in user, crew included). The Alarms screen greys out the buttons for other roles. Reading alarms is
+  unchanged.
+
+### #102 Request ID + access log (find out why an API call failed)
+- Every API answer has an `X-Request-Id` header. Every JSON error answer (status >= 400) also has `"requestId"`.
+- One log line per API call in the backend container log:
+  `[req] <id> <METHOD> <path> <status> <ms>ms user=<username> ip=<peer> [fwd=<X-Forwarded-For>]`
+  (no query string; `/api/health` and successful map tiles are not logged).
+- `[unhandled route error]` and `[db busy]` lines carry the same ID.
+- On a server error (5xx) the web dashboard and crew app show `(ref 1a2b3c4d)`: the first 8 characters of the ID.
+- Backend and worker container logs are kept longer: 10 x 50 MB each (was 3 x 10 MB). Takes effect when the
+  containers are recreated (the redeploy does that).
+
+### #103 Smaller fixes
+- CSV exports (reliability report, standard reports, report builder): a cell starting with `= + - @` gets a leading
+  apostrophe, so it cannot run as a formula in Excel. Numbers are unchanged.
+- `POST /api/dms/restore` (mock DMS) answers 404 unless `ENABLE_SIMULATORS=true`.
+- Report builder, feeder KPI and planned-outage routes no longer send internal error messages to the browser.
+
+### #104 Package updates
+- `npm audit --omit=dev`: 0 critical (was 5), 2 high left (`exceljs`, no fixed release, only reads our own file).
+- Notable: `nodemailer` 9 -> 10 (email alerts and scheduled reports; API used is unchanged), `vite` 8.2.6,
+  `maplibre-gl` 5.24.2, `sharp`, `socket.io`/`ws`, `body-parser`.
+- The crew app shares the lockfile: the next EAS build picks the updates up.
+
+## 2. Settings
+
+None are required. Optional, in the `oms-backend` environment block (`&backend-env`) of `docker-compose.deploy.yml`:
+
+| Variable | Default | Use |
+|---|---|---|
+| `SOCKET_CORS_ORIGINS` | unset = any origin | Comma-separated browser origins allowed to open Socket.IO, e.g. `https://192.168.10.30:8443,https://122.184.90.67:8443`. Not needed: the dashboard is same-origin and the crew app is native. The token is what keeps strangers out. |
+| `ACCESS_LOG` | `all` | `errors` logs only status >= 400 (use if logs grow too fast during a storm), `off` disables the access log (IDs still set). |
+
+`ENABLE_SIMULATORS` must stay `"false"`.
+
+## 3. Redeploy steps (each app server: .30, then 122.184.90.67)
+
+Do it at a quiet time. Follow the usual backup and image-tag steps in `deploy/ubuntu/DEPLOY.md` ("Before the update").
+
+```bash
+cd <deploy folder>
+git fetch && git checkout master && git pull --ff-only
+# app servers use the remote-DB override since the .20 move:
+docker compose -f docker-compose.deploy.yml -f deploy/db-server/docker-compose.app-remote-db.yml up -d --build
+docker compose -f docker-compose.deploy.yml -f deploy/db-server/docker-compose.app-remote-db.yml ps
+```
+
+(If a server still runs its own database, drop the second `-f`.)
+
+**Crew app.** Build a new APK from `master` (EAS, root Expo app) and install it on the crew phones. Until a phone has
+the new APK, its live socket is refused (the old APK sends no token). Messages still arrive through the app's
+15-second poll, so crews are not cut off, only slower. Do this soon after the server update.
+
+**Users of the web dashboard** just reload the page (the new web build is served by `oms-web`).
+
+## 4. Checks after the redeploy
+
+Run on the app server (backend published on :4000):
+
+```bash
+# a) Socket.IO without a token is refused: expect 44{"message":"unauthorized"}
+B=http://127.0.0.1:4000/socket.io/?EIO=4\&transport=polling
+SID=$(curl -s "$B" | sed 's/.*"sid":"\([^"]*\)".*/\1/'); curl -s -X POST -d '40' "$B&sid=$SID" >/dev/null; curl -s "$B&sid=$SID"; echo
+
+# b) Request ID header and requestId in an error body: expect X-Request-Id and {"error":"Missing bearer token","requestId":"..."}
+curl -si http://127.0.0.1:4000/api/incidents | grep -iE '^x-request-id|requestId'
+
+# c) Access log lines appear
+docker compose -f docker-compose.deploy.yml logs --since 5m oms-backend | grep '\[req\]' | tail -5
+
+# d) Mock DMS is off: expect 404 (or 401 without a token)
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:4000/api/dms/restore
+```
+
+In the browser:
+- Log in to the dashboard: the live indicator in the header turns green, and new incidents/alarms appear without
+  reload.
+- As an operator, acknowledge an alarm: works. With a crew-only login, the Alarms screen shows the buttons greyed out.
+- Export a CSV report and open it in Excel: opens normally.
+- Email alerts or a scheduled report still arrive (nodemailer 10).
+
+Crew phone with the new APK: log in, post a message from the dashboard to that crew: it arrives within a few seconds
+(live), not only after 15 s.
+
+**Finding a failed call.** A user reports an error with `(ref 1a2b3c4d)`:
+`docker compose -f docker-compose.deploy.yml logs oms-backend | grep 1a2b3c4d`
+
+## 5. Rollback
+
+No schema change, so rollback is images only: re-tag the `pre-update` images and start them with `--no-build`,
+as in `deploy/ubuntu/DEPLOY.md` ("Rollback"), including `oms-worker` (it is built from the same backend Dockerfile).
+The database does not need restoring. The new crew APK works with the old backend too (an old backend ignores the token).
+
+## 6. Not done yet: needs a team decision
+
+From the same audit; these change how people log in or how the servers run, so they were not changed:
+
+- **Login protection (audit item 4)**: Keycloak brute-force protection on the `oms-upcl` realm, a password policy,
+  and turning off "Direct access grants" on the `oms-web` client. App B is on a public address, so at least
+  brute-force protection should be on before go-live. It is a realm setting (Keycloak admin console on
+  127.0.0.1:18081 via SSH tunnel); `infra/keycloak-realm.deploy.json` is only read on the first import, so change it
+  in both places.
+- **HTTPS for the crew app and Keycloak production mode (audit item 6)**: the crew app talks to plain
+  `http://<server>:4000` and logs in through `http://<server>:18080`, so crew passwords and tokens travel unencrypted
+  over mobile data. Keycloak runs `start-dev`. Needs a certificate decision (the phones must trust it) and a crew app
+  release.
+- Smaller, left for later: JWT audience/issuer check (needs the Keycloak client settings on the servers), an
+  `audit()` entry on every write route (27 of 83 have one), HSTS/CSP headers, health-endpoint review.
