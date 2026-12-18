@@ -1,23 +1,36 @@
 # Security fixes of 18 Dec 2026: what changed and how to redeploy
 
-Handoff for Aishanya (and her Claude Code). Source: the read-only security audit of 17 Dec. Everything below is in
-pull requests against `master`; nothing has been deployed to any server yet.
+Handoff for Aishanya (and her Claude Code). Source: the read-only security audit of 17 Dec. All of it is merged on
+`master` (at `50d1c11` or later); nothing has been deployed to any server yet.
+
+## Runbook in order (the short version)
+
+1. **.20**: remove the `replicator` login and check the firewall (section 0). Independent of everything else.
+2. **Back up** each app server as usual (`deploy/ubuntu/DEPLOY.md`, "Before the update"): DB dump + `pre-update` image tags.
+3. **App server A (.30)**: `git pull` on `master`, rebuild and restart (section 3a). Run the checks (section 4).
+4. **Keycloak, once**: `setup-login-protection.mjs --dry-run`, then without `--dry-run` (section 3b). Both app servers
+   share the `keycloak` database on .20, so once is enough; a dry run on the other server should say "already".
+5. **App server B (122.184.90.67)**: same as step 3.
+6. **Crew app**: build a new APK from `master` and install it on the phones (section 3c). Until then crews get
+   messages every 15 s instead of live.
+7. Tell users: reload the dashboard; new passwords need 10+ characters.
+
+If something goes wrong: rollback is images only, no database restore (section 5).
 
 ## Handoff summary (read this first)
 
 | | |
 |---|---|
-| PRs | #101 Socket.IO login + alarm ack roles, #102 request ID + access log, #103 small fixes, #104 package updates, #106 login protection |
-| Merge order | #101, #102, then #103 (rebased after #102: both add a test file to the same `test:unit` line), #104, #106 |
+| Merged PRs | #101 Socket.IO login + alarm ack roles, #102 request ID + access log, #103 small fixes, #104 package updates, #106 login protection (this doc: #105) |
 | Servers | app A 192.168.10.30, app B 122.184.90.67 (public address), DB on 192.168.10.20 |
 | Redeploy | backend + web on both app servers, **and a new crew APK** (the old APK loses live updates, see 3) |
 | Database | no schema change, no migration, no data change |
-| New settings | none required. Optional: `SOCKET_CORS_ORIGINS`, `ACCESS_LOG` (see 2) |
+| New settings | none required. Optional: `SOCKET_CORS_ORIGINS`, `ACCESS_LOG`, `PUBLIC_RATE_LIMIT_PER_MIN`, `PUBLIC_STATUS_CACHE_MS` (see 2) |
 | Must stay | `ENABLE_SIMULATORS: "false"` in `docker-compose.deploy.yml` (now also hides the mock DMS) |
 | One-time Keycloak step | run `setup-login-protection.mjs` once per Keycloak (section 3b) |
 | Still open | .20 replicator cleanup (section 0); item 6 (HTTPS) and the rest of item 7 need a team decision (section 6) |
 
-## 0. First, on .20 (independent of the PRs)
+## 0. First, on .20 (independent of the code changes)
 
 PR #100 (merged) stopped the DB server from creating a `replicator` login. .20 was set up **before** that fix, so the
 login probably exists there, with the public default password `repl_pass_2026`, allowed from any address. Run on .20
@@ -94,10 +107,14 @@ None are required. Optional, in the `oms-backend` environment block (`&backend-e
 |---|---|---|
 | `SOCKET_CORS_ORIGINS` | unset = any origin | Comma-separated browser origins allowed to open Socket.IO, e.g. `https://192.168.10.30:8443,https://122.184.90.67:8443`. Not needed: the dashboard is same-origin and the crew app is native. The token is what keeps strangers out. |
 | `ACCESS_LOG` | `all` | `errors` logs only status >= 400 (use if logs grow too fast during a storm), `off` disables the access log (IDs still set). |
+| `PUBLIC_RATE_LIMIT_PER_MIN` | `12000` | Ceiling for the public outage lookup, all callers together. `0` turns it off. |
+| `PUBLIC_STATUS_CACHE_MS` | `5000` | How long the public outage lookup reuses its data. |
 
 `ENABLE_SIMULATORS` must stay `"false"`.
 
 ## 3. Redeploy steps (each app server: .30, then 122.184.90.67)
+
+**3a. Code and containers.**
 
 Do it at a quiet time. Follow the usual backup and image-tag steps in `deploy/ubuntu/DEPLOY.md` ("Before the update").
 
@@ -111,7 +128,7 @@ docker compose -f docker-compose.deploy.yml -f deploy/db-server/docker-compose.a
 
 (If a server still runs its own database, drop the second `-f`.)
 
-**3b. Keycloak login protection (once per Keycloak, after #106 is merged and pulled).** The realm file is only read
+**3b. Keycloak login protection (once, after server A runs the new code).** The realm file is only read
 when Keycloak first starts, so a running Keycloak needs this script. From the deploy folder:
 
 ```bash
@@ -127,7 +144,7 @@ back off. After it, new crew passwords need 10+ characters (also `CREW_PASSWORD`
 run again; its default `crew123` is refused). Test scripts that log in with a password (`check-crew-workflow.mjs`)
 need `OPERATOR_TOKEN` / `CREW_TOKEN` on the servers.
 
-**Crew app.** Build a new APK from `master` (EAS, root Expo app) and install it on the crew phones. Until a phone has
+**3c. Crew app.** Build a new APK from `master` (EAS, root Expo app) and install it on the crew phones. Until a phone has
 the new APK, its live socket is refused (the old APK sends no token). Messages still arrive through the app's
 15-second poll, so crews are not cut off, only slower. Do this soon after the server update.
 
