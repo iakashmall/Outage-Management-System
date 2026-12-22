@@ -1,0 +1,21 @@
+{
+  "_readme": "Real feeder names (Action.NET bay names, as in the OMS feeder master) for network.json placeholder feeders. Seeded into network_aliases on every start with ON CONFLICT DO NOTHING, so a row edited by hand wins. Only matches with strong GIS evidence (transformer names and named feeder-exit lines near the placeholder's lines); see 'evidence'. Most placeholders are NOT listed: the inferred network splits real feeders differently, so they wait for CIM.",
+  "note": "action.net-map-2026-12-22",
+  "aliases": [
+    { "alias": "Peeth Bazar",       "canonical": "UPCL-JW-B", "evidence": "6 transformers named Peeth..; 2 exit-line hits" },
+    { "alias": "Paon Dhoi",         "canonical": "UPCL-JW-C", "evidence": "transformers named Paadhoi; 2 exit-line hits" },
+    { "alias": "Brahmpuri",         "canonical": "UPCL-IA-A", "evidence": "1 transformer name, 1 exit-line hit" },
+    { "alias": "Industrial Area (Industrial Area)", "canonical": "UPCL-IA-B", "evidence": "34 transformer-name hits; 3 exit-line hits" },
+    { "alias": "New Tibri",         "canonical": "UPCL-IA-C", "evidence": "11 transformers named Tibri" },
+    { "alias": "Manchanda",         "canonical": "UPCL-IA-G", "evidence": "1 transformer named Manchanda (weak: 1 transformer feeder)" },
+    { "alias": "Jwalapur (Foundry Gate/Jwalapur-2)", "canonical": "UPCL-JL-B", "evidence": "9 exit-line hits" },
+    { "alias": "Ahbab Nagar",       "canonical": "UPCL-JL-C", "evidence": "transformers named Ahhab; 6 exit-line hits" },
+    { "alias": "Mayapur",           "canonical": "UPCL-LW-E", "evidence": "2 exit-line hits, no competitor" },
+    { "alias": "Sanyas Road",       "canonical": "UPCL-BC-B", "evidence": "1 exit-line hit, no competitor" },
+    { "alias": "New Haridwar",      "canonical": "UPCL-MP-B", "evidence": "4 transformer-name hits" },
+    { "alias": "Railway Road (Karachh/BHEL Sector-2)", "canonical": "UPCL-BS-B", "evidence": "10 transformers named Railway; 6 exit-line hits (substation identity HRD_16 = Karachh is probable)" },
+    { "alias": "Factory",           "canonical": "UPCL-BS-F", "evidence": "2 transformers named Factory; 1 exit-line hit (UPCL-BS-D also matched with 1 transformer)" },
+    { "alias": "Shivalik Nagar",    "canonical": "UPCL-JP-B", "evidence": "11 transformers named Shivalik (also partly matches JP-C/D/F)" },
+    { "alias": "Railway Fatak Road","canonical": "UPCL-AN-F", "evidence": "7 transformers named Fatak" }
+  ]
+}
