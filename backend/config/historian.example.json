@@ -1,0 +1,15 @@
+{
+  "_readme": "Feeder V/I for reports from the Action.NET historian. Copy to historian.json and set HISTORIAN_DATABASE_URL (a READ-ONLY user on the Action.NET database) in backend/.env.deploy. Feeders come from tagsCsv (the breaker status rows of the OPC UA tag list, so names always match) and/or the feeders list (an entry there wins). voltageScale: \"auto\" picks x1, x10 or x1000 per value to land in a plausible 11 kV band; set a number per feeder once site confirms the unit (e.g. 1000 when Action.NET logs kV). Check first with: node scripts/historian-import.mjs --since <date>. No historian.json = import off.",
+  "urlEnv": "HISTORIAN_DATABASE_URL",
+  "pollMinutes": 5,
+  "firstRunHours": 24,
+  "overlapMinutes": 15,
+  "logTypes": [1],
+  "nominalV": 6350.85,
+  "voltageScale": "auto",
+  "currentScale": 1,
+  "tagsCsv": "opcua-tags.csv",
+  "feeders": [
+    { "feeder": "Alaknanda", "substation": "Laltaro", "prefix": "UT/HRD/HRD_03/L11KV/AL/FD", "voltageScale": "auto" }
+  ]
+}

@@ -165,6 +165,9 @@ services:
       <<: *backend-env
       ROLE: worker
       NODE_OPTIONS: "--max-old-space-size=768"
+    volumes:
+      # Historian import: backend/config/historian.json (+ the OPC UA tag CSV it reads feeders from). No file = off.
+      - ./backend/config:/app/backend/config:ro
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:

@@ -48,6 +48,8 @@ backend/config/dnp3.json
 # Live OPC UA config and tag list (server addresses, tag names), and the client certificate store
 backend/config/opcua.json
 backend/config/opcua-tags.csv
+# Action.NET historian import config (feeder list, scales); the DB password stays in backend/.env.deploy
+backend/config/historian.json
 backend/opcua-pki/
 
 # CIM exports (large, imported into the database)
