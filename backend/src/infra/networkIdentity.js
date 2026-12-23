@@ -34,6 +34,12 @@
 // whichever substation happens to keep it.
 import { db } from './db.js';
 import { substations as NET_SUBSTATIONS, distTx as NET_DIST_TX } from './geo.js';
+import { readFileSync } from 'node:fs';
+
+// Real feeder names for network.json placeholder feeders (see feederAliases.json).
+const SEEDED = JSON.parse(readFileSync(new URL('./feederAliases.json', import.meta.url), 'utf8'));
+export const SEEDED_NOTE = SEEDED.note;
+export const SEEDED_ALIASES = SEEDED.aliases.map(({ alias, canonical }) => ({ alias, canonical }));
 
 export const norm = (t) => {
   const s = String(t ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -146,7 +152,14 @@ export async function refreshNetworkIdentity(cx = db) {
   dropped.feeders.sort((a, b) => a.alias.localeCompare(b.alias));
   dropped.substations.sort((a, b) => a.alias.localeCompare(b.alias));
 
-  // 3. hand-kept aliases win
+  // 3. hand-kept aliases win. Seed the shipped ones first (real Action.NET feeder names for
+  //    placeholder feeders, feederAliases.json); DO NOTHING keeps a row someone changed by hand.
+  const seed = SEEDED_ALIASES.filter((a) => feederRows.has(norm(a.canonical)));
+  if (seed.length) {
+    await cx.none(`INSERT INTO network_aliases (kind, alias, canonical, note)
+      SELECT 'feeder', a, c, $3 FROM unnest($1::text[], $2::text[]) AS t(a, c)
+      ON CONFLICT (kind, alias) DO NOTHING`, [seed.map((a) => a.alias), seed.map((a) => a.canonical), SEEDED_NOTE]);
+  }
   for (const a of await cx.any('SELECT kind, alias, canonical FROM network_aliases ORDER BY kind, alias')) {
     if (a.kind === 'substation') {
       const name = subRows.get(norm(a.canonical))?.name || a.canonical;
