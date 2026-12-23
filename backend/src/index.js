@@ -47,6 +47,8 @@ import { startCrewNotifications } from './realtime/crewNotify.js';
 import { startEscalations } from './realtime/escalation.js';
 import { startDnp3Links } from './realtime/dnp3Link.js';
 import { startOpcuaLinks, startOpcuaExclusive, opcuaConfigured } from './realtime/opcuaLink.js';
+import { startHistorianImport } from './realtime/historianJob.js';
+import { historianConfigured } from './infra/historianImport.js';
 import { startFeederManagerAlerts } from './realtime/feederManagers.js';
 import { deepHealth, startUptimeMonitor } from './realtime/uptime.js';
 import { runExclusive, runningJobs, waitingJobs } from './infra/jobs.js';
@@ -153,6 +155,10 @@ async function startBackgroundJobs(phase) {
     await runExclusive('scada-bus-intake', startScadaConsumer); // SCADA fault events on the bus -> intake queue
     await runExclusive('restoration', startRestorationPublisher); // Phase 2: restoration commands back to the DMS
     await runExclusive('feeder-kpi', async () => { await ensureRatings(); startFeederKpiJobs(); });
+    // Feeder V/I for reports from the Action.NET historian (backend/config/historian.json); no config = off.
+    if (historianConfigured()) {
+      await runExclusive('historian-import', () => startHistorianImport().catch((e) => console.error('[historian] not started:', e.message)));
+    }
     await runExclusive('stale-location', startStaleLocationMonitor); // alert dispatch when a tracked crew's phone goes quiet
     await runExclusive('scheduled-reports', startScheduledReports);
     await runExclusive('crew-notifications', startCrewNotifications); // tell the crew's phone what dispatch was told
