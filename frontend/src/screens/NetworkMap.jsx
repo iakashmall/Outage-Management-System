@@ -4,6 +4,7 @@ import 'leaflet/dist/leaflet.css';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import '@maplibre/maplibre-gl-leaflet'; // adds L.maplibreGL (vector basemap inside the existing Leaflet map)
 import { api, socket } from '../lib/api.js';
+import { quiet } from '../lib/errorReport.js';
 import { useLiveIncidents } from '../lib/liveIncidents.js';
 import { authHeader, currentUser } from '../lib/auth.js';
 
@@ -309,12 +310,12 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const routesOnRef = useRef(false), routesTimer = useRef(null);
 
   useEffect(() => { api.networkRegions().then((r) => setRegionList(r.regions || [])).catch(() => { setRegionList([]); setRegionsFailed(true); }); }, []);
-  useEffect(() => { setFeederList([]); api.networkLayerCounts(regionId).then((r) => setFeederList(r.feeders || [])).catch(() => {}); }, [regionId]);
+  useEffect(() => { setFeederList([]); api.networkLayerCounts(regionId).then((r) => setFeederList(r.feeders || [])).catch(quiet('map.layer-counts')); }, [regionId]);
   // each region remembers its own toggles in this browser
   useEffect(() => { saveToggles(regionRef.current, { net: netOn, ops: layers, feedersOff: [...feedersOff], source: { on: srcOn, mrid: null } }); }, [netOn, layers, feedersOff, srcOn]);
   useEffect(() => { setSourceInfo(null); setEnergy(null); setDq(null); api.networkSource(regionId).then(setSourceInfo).catch(() => setSourceInfo({ supported: false, reason: 'could not load the source', candidates: [] })); }, [regionId]);
-  useEffect(() => { if (dqOpen && !dq) api.networkDataQuality(regionId).then(setDq).catch(() => {}); }, [dqOpen, dq, regionId]);
-  useEffect(() => { api.mapRegions().then((r) => setAreas(r.regions || [])).catch(() => {}); }, []);
+  useEffect(() => { if (dqOpen && !dq) api.networkDataQuality(regionId).then(setDq).catch(quiet('map.data-quality')); }, [dqOpen, dq, regionId]);
+  useEffect(() => { api.mapRegions().then((r) => setAreas(r.regions || [])).catch(quiet('map.regions')); }, []);
   // The source of each loaded substation: its persisted designation (GET /network/source -> designation; the importer
   // writes the nearest busbar as 'auto-default', flagged until an operator confirms it or picks another), else the nearest
   // busbar when the database has no designation table. Energisation runs from all of them at once.
@@ -371,7 +372,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   const setInService = (substation, enabled) => srcCall(substation, () => api.networkSourceEnabled({ region: regionId, substation, enabled, reason: (srcReason[substation] || '').trim() }));
   const loadLive = () => { api.crews().then(setCrews); }; // incidents: the shared live list (useLiveIncidents)
   useEffect(() => { loadLive(); }, []);
-  const loadScans = () => api.recentAssetScans(7).then(setScans).catch(() => {});
+  const loadScans = () => api.recentAssetScans(7).then(setScans).catch(quiet('map.asset-scans'));
   useEffect(() => { loadScans(); }, []);
   useLiveRefresh(['crew.job.updated'], loadScans); // a new scan publishes its job
   // A crew.updated event carries the full crew row; merge it in place rather
@@ -842,7 +843,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
       if (!trailsOnRef.current || !c || !c.id) return;
       if (trailCrewRef.current && trailCrewRef.current !== c.id) return;
       clearTimeout(trailTimers.current[c.id]);
-      trailTimers.current[c.id] = setTimeout(() => { fetchTrail(c.id).then((p) => setTrails((t) => ({ ...t, [c.id]: p }))).catch(() => {}); }, 1500);
+      trailTimers.current[c.id] = setTimeout(() => { fetchTrail(c.id).then((p) => setTrails((t) => ({ ...t, [c.id]: p }))).catch(quiet('map.trail')); }, 1500);
     };
     socket.on('crew.updated', h);
     return () => { socket.off('crew.updated', h); Object.values(trailTimers.current).forEach(clearTimeout); };
@@ -851,7 +852,7 @@ export default function NetworkMap({ mapFocus, clearMapFocus } = {}) {
   // keep the time window sliding even when nothing new arrives
   useEffect(() => {
     if (!trailsOn) return undefined;
-    const iv = setInterval(() => { trailIds().forEach((id) => fetchTrail(id).then((p) => setTrails((t) => ({ ...t, [id]: p }))).catch(() => {})); }, 60000);
+    const iv = setInterval(() => { trailIds().forEach((id) => fetchTrail(id).then((p) => setTrails((t) => ({ ...t, [id]: p }))).catch(quiet('map.trail-refresh'))); }, 60000);
     return () => clearInterval(iv);
   }, [trailsOn, crewIdsKey]); // eslint-disable-line
 

@@ -11,6 +11,9 @@ import { db } from '../infra/db.js';
 import { lockScope, runIntake, runEffectsSafely, intakeTestHooks } from '../infra/intake.js';
 import { enqueue } from '../infra/intakeQueue.js';
 import { resolveScope } from '../infra/networkIdentity.js';
+import { quietFailure } from '../routes/errors.js';
+
+const equipmentLookupFailed = quietFailure('scada.equipment-lookup');
 
 // ============================================================
 // Phase 2 ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â SCADA & DMS integration: fault-event ingest + auto-detection
@@ -83,7 +86,8 @@ function isOutageCondition(condition) {
 async function locate(evt) {
   const base = locateFromEvent(evt);
   if (!evt.cim_mrid) return { ...base, equipment: null };
-  const eq = await repo.equipmentByMrid(evt.cim_mrid).catch(() => null);
+  // A database failure is logged, not hidden: the event is still located, as if the mRID were unknown.
+  const eq = await repo.equipmentByMrid(evt.cim_mrid).catch(equipmentLookupFailed);
   if (!eq) return { ...base, equipment: null, unresolvedMrid: evt.cim_mrid };
   const positioned = eq.lat != null && eq.lon != null;
   return {

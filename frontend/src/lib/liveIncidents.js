@@ -14,6 +14,7 @@
 //     every RESYNC_MS as a safety net (the server answers 304 when unchanged).
 import { useEffect, useState } from 'react';
 import { api, socket } from './api.js';
+import { quiet } from './errorReport.js';
 import { applyUpdates, isFullRow } from './liveCore.js';
 
 const FLUSH_MS = 500;
@@ -43,7 +44,7 @@ export function resync() {
       emit();
       if (pending.size && !flushTimer) flushTimer = setTimeout(flush, FLUSH_MS);
     })
-    .catch(() => {})
+    .catch(quiet('live-incidents.load'))
     .finally(() => { loading = null; });
   return loading;
 }

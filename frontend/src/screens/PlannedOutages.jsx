@@ -5,6 +5,7 @@
 // passes on its refusals verbatim. See docs/OMS-01-DESIGN.md.
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api.js';
+import { quiet } from '../lib/errorReport.js';
 import { plannedApi } from '../lib/plannedApi.js';
 import { StatusBadge, hhmm, timeAgo, useLiveRefresh, toast } from '../lib/ui.jsx';
 import { useT, t, tOr } from '../lib/i18n.js';
@@ -31,7 +32,7 @@ export default function PlannedOutages() {
   const [crews, setCrews] = useState([]);
 
   const load = () => plannedApi.list().then(setList).catch(fail);
-  useEffect(() => { load(); api.crews().then(setCrews).catch(() => {}); }, []);
+  useEffect(() => { load(); api.crews().then(setCrews).catch(quiet('planned.crews')); }, []);
   useLiveRefresh(TOPICS, load);
 
   return (
