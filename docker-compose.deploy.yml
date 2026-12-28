@@ -145,7 +145,11 @@ services:
       # trusts lives in this volume, so it survives rebuilds and the server admin approves it only once.
       - opcuapki:/app/backend/opcua-pki
     env_file:
-      - path: ./backend/.env.deploy   # optional extras: MAP_*, BREVO_*, NOTIFY_*, REPORT_*
+      # Optional extras: MAP_*, BREVO_*, NOTIFY_*, REPORT_*, CIM_*. Do not repeat them under "environment" above: a value
+      # there, even an empty one, wins over this file.
+      # CIM_KEY_ENCRYPTION_KEY: needed for the CIM upload API (docs/DEPLOY_CIM_UPLOAD.md), the same value on every app
+      # server. Without it /api/cim answers 503 and the rest of the OMS works as before.
+      - path: ./backend/.env.deploy
         required: false
 
   # Same image as oms-backend, ROLE=worker: the durable intake queue (SCADA events, complaints) and every
@@ -158,13 +162,16 @@ services:
       dockerfile: backend/Dockerfile
     restart: unless-stopped
     logging: *logging-app
-    mem_limit: 1g
+    # The worker itself (heap 768 MB) plus the separate process that compares or applies a CIM file (heap 768 MB too, one
+    # at a time). Checking a 28 MB file peaked at 424 MB. A limit, not a reservation: normally far less is used.
+    mem_limit: 2g
     depends_on:
       postgres: { condition: service_healthy }
     environment:
       <<: *backend-env
       ROLE: worker
       NODE_OPTIONS: "--max-old-space-size=768"
+      CIM_KEY_ENCRYPTION_KEY: ""   # only the API checks signatures; the process that reads the CIM files must not have it
     volumes:
       # Historian import: backend/config/historian.json (+ the OPC UA tag CSV it reads feeders from). No file = off.
       - ./backend/config:/app/backend/config:ro
@@ -177,7 +184,7 @@ services:
       retries: 3
       start_period: 60s
     env_file:
-      - path: ./backend/.env.deploy   # optional extras: MAP_*, BREVO_*, NOTIFY_*, REPORT_*
+      - path: ./backend/.env.deploy   # optional extras: MAP_*, BREVO_*, NOTIFY_*, REPORT_*, CIM_*
         required: false
 
   oms-web:

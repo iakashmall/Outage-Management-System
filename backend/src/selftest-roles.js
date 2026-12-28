@@ -36,7 +36,7 @@ async function waitUntil(fn, timeoutMs, everyMs = 200) {
 const freePort = () => new Promise((r) => { const s = createServer().listen(0, () => { const p = s.address().port; s.close(() => r(p)); }); });
 
 const ALL_JOBS = ['scada-bus-intake', 'restoration', 'feeder-kpi', 'stale-location', 'scheduled-reports', 'crew-notifications',
-  'notifier', 'planned-notices', 'uptime', 'feeder-manager-alerts', 'escalations'];
+  'notifier', 'planned-notices', 'uptime', 'feeder-manager-alerts', 'escalations', 'cim-uploads'];
 const procs = [];
 async function start(role, extraEnv = {}) {
   const port = await freePort();
@@ -60,7 +60,8 @@ async function start(role, extraEnv = {}) {
 const health = async (p) => (await fetch(p.base + '/api/health')).json();
 async function stop(p) { p.kill('SIGKILL'); await p.exited; }
 const jobLocks = () => db.any(`SELECT l.pid, count(*)::int n FROM pg_locks l
-  WHERE l.locktype = 'advisory' AND l.classid = 41010 AND l.granted GROUP BY l.pid`);
+  WHERE l.locktype = 'advisory' AND l.classid = 41010 AND l.granted
+    AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) GROUP BY l.pid`); // other OMS databases may live on the same Postgres
 const same = (a, b) => a.length === b.length && [...a].sort().join() === [...b].sort().join();
 
 // Minimal Socket.IO (EIO 4) client over HTTP long-polling: no extra dependency.
@@ -96,7 +97,9 @@ try {
   // ---- ROLE=all: unchanged single-process behaviour ----
   {
     const all = await start('all');
-    const h = await health(all);
+    // Jobs start one by one after the server answers, so health read once can miss the last ones: wait, as for the worker below.
+    let h = await health(all);
+    for (let i = 0; i < 50 && !(same(h.jobs, ALL_JOBS) && h.intakeConsumer === true); i++) { await sleep(200); h = await health(all); }
     check('ROLE=all: one process runs every job and the queue consumer', h.role === 'all' && same(h.jobs, ALL_JOBS) && h.intakeConsumer === true,
       `(jobs=${h.jobs?.length}, consumer=${h.intakeConsumer})`);
     check('ROLE=all: the API answers (401 without a token)', (await fetch(all.base + '/api/incidents')).status === 401);

@@ -1,0 +1,115 @@
+{
+  "about": "Fixed test vectors for the CIM API signature (docs/CIM_UPLOAD_API.md). The secret is made up. Made with Python (hashlib, hmac, urllib.parse); checked by backend/src/infra/cimSignature.test.js and tools/cim-upload. The key is the secret string as UTF-8 bytes; the body is hashed as UTF-8.",
+  "vectors": [
+    {
+      "name": "GET one upload, no query, empty body",
+      "secret": "dGVzdC1vbmx5LXNlY3JldC1ub3QtYS1yZWFsLWtleSE",
+      "method": "GET",
+      "path": "/api/cim/uploads/0b2f7d0a-6d0c-4a55-9b62-0f4f6f1f9f10",
+      "params": {},
+      "raw_query": "",
+      "timestamp": "1798440000000",
+      "nonce": "nonce-0000000000000001",
+      "body": "",
+      "content_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical_query": "",
+      "string_to_sign": "OMS1-HMAC-SHA256\nGET\n/api/cim/uploads/0b2f7d0a-6d0c-4a55-9b62-0f4f6f1f9f10\n\n1798440000000\nnonce-0000000000000001\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "8eace35fcde8a94eb8a26b590ebe6ccae5dc80715be0abc3693158d423b4e48c"
+    },
+    {
+      "name": "GET list with limit",
+      "secret": "dGVzdC1vbmx5LXNlY3JldC1ub3QtYS1yZWFsLWtleSE",
+      "method": "GET",
+      "path": "/api/cim/uploads",
+      "params": {
+        "limit": "20"
+      },
+      "raw_query": "limit=20",
+      "timestamp": "1798440000001",
+      "nonce": "nonce-0000000000000002",
+      "body": "",
+      "content_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "canonical_query": "limit=20",
+      "string_to_sign": "OMS1-HMAC-SHA256\nGET\n/api/cim/uploads\nlimit=20\n1798440000001\nnonce-0000000000000002\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature": "fb24724d09a0d1eb2633adce76df79e0a46e95356ab39c7fdfe5c528fdc4cbf4"
+    },
+    {
+      "name": "POST full file, parameters are sorted",
+      "secret": "dGVzdC1vbmx5LXNlY3JldC1ub3QtYS1yZWFsLWtleSE",
+      "method": "POST",
+      "path": "/api/cim/uploads",
+      "params": {
+        "region": "haridwar",
+        "kind": "full",
+        "file_name": "Jagjeetpur (new) 28-12.xml"
+      },
+      "raw_query": "region=haridwar&kind=full&file_name=Jagjeetpur%20(new)%2028-12.xml",
+      "timestamp": "1798440000002",
+      "nonce": "nonce-0000000000000003",
+      "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"></rdf:RDF>\n",
+      "content_sha256": "8fe6a6978b9d1e911da410717067c58107ad363ef9f0a17cd290d4a7c6195531",
+      "canonical_query": "file_name=Jagjeetpur%20%28new%29%2028-12.xml&kind=full&region=haridwar",
+      "string_to_sign": "OMS1-HMAC-SHA256\nPOST\n/api/cim/uploads\nfile_name=Jagjeetpur%20%28new%29%2028-12.xml&kind=full&region=haridwar\n1798440000002\nnonce-0000000000000003\n8fe6a6978b9d1e911da410717067c58107ad363ef9f0a17cd290d4a7c6195531",
+      "signature": "bd2b0e60c9a63630274eba85c4cb2d619aaf037fab1bf25b16129ad095e7a8c8"
+    },
+    {
+      "name": "POST delta, comma, > and : are encoded, + is a space",
+      "secret": "dGVzdC1vbmx5LXNlY3JldC1ub3QtYS1yZWFsLWtleSE",
+      "method": "POST",
+      "path": "/api/cim/uploads",
+      "params": {
+        "region": "dehradun",
+        "kind": "delta",
+        "remove": "SW_1,PTR:2",
+        "replace": "OLD:1>NEW:1,OLD_2>NEW_2",
+        "file_name": "a b.xml"
+      },
+      "raw_query": "region=dehradun&kind=delta&remove=SW_1%2CPTR%3A2&replace=OLD:1%3ENEW:1,OLD_2>NEW_2&file_name=a+b.xml",
+      "timestamp": "1798440000003",
+      "nonce": "nonce_0000000000000004",
+      "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"></rdf:RDF>\n",
+      "content_sha256": "8fe6a6978b9d1e911da410717067c58107ad363ef9f0a17cd290d4a7c6195531",
+      "canonical_query": "file_name=a%20b.xml&kind=delta&region=dehradun&remove=SW_1%2CPTR%3A2&replace=OLD%3A1%3ENEW%3A1%2COLD_2%3ENEW_2",
+      "string_to_sign": "OMS1-HMAC-SHA256\nPOST\n/api/cim/uploads\nfile_name=a%20b.xml&kind=delta&region=dehradun&remove=SW_1%2CPTR%3A2&replace=OLD%3A1%3ENEW%3A1%2COLD_2%3ENEW_2\n1798440000003\nnonce_0000000000000004\n8fe6a6978b9d1e911da410717067c58107ad363ef9f0a17cd290d4a7c6195531",
+      "signature": "b76deaaeb509aad527516ebbcb250654450b22c3326abb0a24a4c9dac32b51fd"
+    },
+    {
+      "name": "characters encodeURIComponent leaves alone: ! ' ( ) *, and ~ stays",
+      "secret": "dGVzdC1vbmx5LXNlY3JldC1ub3QtYS1yZWFsLWtleSE",
+      "method": "POST",
+      "path": "/api/cim/uploads",
+      "params": {
+        "file_name": "!'()*~-_.",
+        "a": ""
+      },
+      "raw_query": "file_name=!'()*~-_.&a=",
+      "timestamp": "1798440000004",
+      "nonce": "nonce_0000000000000005",
+      "body": "x",
+      "content_sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "canonical_query": "a=&file_name=%21%27%28%29%2A~-_.",
+      "string_to_sign": "OMS1-HMAC-SHA256\nPOST\n/api/cim/uploads\na=&file_name=%21%27%28%29%2A~-_.\n1798440000004\nnonce_0000000000000005\n2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
+      "signature": "13234f4cd1dd0d1786a50498fdd67563f578a2aad670aae7128bfbe6073097e7"
+    },
+    {
+      "name": "UTF-8 in names, values and body; upper case sorts before lower case",
+      "secret": "dGVzdC1vbmx5LXNlY3JldC1ub3QtYS1yZWFsLWtleSE",
+      "method": "POST",
+      "path": "/api/cim/uploads",
+      "params": {
+        "b": "हरिद्वार",
+        "B": "%&=+",
+        "￮": "1",
+        "😀": "2"
+      },
+      "raw_query": "b=%E0%A4%B9%E0%A4%B0%E0%A4%BF%E0%A4%A6%E0%A5%8D%E0%A4%B5%E0%A4%BE%E0%A4%B0&B=%25%26%3D%2B&%F0%9F%98%80=2&%EF%BF%AE=1",
+      "timestamp": "1798440000005",
+      "nonce": "nonce_0000000000000006",
+      "body": "<a>हरिद्वार</a>",
+      "content_sha256": "f2414f128bb64168656c8bb72c154643413cbd92e0e3d68ccddb8c2310fe7261",
+      "canonical_query": "B=%25%26%3D%2B&b=%E0%A4%B9%E0%A4%B0%E0%A4%BF%E0%A4%A6%E0%A5%8D%E0%A4%B5%E0%A4%BE%E0%A4%B0&%EF%BF%AE=1&%F0%9F%98%80=2",
+      "string_to_sign": "OMS1-HMAC-SHA256\nPOST\n/api/cim/uploads\nB=%25%26%3D%2B&b=%E0%A4%B9%E0%A4%B0%E0%A4%BF%E0%A4%A6%E0%A5%8D%E0%A4%B5%E0%A4%BE%E0%A4%B0&%EF%BF%AE=1&%F0%9F%98%80=2\n1798440000005\nnonce_0000000000000006\nf2414f128bb64168656c8bb72c154643413cbd92e0e3d68ccddb8c2310fe7261",
+      "signature": "76ea3a755db91685fe34ee16330208d3b781d218b7b50ac22f639954bbf47e63"
+    }
+  ]
+}

@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 export const STAGES = [
   'test:unit', 'test:selftest', 'test:oms01', 'test:oms03:db', 'test:audit-actor', 'test:jobs', 'test:workorders',
-  'test:crewfeatures:only', 'test:topology', 'test:haridwar-import', 'test:cim-import', 'test:network-layers', 'test:network-source', 'test:haridwar-cim', 'test:haridwar-real', 'test:haridwar-identity', 'test:complaint-cim',
+  'test:crewfeatures:only', 'test:topology', 'test:haridwar-import', 'test:cim-import', 'test:network-layers', 'test:network-source', 'test:haridwar-cim', 'test:haridwar-real', 'test:haridwar-identity', 'test:complaint-cim', 'test:cim-api', 'test:cim-engine', 'test:cim-upload',
   'test:pool', 'test:intake-hardening:only', 'test:intake', 'test:queue', 'test:roles', 'test:loadfixes:only', 'test:startup',
   'test:verdicts', 'test:lease', 'test:restarts', 'test:lists', 'test:daily-reports', 'test:equipment-master', 'test:opcua-failover',
 ];

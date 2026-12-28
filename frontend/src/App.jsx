@@ -14,6 +14,7 @@ import Analytics from './screens/Analytics.jsx';
 import Admin from './screens/Admin.jsx';
 import PlannedOutages from './screens/PlannedOutages.jsx';
 import WorkOrders from './screens/WorkOrders.jsx';
+import CimUploads from './screens/CimUploads.jsx';
 import { currentUser } from './lib/auth.js';
 import { useT, t, setLang, LANGS, tOr } from './lib/i18n.js';
 import IncidentSearch from './components/IncidentSearch.jsx';
@@ -55,6 +56,7 @@ const NAV = [
   ['tcs', 'TCS / IVR', 'phone', TCS],
   ['complaints', 'Complaints', 'inbox', Complaints],
   ['analytics', 'Analytics', 'chart', Analytics],
+  ['cim', 'CIM approvals', 'filecheck', CimUploads, ['system_admin', 'dms_operator']],
   ['admin', 'Admin', 'gear', Admin],
 ];
 

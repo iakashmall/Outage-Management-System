@@ -10,7 +10,7 @@
     "seed": "node src/infra/seed.js",
     "seed:oms03": "node src/infra/seed.js --force --scenario=oms03",
     "test": "node scripts/run-all-tests.js",
-    "test:unit": "node --test src/domain/rebalance.test.js src/domain/indices.test.js src/domain/geofence.test.js src/domain/photos.test.js src/domain/standardReports.test.js src/domain/csvCell.test.js src/domain/reportBuilder.test.js src/domain/uptime.test.js src/domain/topology.test.js src/infra/importHaridwarInferred.test.js src/routes/errors.test.js src/routes/requestLog.test.js src/routes/intake.test.js src/infra/redisTag.test.js src/infra/redisFailFast.test.js src/realtime/dnp3Link.test.js src/realtime/opcuaLink.test.js src/realtime/opcuaExclusive.test.js src/realtime/retryQueue.test.js src/realtime/scadaLocate.test.js src/domain/dailyReports.test.js src/domain/crewRoutes.test.js src/domain/appErrors.test.js src/infra/mapRegions.test.js src/domain/crewSessions.test.js src/domain/feederKpiHysteresis.test.js src/infra/historianImport.test.js",
+    "test:unit": "node --test src/domain/rebalance.test.js src/domain/indices.test.js src/domain/geofence.test.js src/domain/photos.test.js src/domain/standardReports.test.js src/domain/csvCell.test.js src/domain/reportBuilder.test.js src/domain/uptime.test.js src/domain/topology.test.js src/infra/importHaridwarInferred.test.js src/routes/errors.test.js src/routes/requestLog.test.js src/routes/intake.test.js src/infra/redisTag.test.js src/infra/redisFailFast.test.js src/realtime/dnp3Link.test.js src/realtime/opcuaLink.test.js src/realtime/opcuaExclusive.test.js src/realtime/retryQueue.test.js src/realtime/scadaLocate.test.js src/domain/dailyReports.test.js src/domain/crewRoutes.test.js src/domain/appErrors.test.js src/infra/mapRegions.test.js src/domain/crewSessions.test.js src/domain/feederKpiHysteresis.test.js src/infra/historianImport.test.js src/infra/cimSignature.test.js src/infra/cimKeys.test.js src/infra/cimUploadSchema.test.js src/infra/importCimNetwork.upload.test.js",
     "test:selftest": "node src/selftest.js",
     "test:jobs": "node src/selftest-jobs.js",
     "test:crewfeatures:only": "node src/selftest-crewfeatures.js",
@@ -64,7 +64,11 @@
     "import:feeder-register": "node src/infra/feederRegister.js",
     "test:daily-reports": "node src/selftest-daily-reports.js",
     "test:nca": "node src/infra/selftest-nca.js",
-    "test:cim-parts": "node src/selftest-cim-parts.js"
+    "test:cim-parts": "node src/selftest-cim-parts.js",
+    "test:cim-api": "node --test src/routes/cimUpload.test.js",
+    "test:cim-engine": "node src/selftest-cim-engine.js",
+    "test:cim-upload": "node src/selftest-cim-upload.js",
+    "cim:keys": "node src/infra/cimKeys.js"
   },
   "dependencies": {
     "compression": "^1.8.2",

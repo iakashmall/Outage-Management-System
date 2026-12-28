@@ -1,0 +1,239 @@
+{
+  "info": {
+    "name": "OMS CIM upload",
+    "description": "Send CIM XML files to the OMS and follow them. Guide: CIM_UPLOAD_API.md, \"Postman\".\n\n1. Create a Postman environment with OMS_URL (https://..., no slash at the end), CIM_KEY_ID and CIM_SECRET (type \"secret\", only in \"Current value\"). Never save the secret in this collection.\n2. Settings > Certificates: switch CA certificates on and choose the certificate file you got from the OMS team. Keep \"SSL certificate verification\" on.\n3. For an upload: Body > binary > select the file, and put the SHA-256 of the same file in the variable FILE_SHA256.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "FILE_SHA256",
+      "value": "",
+      "description": "SHA-256 of the attached file. Windows: (Get-FileHash file.xml).Hash"
+    },
+    {
+      "key": "UPLOAD_ID",
+      "value": "",
+      "description": "Filled in after an upload"
+    }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Signs every request of this collection (docs/CIM_UPLOAD_API.md, \"How to sign\").",
+          "const value = (name) => String(pm.variables.get(name) || '').trim();",
+          "const need = (name) => { const v = value(name); if (!v) throw new Error(`Not sent: fill in the variable ${name}`); return v; };",
+          "",
+          "const keyId = need('CIM_KEY_ID'), secret = need('CIM_SECRET');",
+          "const method = pm.request.method.toUpperCase();",
+          "const path = pm.variables.replaceIn(pm.request.url.getPath());",
+          "",
+          "// Postman scripts cannot read an attached file, so its SHA-256 is typed in (Windows: Get-FileHash).",
+          "let bodyHash = CryptoJS.SHA256('').toString(CryptoJS.enc.Hex);",
+          "if (method !== 'GET') {",
+          "  bodyHash = need('FILE_SHA256').toLowerCase();",
+          "  if (!/^[0-9a-f]{64}$/.test(bodyHash)) throw new Error('Not sent: FILE_SHA256 must be the 64-character SHA-256 of the attached file');",
+          "}",
+          "",
+          "// Canonical query: decoded parameters, sorted by name in UTF-8 byte order, strictly encoded.",
+          "const decode = (s) => decodeURIComponent(pm.variables.replaceIn(String(s === undefined || s === null ? '' : s)).replace(/\\+/g, ' '));",
+          "const encode = (s) => encodeURIComponent(s).replace(/[!'()*]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase());",
+          "const bytes = (s) => CryptoJS.enc.Utf8.parse(s).toString(CryptoJS.enc.Hex);   // hex sorts like the bytes",
+          "const query = pm.request.url.query.all().filter((p) => !p.disabled && p.key).map((p) => [decode(p.key), decode(p.value)])",
+          "  .sort((a, b) => (bytes(a[0]) < bytes(b[0]) ? -1 : 1)).map((p) => encode(p[0]) + '=' + encode(p[1])).join('&');",
+          "",
+          "const timestamp = String(Date.now());",
+          "const nonce = pm.variables.replaceIn('{{$guid}}');",
+          "const text = ['OMS1-HMAC-SHA256', method, path, query, timestamp, nonce, bodyHash].join('\\n');",
+          "const headers = {",
+          "  'X-Key-Id': keyId, 'X-Timestamp': timestamp, 'X-Nonce': nonce, 'X-Content-SHA256': bodyHash,",
+          "  'X-Signature': CryptoJS.HmacSHA256(text, secret).toString(CryptoJS.enc.Hex),",
+          "};",
+          "Object.keys(headers).forEach((key) => pm.request.headers.upsert({ key, value: headers[key] }));"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "let answer = {};",
+          "try { answer = pm.response.json(); } catch (e) { /* not JSON: an answer of the web server in front */ }",
+          "// 202 = accepted; 409 = the same file is already being handled. Both carry the ID the status request needs.",
+          "if ([202, 409].includes(pm.response.code) && answer.id) pm.collectionVariables.set('UPLOAD_ID', answer.id);",
+          "pm.test(`HTTP ${pm.response.code}: ${answer.status_message || answer.error || pm.response.status}`, () => pm.expect(pm.response.code).to.be.oneOf([200, 202]));"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "List my uploads (good first test)",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{OMS_URL}}/api/cim/uploads?limit=20",
+          "host": [
+            "{{OMS_URL}}"
+          ],
+          "path": [
+            "api",
+            "cim",
+            "uploads"
+          ],
+          "query": [
+            {
+              "key": "limit",
+              "value": "20"
+            }
+          ]
+        },
+        "description": "Sends no file. 200 means that the address, the key and the clock are right."
+      },
+      "response": []
+    },
+    {
+      "name": "Upload a full substation file",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/xml"
+          }
+        ],
+        "body": {
+          "mode": "file",
+          "file": {
+            "src": null
+          }
+        },
+        "url": {
+          "raw": "{{OMS_URL}}/api/cim/uploads?region=haridwar&kind=full&file_name=Jagjeetpur.xml",
+          "host": [
+            "{{OMS_URL}}"
+          ],
+          "path": [
+            "api",
+            "cim",
+            "uploads"
+          ],
+          "query": [
+            {
+              "key": "region",
+              "value": "haridwar",
+              "description": "haridwar or dehradun"
+            },
+            {
+              "key": "kind",
+              "value": "full"
+            },
+            {
+              "key": "file_name",
+              "value": "Jagjeetpur.xml",
+              "description": "Name shown to the approver: letters, digits, spaces and . _ - ( )"
+            },
+            {
+              "key": "substation",
+              "value": "SUBSTATION_MRID",
+              "disabled": true,
+              "description": "Only when the OMS says it cannot tell which substation the file belongs to"
+            }
+          ]
+        },
+        "description": "The complete file of a substation. Items of this substation that are in the OMS but not in the file will be removed after approval."
+      },
+      "response": []
+    },
+    {
+      "name": "Upload a delta",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/xml"
+          }
+        ],
+        "body": {
+          "mode": "file",
+          "file": {
+            "src": null
+          }
+        },
+        "url": {
+          "raw": "{{OMS_URL}}/api/cim/uploads?region=haridwar&kind=delta&file_name=Jagjeetpur changes.xml",
+          "host": [
+            "{{OMS_URL}}"
+          ],
+          "path": [
+            "api",
+            "cim",
+            "uploads"
+          ],
+          "query": [
+            {
+              "key": "region",
+              "value": "haridwar",
+              "description": "haridwar or dehradun"
+            },
+            {
+              "key": "kind",
+              "value": "delta"
+            },
+            {
+              "key": "file_name",
+              "value": "Jagjeetpur changes.xml",
+              "description": "Name shown to the approver: letters, digits, spaces and . _ - ( )"
+            },
+            {
+              "key": "substation",
+              "value": "SUBSTATION_MRID",
+              "disabled": true,
+              "description": "Only when the OMS says it cannot tell which substation the file belongs to"
+            },
+            {
+              "key": "remove",
+              "value": "OLD_ID_1,OLD_ID_2",
+              "disabled": true,
+              "description": "IDs to remove, separated by commas"
+            },
+            {
+              "key": "replace",
+              "value": "OLD_ID>NEW_ID",
+              "disabled": true,
+              "description": "Pairs OLD>NEW, separated by commas. The new item must be in the file"
+            }
+          ]
+        },
+        "description": "Only the new and changed items, each one complete. Tick remove / replace when they are needed."
+      },
+      "response": []
+    },
+    {
+      "name": "Status of an upload",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{OMS_URL}}/api/cim/uploads/{{UPLOAD_ID}}",
+          "host": [
+            "{{OMS_URL}}"
+          ],
+          "path": [
+            "api",
+            "cim",
+            "uploads",
+            "{{UPLOAD_ID}}"
+          ]
+        },
+        "description": "Uses UPLOAD_ID, which the upload requests fill in."
+      },
+      "response": []
+    }
+  ]
+}

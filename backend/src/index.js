@@ -37,6 +37,10 @@ import { startIntakeWorker } from './realtime/intakeWorker.js';
 import { healthHandler, setHealthInfo, startHealthRefresher } from './routes/health.js';
 import { scadaIntakeTestHooks } from './infra/scadaIntake.js';
 import { publicRateLimit } from './routes/intake.js';
+import { createCimUploadRoutes } from './routes/cimUpload.js';
+import { createCimApprovalRoutes } from './routes/cimApprovals.js';
+import { networkVersion } from './infra/cimCompare.js';
+import { startCimUploads } from './realtime/cimUploadJob.js';
 import { startRestorationPublisher } from './realtime/restoration.js';
 import { startNotifier } from './realtime/notifier.js';
 import { startScheduledReports } from './realtime/scheduledReports.js';
@@ -159,6 +163,7 @@ async function startBackgroundJobs(phase) {
     if (historianConfigured()) {
       await runExclusive('historian-import', () => startHistorianImport().catch((e) => console.error('[historian] not started:', e.message)));
     }
+    await runExclusive('cim-uploads', startCimUploads); // compares the GIS team's CIM files and applies approved ones
     await runExclusive('stale-location', startStaleLocationMonitor); // alert dispatch when a tracked crew's phone goes quiet
     await runExclusive('scheduled-reports', startScheduledReports);
     await runExclusive('crew-notifications', startCrewNotifications); // tell the crew's phone what dispatch was told
@@ -217,6 +222,9 @@ if (!RUNS_HTTP_API) {
     filter: (req, res) => !req.path.startsWith('/api/map') && compression.filter(req, res),
   }));
   mountIntakeParsers(app); // 64 KB on complaints, SCADA and calls; must come before the app-wide parser
+  // The GIS team's signed calls: an HMAC key instead of a login, and the file is read as it was sent. It answers every
+  // path under /api/cim itself, so nothing from there reaches the login-protected routes below.
+  app.use('/api/cim', createCimUploadRoutes());
   app.use(express.json({ limit: '12mb' })); // photo uploads need the large limit
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
   app.use('/portal', express.static(path.join(__dirname, '..', 'public')));
@@ -255,6 +263,7 @@ if (!RUNS_HTTP_API) {
     const safe = publicOutages(live, planned, { ref, zone });
     res.json({ count: safe.length, outages: safe });
   });
+  app.use('/api/cim-approvals', requireAuth, createCimApprovalRoutes({ networkVersion }));
   app.use('/api', requireAuth, api);
 
   // Global safety net: JSON 503 when the database pool is exhausted, JSON 500
