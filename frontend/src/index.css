@@ -1383,3 +1383,106 @@ html[lang="hi"] *{letter-spacing:0!important;text-transform:none!important}
 .scada-grid .v.bad{color:var(--crit)}
 .scada-grid .v.ok{color:var(--live)}
 .scada-err{margin:0 14px 12px;padding:8px 10px;border-radius:6px;background:var(--crit-bg);color:var(--crit);font-size:13px}
+
+/* ---------- CIM approvals (screens/CimUploads.jsx) ---------- */
+.cim-wrap{display:grid;grid-template-columns:minmax(270px,330px) minmax(0,1fr);gap:16px;align-items:start}
+.cim-list{position:sticky;top:0;display:flex;flex-direction:column;max-height:calc(100vh - 226px);min-height:300px}
+.cim-listbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.cim-listbar .seg button{padding:6px 10px}
+.cim-listbar .chip{margin:0}
+.cim-items{overflow:auto;padding:12px;display:grid;gap:8px;align-content:start}
+.cim-items ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.cim-card{display:grid;gap:3px;width:100%;text-align:left;border:1px solid var(--line);border-radius:9px;padding:10px;background:var(--surface);color:var(--ink);font-size:12px}
+.cim-card:hover{border-color:var(--faint)}
+.cim-card.on{border-color:var(--navy);box-shadow:inset 3px 0 0 var(--teal-2);background:var(--teal-wash)}
+.cim-card-h{display:flex;justify-content:space-between;align-items:flex-start;gap:8px;font-size:13px}
+.cim-card-h b{overflow-wrap:anywhere;min-width:0}
+.cim-card-h .chip{margin:0;flex:none}
+.cim-counts{display:flex;gap:10px;flex-wrap:wrap;font-weight:600;font-variant-numeric:tabular-nums}
+.cim-msg{color:var(--ink-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.cim-sign{display:inline-block;min-width:1em;margin-right:3px;text-align:center;font-weight:700}
+.e-ok{color:#087b78}.e-minor{color:var(--med)}.e-major{color:var(--high)}.e-crit{color:var(--crit)}
+.cim-detail{display:grid;gap:16px;min-width:0}
+.cim-detail>*,.cim-two>*{min-width:0}
+.cim-head{align-items:flex-start}
+.card-h .cim-title{font-size:16px;overflow-wrap:anywhere}
+.cim-back{display:none;margin-bottom:8px}
+.cim-status{border-left:3px solid var(--line-2);background:var(--paper-2);border-radius:8px;padding:9px 12px;font-size:13.5px;overflow-wrap:anywhere;white-space:pre-line}
+.cim-status.high{border-color:var(--high)}.cim-status.ok{border-color:var(--teal-2)}.cim-status.crit{border-color:var(--crit)}
+.cim-actions{display:flex;gap:8px;flex-wrap:wrap}
+.cim-why{font-size:12.5px;font-weight:600;color:var(--high);margin-top:7px}
+.cim-box{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;border:1px solid var(--line-2);border-radius:8px;padding:9px 12px;font-size:13px;overflow-wrap:anywhere}
+.cim-box>span{flex:1 1 220px;min-width:0}
+.cim-box.crit{background:var(--crit-bg);border-color:var(--crit)}
+.cim-box.crit b{color:var(--crit)}
+.cim-box.high{background:var(--high-bg);border-color:var(--high)}
+.cim-box.col{display:block}
+.cim-notes{margin:6px 0;padding-left:18px;list-style:disc;max-height:190px;overflow:auto;display:grid;gap:3px;font-size:12.5px;overflow-wrap:anywhere}
+.cim-box summary,.cim-asked summary{cursor:pointer}
+.cim-asked{margin-top:8px;font-size:12.5px}
+.cim-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+.cim-tile{display:grid;align-content:start;text-align:left;padding:10px 12px;color:var(--ink);font:inherit}
+.stat.prio-ok{border-left:3px solid var(--teal-2)}
+button.cim-tile:hover:not(:disabled){border-color:var(--faint)}
+button.cim-tile:disabled{opacity:.6;cursor:default}
+.cim-tile.on{background:var(--teal-wash);outline:2px solid var(--navy);outline-offset:-1px}
+.cim-tile .stat-n{font-size:23px}
+.cim-foot{font-size:11.5px;color:var(--muted);margin-top:3px}
+.cim-h4{font-family:var(--disp);font-size:13px;font-weight:600;margin:18px 0 8px}
+.cim-filters{display:flex;gap:10px;justify-content:space-between;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.cim-pills{display:flex;gap:6px;flex-wrap:wrap}
+.cim-n{margin-left:6px;font-variant-numeric:tabular-nums;opacity:.85}
+.cim-search{flex:1 1 180px;max-width:280px}
+.cim-scroll{container:cimtable/inline-size;overflow:auto;max-height:62vh;border:1px solid var(--line);border-radius:8px;transition:opacity .15s}
+.cim-tbl{min-width:680px;table-layout:fixed}
+.cim-tbl .c-item{width:25%}.cim-tbl .c-change{width:122px}.cim-tbl .c-field{width:16%}
+.cim-tbl td{vertical-align:top;padding:6px 10px;border-bottom:0;overflow-wrap:anywhere}
+.cim-tbl tr.cim-first td{border-top:1px solid var(--line);padding-top:9px}
+.cim-tbl tbody tr:hover{background:transparent}
+.cim-item>*{display:block}
+.cim-item .mono,.cim-item .muted{font-size:11.5px}
+.cim-field{color:var(--muted)}
+.cim-tbl .cim-now{color:var(--ink-2)}
+.cim-tbl .cim-after{background:var(--teal-wash)}
+.cim-tbl .cim-row-cleared .cim-after{background:var(--crit-bg)}
+.cim-cleared{display:inline-block;border:1px dashed var(--crit);color:var(--crit);background:var(--surface);border-radius:6px;padding:1px 7px;font-weight:600}
+.cim-chip-clear{border:1px dashed var(--crit);color:var(--crit);background:var(--surface)}
+.cim-gone{color:var(--crit)}
+.cim-values{margin:0;display:grid;gap:2px}
+.cim-values dt,.cim-values dd{display:inline;margin:0;overflow-wrap:anywhere}
+.cim-values dt{color:var(--muted)}.cim-values dt::after{content:': '}
+.cim-link{border:0;background:none;padding:2px 0;color:var(--med);font:inherit;font-size:12px;font-weight:600;text-decoration:underline}
+.cim-pager{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:12.5px}
+.cim-pages{display:inline-flex;align-items:center;gap:8px}
+.cim-two{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;align-items:start}
+.cim-facts{margin:0}
+.cim-facts dt{flex:0 0 auto;max-width:45%}
+.cim-facts dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.drawer.cim-drawer{width:min(520px,96vw)}
+.cim-drawer-f{border-top:1px solid var(--line);padding:14px 20px;display:flex;gap:8px;flex-wrap:wrap}
+.cim-drawer-f .cim-why{flex:1 0 100%;margin:0 0 2px}
+.cim-what{list-style:none;margin:12px 0;padding:0;display:grid;gap:6px;font-size:14px}
+.cim-what li{display:grid;grid-template-columns:1.4em minmax(56px,auto) 1fr;gap:6px;align-items:baseline}
+.cim-what b{font-size:18px;text-align:right;font-variant-numeric:tabular-nums}
+.cim-tick{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--crit);background:var(--crit-bg);border-radius:8px;padding:10px 12px;font-weight:600;font-size:13px;cursor:pointer}
+.cim-tick input{width:18px;height:18px;flex:none;margin-top:1px}
+/* A 1366x768 screen leaves about 650 px: twelve rail buttons only fit when they are a little lower. */
+@media (max-height:760px){.rail{gap:3px;padding:8px 0}.rail .brand{margin-bottom:6px}.navbtn{height:40px}}
+@media (max-width:1000px){
+  .cim-wrap{grid-template-columns:minmax(0,1fr)}
+  .cim-list{position:static;max-height:none}
+  .cim-wrap.has-sel .cim-list,.cim-none{display:none}
+  .cim-back{display:inline-flex}
+}
+/* Little room for the table: each item as a block, old and new value still side by side. */
+@container cimtable (max-width:679px){
+  .cim-tbl{min-width:0;display:block}
+  .cim-tbl thead{display:none}
+  .cim-tbl tbody{display:block}
+  .cim-tbl tr{display:grid;grid-template-columns:1fr 1fr}
+  .cim-tbl td{min-width:0;padding:5px 9px}
+  .cim-tbl td:not(.cim-now):not(.cim-after){grid-column:1/-1}
+  .cim-tbl tr.cim-first .cim-item~td{border-top:0;padding-top:5px}
+  .cim-tbl .cim-field:empty{display:none}
+  .cim-tbl td[data-label]::before{content:attr(data-label);display:block;font-size:10.5px;color:var(--muted)}
+}

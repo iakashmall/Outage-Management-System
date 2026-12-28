@@ -62,3 +62,8 @@ docs-cim-haridwar/
 .harness/
 frontend/vite.harness.config.mjs
 .env.sim
+
+# CIM upload client: settings with the API secret, and the certificate file
+cim_upload.ini
+oms-ca*.crt
+__pycache__/

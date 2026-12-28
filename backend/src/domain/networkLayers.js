@@ -15,12 +15,15 @@ const REGIONS = {
   haridwar: { name: 'Haridwar', sourceKind: 'cim_xml', byFile: true },
 };
 
+// Removals are recorded as runs too (removeNetworkRows.js), but "removal: 2 item(s)" is not the file the map shows.
+const FILE_RUN = `counts->>'mode' IS DISTINCT FROM 'remove'`;
+
 /** The substations loaded into a region (live rows only), each with the file and time of the import that wrote it. */
 export async function loadedSubstations(region) {
   const rows = await db.any(`SELECT s.cim_mrid, s.name, s.code, (s.geog IS NOT NULL) AS has_location, r.file_name, r.imported_at, r.id AS run_id
     FROM network.substations s
     LEFT JOIN LATERAL (SELECT id, file_name, imported_at FROM network.import_runs
-                       WHERE region = $1 AND scope IS NOT DISTINCT FROM s.import_scope ORDER BY imported_at DESC, id DESC LIMIT 1) r ON true
+                       WHERE region = $1 AND scope IS NOT DISTINCT FROM s.import_scope AND ${FILE_RUN} ORDER BY imported_at DESC, id DESC LIMIT 1) r ON true
     WHERE s.region = $1 AND NOT s.is_superseded ORDER BY s.name NULLS LAST, s.cim_mrid`, [region]);
   return rows.map((r) => ({ mrid: r.cim_mrid, name: r.name || r.code || r.cim_mrid, code: r.code, hasLocation: r.has_location,
     fileName: r.file_name, importedAt: r.imported_at, runId: r.run_id }));
@@ -126,7 +129,7 @@ export async function regions() {
   for (const id of REGION_IDS) {
     const meta = REGIONS[id];
     const run = await db.oneOrNone(`SELECT id, file_name, sha256, imported_at, declared_crs, bbox, counts, warnings
-      FROM network.import_runs WHERE region = $1 ORDER BY imported_at DESC, id DESC LIMIT 1`, [id]);
+      FROM network.import_runs WHERE region = $1 AND ${FILE_RUN} ORDER BY imported_at DESC, id DESC LIMIT 1`, [id]);
     const c = await layerCounts(id);
     // a region built file by file fits the substations that are loaded now, never an older run's box
     const box = !meta.byFile && run?.bbox ? [run.bbox.minLon, run.bbox.minLat, run.bbox.maxLon, run.bbox.maxLat] : await extentOf(id);

@@ -807,6 +807,9 @@ async function runMigrations(cx) {
   // survey parts + NCA switch decisions, once network.* exists (network_topology_schema.sql is applied by hand)
   const { migrateNcaParts } = await import('./ncaPartsSchema.js');
   await migrateNcaParts(cx);
+  // CIM uploads from the GIS team and their approval, once network.import_runs exists
+  const { migrateCimUploads } = await import('./cimUploadSchema.js');
+  await migrateCimUploads(cx);
 }
 
 // Burst-safe intake (runbook v2 WP1). Idempotent: safe on every boot.
@@ -889,22 +892,24 @@ async function migrateIntake(cx) {
 // refreshNetworkIdentity() (data, not schema: it rebuilds feeder_identity
 // under its own lock) still runs on every start, as before.
 async function migrationSources() {
-  const mods = await Promise.all(['./feederKpiSchema.js', './networkIdentity.js', './complaintPhones.js', './intakeQueue.js', './busRelay.js', './feederRegister.js', './ncaPartsSchema.js']
+  const mods = await Promise.all(['./feederKpiSchema.js', './networkIdentity.js', './complaintPhones.js', './intakeQueue.js', './busRelay.js', './feederRegister.js', './ncaPartsSchema.js', './cimUploadSchema.js']
     .map((m) => import(m)));
-  const [kpi, net, phones, queue, relay, register, ncaParts] = mods;
+  const [kpi, net, phones, queue, relay, register, ncaParts, cimUploads] = mods;
   return [runMigrations, migrateIntake, syncIdSequences, kpi.migrateFeederKpi, net.migrateNetworkIdentity,
-    phones.migrateComplaintPhones, queue.migrateIntakeQueue, relay.migrateBusRelay, register.migrateFeederRegister, ncaParts.migrateNcaParts]
-    .map((f) => f.toString()).join('\n') + ncaParts.NCA_PARTS_SQL;
+    phones.migrateComplaintPhones, queue.migrateIntakeQueue, relay.migrateBusRelay, register.migrateFeederRegister, ncaParts.migrateNcaParts, cimUploads.migrateCimUploads]
+    .map((f) => f.toString()).join('\n') + ncaParts.NCA_PARTS_SQL + cimUploads.CIM_UPLOADS_SQL;
 }
 
 export async function expectedSchemaVersion(cx = db) {
   const ext = await cx.one(`SELECT
       EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'postgis') AS postgis,
       EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'timescaledb') AS timescaledb`);
-  // network: the network schema is applied by hand; its arrival must re-run the migrations that build on it (ncaPartsSchema)
+  // network: the network schema is applied by hand; its arrival must re-run the migrations that build on it (ncaPartsSchema, cimUploadSchema)
   const { NCA_PARTS_READY_SQL } = await import('./ncaPartsSchema.js');
   const net = (await cx.one(NCA_PARTS_READY_SQL)).ok;
-  const inputs = `postgis=${ext.postgis};timescaledb=${ext.timescaledb};enc=${!!process.env.ENCRYPTION_KEY};network=${net}`;
+  const { CIM_UPLOADS_READY_SQL } = await import('./cimUploadSchema.js');
+  const cim = (await cx.one(CIM_UPLOADS_READY_SQL)).ok;
+  const inputs = `postgis=${ext.postgis};timescaledb=${ext.timescaledb};enc=${!!process.env.ENCRYPTION_KEY};network=${net};cimUploads=${cim}`;
   return createHash('sha256').update(await migrationSources()).update(inputs).digest('hex').slice(0, 24);
 }
 

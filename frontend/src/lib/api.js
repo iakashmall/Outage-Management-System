@@ -43,7 +43,7 @@ async function exportReliabilityReport(format, filters = {}) {
   URL.revokeObjectURL(url);
 }
 // Downloads a file from the API (with the login token) under the name the server gives it.
-async function download(path, fallbackName, body) {
+export async function download(path, fallbackName, body) {
   const r = await fetch(`${BASE}${path}`, body
     ? { method: 'POST', headers: { 'content-type': 'application/json', ...(await freshAuthHeader()) }, body: JSON.stringify(body) }
     : { headers: { ...(await freshAuthHeader()) } });

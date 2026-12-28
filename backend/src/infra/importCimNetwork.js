@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { XMLParser } from 'fast-xml-parser';
+import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { db } from './db.js';
 import { designateDefaultSources } from '../domain/networkSource.js';
 import { utmToLonLat } from './utm.js';
@@ -40,6 +40,7 @@ export const REGION = 'dehradun';
 // Plausible area for the Dehradun file's converted coordinates (Uttarakhand).
 export const REGION_BOUNDS = { minLon: 77, maxLon: 81, minLat: 28.7, maxLat: 31.5 };
 export const POWER_TRANSFORMER_MIN_V = 33000;
+const MB = 1024 * 1024;
 
 export class CimImportError extends Error {}
 export class ImportRefused extends Error {}
@@ -81,6 +82,7 @@ const NON_EQUIPMENT_TAGS = new Set([
   'cim:PSRType', 'cim:Diagram', 'cim:DiagramObject', 'cim:DiagramObjectPoint', 'cim:TextDiagramObject',
   'cim:PowerTransformerEnd', 'cim:TransformerMeshImpedance', 'cim:PerLengthSequenceImpedance',
   'cim:UsagePoint', 'cim:ServiceLocation',
+  'md:FullModel', // the header of a CIM file: who made it and when
 ]);
 const PROTECTION_TAGS = { 'cim:FaultIndicator': 'FaultIndicator', 'cim:ProtectionEquipment': 'ProtectionEquipment', 'cim:RemoteUnit': 'RTU' };
 
@@ -153,8 +155,10 @@ export function resolveCrs(elements, rawPoints, { epsgOverride = null, bounds = 
 // external: what a survey part file may point at without defining it, because an earlier file of the same substation
 // loaded it (see resolvePart): { feeders: Map(id in the file -> { mrid as stored, substation }), substations: Set,
 // scopeSubstation: the one substation of the part's scope, or null }. Empty for a whole file.
+// partial: the file is a delta; what it points at is mostly in the live network, so the warnings that look only inside the
+// file (dead-end switches, unconnected sources, terminals of equipment it lacks) would be false and are left out.
 const NO_EXTERNAL = { feeders: new Map(), substations: new Set(), scopeSubstation: null };
-export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUNDS, qualifyFeeders = false, keepBare = null, fallbackEpsg = null, allowNoPoints = false, external = NO_EXTERNAL } = {}) {
+export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUNDS, qualifyFeeders = false, keepBare = null, fallbackEpsg = null, allowNoPoints = false, external = NO_EXTERNAL, partial = false } = {}) {
   const ext = { ...NO_EXTERNAL, ...external };
   const warnings = [];
   const warn = (m) => warnings.push(m);
@@ -288,7 +292,7 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
     node: refOf(t, 'Terminal.ConnectivityNode') ?? null, seq: num(get(t, 'ACDCTerminal.sequenceNumber')),
   }));
   const orphanT = terminals.filter((t) => !t.equipment || !equipmentIds.has(t.equipment)).length;
-  if (orphanT) warn(`${orphanT} terminal(s) point at something that is not imported equipment`);
+  if (orphanT && !partial) warn(`${orphanT} terminal(s) point at something that is not imported equipment`);
 
   // ---- equipment with no feeder of its own: substation derived through connectivity ----
   // A terminal's node (its own feeder container, and the other equipment on it) tells which feeders, and so which substation, that side belongs to. Linked only
@@ -305,24 +309,27 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
   const eqById = new Map(equipment.map((e) => [e.mrid, e]));
   const subOfFeeder = new Map([...[...ext.feeders.values()].map((f) => [f.mrid, f.substation]), ...feeders.map((f) => [f.mrid, f.substation])]);
   const feederOfNode = new Map(nodes.map((n) => [n.mrid, n.feeder]));
+  // Worked out once per node and once per mRID, however many items share it. The item itself adds nothing: it has no feeder.
+  const once = (fn) => { const known = new Map(); return (k) => { if (!known.has(k)) known.set(k, fn(k)); return known.get(k); }; };
+  const feedersAt = once((n) => [...new Set([feederOfNode.get(n), ...[...eqAtNode.get(n)].map((o) => eqById.get(o).feeder)].filter(Boolean))]);
+  const subsAt = once((n) => [...new Set(feedersAt(n).map((f) => subOfFeeder.get(f)).filter(Boolean))]);
+  const reach = once((mrid) => {
+    const ns = [...(nodesOfEq.get(mrid) || [])];
+    return { sides: ns.map(feedersAt).filter((fs) => fs.length), subs: new Set(ns.flatMap(subsAt)) };
+  });
   for (const e of equipment) {
     if (e.feeder || e.assetClass === 'energy_source') continue;
-    const sides = [];
-    for (const n of nodesOfEq.get(e.mrid) || []) {
-      const fs = [feederOfNode.get(n), ...[...(eqAtNode.get(n) || [])].filter((o) => o !== e.mrid).map((o) => eqById.get(o).feeder)].filter(Boolean);
-      if (fs.length) sides.push({ node: n, feeders: [...new Set(fs)] });
-    }
-    const subs = new Set(sides.flatMap((x) => x.feeders).map((f) => subOfFeeder.get(f)).filter(Boolean));
+    const { sides, subs } = reach(e.mrid);
     if (sides.length >= 2 && subs.size === 1) {
       e.substation = [...subs][0];
-      e.attrs.derived = { ...(e.attrs.derived || {}), substation: { mrid: e.substation, method: 'connectivity', feedersOnSides: sides.map((x) => x.feeders) } };
+      e.attrs.derived = { ...(e.attrs.derived || {}), substation: { mrid: e.substation, method: 'connectivity', feedersOnSides: sides } };
     } else if (qualifyFeeders && (subIds.size === 1 || (subIds.size === 0 && ext.scopeSubstation))) {
       // A file imported per substation (Haridwar) holds one substation: equipment without a feeder (the 33/11 kV power
       // transformers, capacitor banks) belongs to it by the file it came from (import scope), never by a guess from
       // connectivity. Recorded as method 'import-scope'. A survey part without a Substation of its own belongs to the
       // substation its part was resolved to (resolvePart).
       e.substation = subIds.size === 1 ? [...subIds][0] : ext.scopeSubstation;
-      e.attrs.derived = { ...(e.attrs.derived || {}), substation: { mrid: e.substation, method: 'import-scope', feedersOnSides: sides.map((x) => x.feeders) } };
+      e.attrs.derived = { ...(e.attrs.derived || {}), substation: { mrid: e.substation, method: 'import-scope', feedersOnSides: sides } };
     } else if (e.assetClass) {
       warn(`${e.cls} ${e.mrid} has no feeder and its substation could not be derived from connectivity (${sides.length} side(s) with feeders, ${subs.size} substation(s))`);
     }
@@ -337,25 +344,24 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
   // for the per-substation report only: a file with one substation reports every unlinked row under it (no data is changed)
   const onlySub = subIds.size === 1 ? [...subIds][0] : subIds.size === 0 ? ext.scopeSubstation : null;
   const subOfEq = (e) => (e.feeder ? subOfFeeder.get(e.feeder) : null) || e.substation || containerSub(e) || onlySub || '(none)';
-  const others = (e, n) => [...(eqAtNode.get(n) || [])].filter((o) => o !== e.mrid).length;
+  const alone = (n) => eqAtNode.get(n).size === 1; // nothing on the node but the item it was found through
+  const deadEnd = once((mrid) => { const ns = [...(nodesOfEq.get(mrid) || [])]; return ns.length < 2 || ns.some(alone); });
+  const connected = once((mrid) => [...(nodesOfEq.get(mrid) || [])].some((n) => !alone(n)));
   const group = (list, extra = () => ({})) => {
     const bySubstation = {}, byClass = {};
     for (const e of list) { const k = subOfEq(e); bySubstation[k] = (bySubstation[k] || 0) + 1; byClass[e.cls] = (byClass[e.cls] || 0) + 1; }
     return { total: list.length, bySubstation, byClass, items: list.slice(0, 50).map((e) => ({ mrid: e.mrid, cls: e.cls, substation: subOfEq(e), ...extra(e) })), truncated: list.length > 50 };
   };
-  const deadEndSwitches = equipment.filter((e) => SWITCH_CLASSES.has(e.cls)).filter((e) => {
-    const ns = [...(nodesOfEq.get(e.mrid) || [])];
-    return ns.length < 2 || ns.some((n) => others(e, n) === 0);
-  });
-  const sourcesNotConnected = equipment.filter((e) => e.cls === 'EnergySource' && ![...(nodesOfEq.get(e.mrid) || [])].some((n) => others(e, n) > 0));
+  const deadEndSwitches = equipment.filter((e) => SWITCH_CLASSES.has(e.cls) && deadEnd(e.mrid));
+  const sourcesNotConnected = equipment.filter((e) => e.cls === 'EnergySource' && !connected(e.mrid));
   const txNoFeeder = equipment.filter((e) => e.cls === 'PowerTransformer' && !e.feeder);
   const guards = {
     switchesWithDeadEndNode: group(deadEndSwitches),
     energySourcesNotConnected: group(sourcesNotConnected),
     transformersWithoutFeeder: { ...group(txNoFeeder, (e) => ({ substationDerived: !!e.substation })), substationDerived: txNoFeeder.filter((e) => e.substation).length },
   };
-  if (deadEndSwitches.length) warn(`check: ${deadEndSwitches.length} switch(es) have a dead-end node (${Object.entries(guards.switchesWithDeadEndNode.byClass).map(([k, v]) => `${v} ${k}`).join(', ')}); they switch nothing in the graph`);
-  if (sourcesNotConnected.length) warn(`check: ${sourcesNotConnected.length} EnergySource(s) not connected to any other equipment (${sourcesNotConnected.map((e) => e.mrid).join(', ')})`);
+  if (deadEndSwitches.length && !partial) warn(`check: ${deadEndSwitches.length} switch(es) have a dead-end node (${Object.entries(guards.switchesWithDeadEndNode.byClass).map(([k, v]) => `${v} ${k}`).join(', ')}); they switch nothing in the graph`);
+  if (sourcesNotConnected.length && !partial) warn(`check: ${sourcesNotConnected.length} EnergySource(s) not connected to any other equipment (${sourcesNotConnected.map((e) => e.mrid).join(', ')})`);
   if (txNoFeeder.length) warn(`check: ${txNoFeeder.length} transformer(s) without a feeder, ${guards.transformersWithoutFeeder.substationDerived} linked to their substation (connectivity, or the file's own substation by import scope)`);
 
   // ---- usage points and service locations ----
@@ -405,7 +411,11 @@ export function buildModel(elements, { epsgOverride = null, bounds = REGION_BOUN
 // ---------- database ----------
 const TABLES_OF_REGION = ['substations', 'feeders', 'connectivity_nodes', 'terminals', 'conducting_equipment', 'usage_points'];
 
-async function assertSchema(cx) {
+// Every writer of the network tables (this importer, removeNetworkRows, an approved upload, the identity refresh) takes this
+// lock first in its transaction, so two of them never interleave. It is held until commit or rollback.
+export const lockNetwork = (cx) => cx.any('SELECT pg_advisory_xact_lock(41020, 1)');
+
+export async function assertSchema(cx) {
   const r = await cx.one(`SELECT to_regclass('network.import_runs') IS NOT NULL AS runs, to_regclass('network.conducting_equipment') IS NOT NULL AS ce,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='network' AND table_name='conducting_equipment' AND column_name='region') AS region,
     EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='network' AND table_name='conducting_equipment' AND column_name='import_scope') AS scope,
@@ -421,7 +431,101 @@ export const SCOPED_REGIONS = ['haridwar', 'dehradun'];
 export const scopeOf = (model) => [...new Set(model.substations.map((s) => s.mrid))].sort().join('|') || null;
 
 const J = (rows) => JSON.stringify(rows);
-const GEOG = (c) => `CASE WHEN r.${c} IS NULL THEN NULL ELSE ST_GeogFromText(r.${c}) END`;
+/**
+ * Rows as JSON texts, one per statement. Postgres unpacks each from one value and needs about 6 KB per row and ten times
+ * the text, so a batch ends at `max` rows or at 8 MB of text (a single larger row goes alone).
+ */
+export function* jsonBatches(rows, max = 5000) {
+  let batch = [], bytes = 0;
+  for (const r of rows) {
+    const s = JSON.stringify(r), n = Buffer.byteLength(s);
+    if (batch.length && (batch.length === max || bytes + n > 8 * MB)) { yield `[${batch.join(',')}]`; batch = []; bytes = 0; }
+    batch.push(s); bytes += n;
+  }
+  if (batch.length) yield `[${batch.join(',')}]`;
+}
+export const GEOG = (c) => `CASE WHEN r.${c} IS NULL THEN NULL ELSE ST_GeogFromText(r.${c}) END`;
+// The model rows as records, one definition for writing them and for comparing them (cimCompare.js).
+export const RECORD = {
+  substations: 'mrid text, name text, code text, wkt text, attrs jsonb',
+  feeders: 'mrid text, name text, code text, substation text, attrs jsonb',
+  connectivity_nodes: 'mrid text, feeder text, wkt text',
+  conducting_equipment: `mrid text, cls text, name text, feeder text, wkt text, "pathWkt" text, attrs jsonb,
+        "assetClass" text, "ratedVoltageV" numeric, "ratedS" numeric, "secondaryVoltageV" numeric, "lengthM" numeric, underground boolean, "normalOpen" boolean, substation text`,
+  terminals: 'mrid text, equipment text, node text, seq int',
+  usage_points: 'mrid text, kind text, name text, "serviceLocation" text, feeder text, "phaseCode" text, "consumerType" text, wkt text, attrs jsonb',
+};
+
+/** Rows written by the old whole-region import have no scope; they must be handed over first, or they could never be replaced. */
+export async function assertScopedRegion(cx, region) {
+  const legacy = await cx.one(`SELECT (SELECT count(*) FROM network.conducting_equipment WHERE region = $1 AND import_scope IS NULL AND NOT is_superseded)::int AS n`, [region]);
+  if (legacy.n) throw new ImportRefused(`${region} has ${legacy.n} live rows without an import scope (written by the old whole-region import). Apply db/migrations/network_dehradun_scoped.sql first; nothing was written`);
+}
+
+/**
+ * Which rows of the model this import may write, checked against what other files and regions own. Shared by writeModel and
+ * the comparison (cimCompare.js), so both refuse exactly the same files. Reads only. Returns { sharedNodes, ownNodes, ids }
+ * (ids: the mRIDs to write, per table); throws ImportRefused on a clash.
+ */
+export async function modelOwnership(cx, model, { region, scope }) {
+  const scoped = SCOPED_REGIONS.includes(region);
+  // A connectivity node can be a point shared by two substations (a tie). The first file that wrote it keeps it; this file's
+  // terminals attach to it, but it is neither rewritten nor taken over.
+  const sharedNodes = new Set();
+  if (scoped && model.nodes.length) {
+    const rows = await cx.any(`SELECT cim_mrid FROM network.connectivity_nodes WHERE cim_mrid = ANY($1) AND region = $2 AND import_scope IS DISTINCT FROM $3 AND NOT is_superseded`, [model.nodes.map((r) => r.mrid), region, scope]);
+    for (const r of rows) sharedNodes.add(r.cim_mrid);
+  }
+  const ownNodes = model.nodes.filter((r) => !sharedNodes.has(r.mrid));
+  const ids = {
+    substations: model.substations.map((r) => r.mrid), feeders: model.feeders.map((r) => r.mrid),
+    connectivity_nodes: ownNodes.map((r) => r.mrid), terminals: model.terminals.map((r) => r.mrid),
+    conducting_equipment: model.equipment.map((r) => r.mrid), usage_points: model.usagePoints.map((r) => r.mrid),
+  };
+  // One row per mRID: an upsert cannot write the same row twice (Postgres stops with an unreadable error), and nobody can say
+  // which of the two the file means.
+  for (const tb of TABLES_OF_REGION) {
+    const what = tb.replace(/_/g, ' ');
+    const noId = ids[tb].filter((m) => !m).length;
+    if (noId) throw new ImportRefused(`${noId} of this file's ${what} have no rdf:ID; nothing was written`);
+    const seen = new Set(), twice = new Set();
+    for (const m of ids[tb]) { if (seen.has(m)) twice.add(m); seen.add(m); }
+    if (twice.size) throw new ImportRefused(`the file defines ${twice.size} mRID(s) more than once among its ${what} (e.g. ${[...twice].slice(0, 5).join(', ')}); nothing was written`);
+  }
+  // a file mRID that already belongs to another region is never taken over
+  for (const tb of TABLES_OF_REGION) {
+    const clash = await cx.any(`SELECT cim_mrid, region FROM network.${tb} WHERE cim_mrid = ANY($1) AND region <> $2 LIMIT 5`, [ids[tb], region]);
+    if (clash.length) throw new ImportRefused(`network.${tb}: mRID(s) of this file already belong to another region (e.g. ${clash.map((c) => `${c.cim_mrid}=${c.region}`).join(', ')}); refusing to take them over`);
+  }
+  if (scoped) { // rows of another file in this region are never taken over (the other substation keeps its rows)
+    for (const tb of TABLES_OF_REGION) {
+      const clash = await cx.any(`SELECT cim_mrid FROM network.${tb} WHERE cim_mrid = ANY($1) AND region = $2 AND import_scope IS DISTINCT FROM $3 AND NOT is_superseded LIMIT 5`, [ids[tb], region, scope]);
+      if (clash.length) throw new ImportRefused(`network.${tb}: mRID(s) of this file already belong to another substation file of ${region} (e.g. ${clash.map((c) => c.cim_mrid).join(', ')}); refusing to take them over`);
+    }
+  }
+  return { sharedNodes, ownNodes, ids };
+}
+
+/**
+ * What still points at these equipment rows (ids) from outside the network data and so blocks their removal: incidents and
+ * protection assets (on the equipment or on one of its terminals). Shared by the importer, the removal and the comparison.
+ * Returns [{ kind: 'incident' | 'protection_asset', ref, equipment: mRID }], sorted.
+ */
+export async function equipmentReferences(cx, equipmentIds, { limit = 20 } = {}) {
+  if (!equipmentIds.length) return [];
+  const incidents = (await cx.one("SELECT to_regclass('public.incidents') IS NOT NULL AS ok")).ok;
+  return cx.any(`${incidents ? `
+    SELECT 'incident' AS kind, i.id AS ref, e.cim_mrid AS equipment
+      FROM incidents i JOIN network.conducting_equipment e ON e.id = i.tripped_equipment_id WHERE e.id = ANY($1::bigint[])
+    UNION ALL` : ''}
+    SELECT 'protection_asset', p.cim_mrid, e.cim_mrid
+      FROM network.protection_assets p JOIN network.conducting_equipment e ON e.id = p.equipment_id WHERE e.id = ANY($1::bigint[])
+    UNION ALL
+    SELECT 'protection_asset', p.cim_mrid, e.cim_mrid
+      FROM network.protection_assets p JOIN network.terminals x ON x.id = p.terminal_id
+      JOIN network.conducting_equipment e ON e.id = x.equipment_id WHERE e.id = ANY($1::bigint[])
+    ORDER BY 1, 2 LIMIT $2`, [equipmentIds, limit]);
+}
 
 export const MODES = ['merge', 'replace'];
 // Thrown inside the transaction to roll a dry run back; carries the result that would have been written.
@@ -433,64 +537,45 @@ class DryRun extends Error { constructor(result) { super('dry run'); this.result
  *   mode 'merge':   a survey part: rows are added or updated, nothing is deleted (removals: removeNetworkRows).
  *   scope:          the import scope to write under (resolvePart); default: the file's own substations.
  *   dryRun:         everything is checked and counted, then rolled back.
+ *   cx:             run inside the caller's transaction (as a savepoint) instead of an own one.
  */
-export async function writeModel(model, { fileName, sha256, region = REGION, mode = 'replace', scope: scopeOverride = null, dryRun = false } = {}) {
+export async function writeModel(model, { fileName, sha256, region = REGION, mode = 'replace', scope: scopeOverride = null, dryRun = false, cx = db } = {}) {
   if (!MODES.includes(mode)) throw new CimImportError(`mode must be one of ${MODES.join(', ')}`);
   const merge = mode === 'merge';
-  return db.tx(async (t) => {
+  return cx.tx(async (t) => {
+    await lockNetwork(t);
     await assertSchema(t);
     const scoped = SCOPED_REGIONS.includes(region);
     const scope = scoped ? (scopeOverride ?? scopeOf(model)) : null;
     if (scoped && !scope) throw new ImportRefused('this file has no Substation, so it cannot be placed in the region; nothing was written (a survey part: import it with mode merge, or name its substation with --substation)');
-    if (scoped) { // rows written by the old whole-region import have no scope; they must be handed over first, or they could never be replaced
-      const legacy = await t.one(`SELECT (SELECT count(*) FROM network.conducting_equipment WHERE region = $1 AND import_scope IS NULL AND NOT is_superseded)::int AS n`, [region]);
-      if (legacy.n) throw new ImportRefused(`${region} has ${legacy.n} live rows without an import scope (written by the old whole-region import). Apply db/migrations/network_dehradun_scoped.sql first; nothing was written`);
-    }
-    // A connectivity node can be a point shared by two substations (a tie). The first file that wrote it keeps it; this file's
-    // terminals attach to it, but it is neither rewritten nor taken over.
-    const sharedNodes = new Set();
-    if (scoped && model.nodes.length) {
-      const rows = await t.any(`SELECT cim_mrid FROM network.connectivity_nodes WHERE cim_mrid = ANY($1) AND region = $2 AND import_scope IS DISTINCT FROM $3 AND NOT is_superseded`, [model.nodes.map((r) => r.mrid), region, scope]);
-      for (const r of rows) sharedNodes.add(r.cim_mrid);
-    }
-    const ownNodes = model.nodes.filter((r) => !sharedNodes.has(r.mrid));
-    const ids = {
-      substations: model.substations.map((r) => r.mrid), feeders: model.feeders.map((r) => r.mrid),
-      connectivity_nodes: ownNodes.map((r) => r.mrid), terminals: model.terminals.map((r) => r.mrid),
-      conducting_equipment: model.equipment.map((r) => r.mrid), usage_points: model.usagePoints.map((r) => r.mrid),
-    };
-    // a file mRID that already belongs to another region is never taken over
-    for (const tb of TABLES_OF_REGION) {
-      const clash = await t.any(`SELECT cim_mrid, region FROM network.${tb} WHERE cim_mrid = ANY($1) AND region <> $2 LIMIT 5`, [ids[tb], region]);
-      if (clash.length) throw new ImportRefused(`network.${tb}: mRID(s) of this file already belong to another region (e.g. ${clash.map((c) => `${c.cim_mrid}=${c.region}`).join(', ')}); refusing to take them over`);
-    }
-    if (scoped) { // rows of another file in this region are never taken over (the other substation keeps its rows)
-      for (const tb of TABLES_OF_REGION) {
-        const clash = await t.any(`SELECT cim_mrid FROM network.${tb} WHERE cim_mrid = ANY($1) AND region = $2 AND import_scope IS DISTINCT FROM $3 AND NOT is_superseded LIMIT 5`, [ids[tb], region, scope]);
-        if (clash.length) throw new ImportRefused(`network.${tb}: mRID(s) of this file already belong to another substation file of ${region} (e.g. ${clash.map((c) => c.cim_mrid).join(', ')}); refusing to take them over`);
-      }
-    }
+    if (scoped) await assertScopedRegion(t, region);
+    const { sharedNodes, ownNodes, ids } = await modelOwnership(t, model, { region, scope });
     const inserted = {}, deleted = {};
     const upsert = async (tb, sql, rows) => {
-      const res = await t.any(`${sql} RETURNING (xmax = 0) AS ins`, [J(rows)]);
-      inserted[tb] = res.filter((x) => x.ins).length;
+      // In batches: every mRID is in the list once (modelOwnership) and rows link only to tables written before theirs, so
+      // no batch sees or rewrites a row of another one.
+      inserted[tb] = 0;
+      for (const batch of jsonBatches(rows)) {
+        const res = await t.any(`${sql} RETURNING (xmax = 0) AS ins`, [batch]);
+        inserted[tb] += res.filter((x) => x.ins).length;
+      }
     };
 
     await upsert('substations', `
       INSERT INTO network.substations (cim_mrid, name, code, geog, raw_attrs, region)
       SELECT r.mrid, r.name, r.code, ${GEOG('wkt')}, r.attrs, '${region}'
-      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, name text, code text, wkt text, attrs jsonb)
+      FROM jsonb_to_recordset($1::jsonb) AS r(${RECORD.substations})
       ON CONFLICT (cim_mrid) DO UPDATE SET name=EXCLUDED.name, code=EXCLUDED.code, geog=EXCLUDED.geog, raw_attrs=EXCLUDED.raw_attrs, region=EXCLUDED.region`, model.substations);
     await upsert('feeders', `
       INSERT INTO network.feeders (cim_mrid, name, code, substation_id, raw_attrs, region)
       SELECT r.mrid, r.name, r.code, s.id, r.attrs, '${region}'
-      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, name text, code text, substation text, attrs jsonb)
+      FROM jsonb_to_recordset($1::jsonb) AS r(${RECORD.feeders})
       LEFT JOIN network.substations s ON s.cim_mrid = r.substation
       ON CONFLICT (cim_mrid) DO UPDATE SET name=EXCLUDED.name, code=EXCLUDED.code, substation_id=EXCLUDED.substation_id, raw_attrs=EXCLUDED.raw_attrs, region=EXCLUDED.region`, model.feeders);
     await upsert('connectivity_nodes', `
       INSERT INTO network.connectivity_nodes (cim_mrid, feeder_id, geog, region)
       SELECT r.mrid, f.id, ${GEOG('wkt')}, '${region}'
-      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, feeder text, wkt text)
+      FROM jsonb_to_recordset($1::jsonb) AS r(${RECORD.connectivity_nodes})
       LEFT JOIN network.feeders f ON f.cim_mrid = r.feeder
       ON CONFLICT (cim_mrid) DO UPDATE SET feeder_id=EXCLUDED.feeder_id, geog=EXCLUDED.geog, region=EXCLUDED.region`, ownNodes);
     await upsert('conducting_equipment', `
@@ -498,8 +583,7 @@ export async function writeModel(model, { fileName, sha256, region = REGION, mod
         asset_class, rated_voltage_v, rated_s, secondary_voltage_v, length_m, underground, normal_open, substation_id)
       SELECT r.mrid, r.cls, r.name, f.id, ${GEOG('wkt')}, ${GEOG('"pathWkt"')}, r.attrs, '${region}',
         r."assetClass", r."ratedVoltageV", r."ratedS", r."secondaryVoltageV", r."lengthM", r.underground, r."normalOpen", su.id
-      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, cls text, name text, feeder text, wkt text, "pathWkt" text, attrs jsonb,
-        "assetClass" text, "ratedVoltageV" numeric, "ratedS" numeric, "secondaryVoltageV" numeric, "lengthM" numeric, underground boolean, "normalOpen" boolean, substation text)
+      FROM jsonb_to_recordset($1::jsonb) AS r(${RECORD.conducting_equipment})
       LEFT JOIN network.feeders f ON f.cim_mrid = r.feeder
       LEFT JOIN network.substations su ON su.cim_mrid = r.substation
       ON CONFLICT (cim_mrid) DO UPDATE SET cim_class=EXCLUDED.cim_class, name=EXCLUDED.name, feeder_id=EXCLUDED.feeder_id, geog=EXCLUDED.geog,
@@ -514,7 +598,7 @@ export async function writeModel(model, { fileName, sha256, region = REGION, mod
     await upsert('terminals', `
       INSERT INTO network.terminals (cim_mrid, equipment_id, connectivity_node_id, sequence_number, region${refCols ? ', connectivity_node_mrid, equipment_mrid' : ''})
       SELECT r.mrid, e.id, n.id, r.seq, '${region}'${refCols ? ', r.node, r.equipment' : ''}
-      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, equipment text, node text, seq int)
+      FROM jsonb_to_recordset($1::jsonb) AS r(${RECORD.terminals})
       LEFT JOIN network.conducting_equipment e ON e.cim_mrid = r.equipment
       LEFT JOIN network.connectivity_nodes n ON n.cim_mrid = r.node
       ON CONFLICT (cim_mrid) DO UPDATE SET equipment_id=EXCLUDED.equipment_id, connectivity_node_id=EXCLUDED.connectivity_node_id,
@@ -522,7 +606,7 @@ export async function writeModel(model, { fileName, sha256, region = REGION, mod
     await upsert('usage_points', `
       INSERT INTO network.usage_points (cim_mrid, region, kind, name, service_location_mrid, feeder_id, phase_code, consumer_type, geog, raw_attrs)
       SELECT r.mrid, '${region}', r.kind, r.name, r."serviceLocation", f.id, r."phaseCode", r."consumerType", ${GEOG('wkt')}, r.attrs
-      FROM jsonb_to_recordset($1::jsonb) AS r(mrid text, kind text, name text, "serviceLocation" text, feeder text, "phaseCode" text, "consumerType" text, wkt text, attrs jsonb)
+      FROM jsonb_to_recordset($1::jsonb) AS r(${RECORD.usage_points})
       LEFT JOIN network.feeders f ON f.cim_mrid = r.feeder
       ON CONFLICT (cim_mrid) DO UPDATE SET region=EXCLUDED.region, kind=EXCLUDED.kind, name=EXCLUDED.name, service_location_mrid=EXCLUDED.service_location_mrid,
         feeder_id=EXCLUDED.feeder_id, phase_code=EXCLUDED.phase_code, consumer_type=EXCLUDED.consumer_type, geog=EXCLUDED.geog, raw_attrs=EXCLUDED.raw_attrs`, model.usagePoints);
@@ -546,21 +630,9 @@ export async function writeModel(model, { fileName, sha256, region = REGION, mod
 
     // Stale equipment that something still points at by foreign key would make the delete fail half way: say so first,
     // with names, and write nothing (the whole transaction is rolled back).
-    const refs = merge ? [] : await t.any(`
-      SELECT 'incidents ' || i.id AS dependent, e.cim_mrid AS equipment
-        FROM network.conducting_equipment e JOIN incidents i ON i.tripped_equipment_id = e.id
-        WHERE to_regclass('public.incidents') IS NOT NULL AND e.region = $1 AND ($3::text IS NULL OR e.import_scope = $3) AND NOT (e.cim_mrid = ANY($2))
-      UNION ALL
-      SELECT 'protection_asset ' || p.cim_mrid, e.cim_mrid
-        FROM network.protection_assets p JOIN network.conducting_equipment e ON e.id = p.equipment_id
-        WHERE e.region = $1 AND ($3::text IS NULL OR e.import_scope = $3) AND NOT (e.cim_mrid = ANY($2))
-      UNION ALL
-      SELECT 'protection_asset ' || p.cim_mrid, e.cim_mrid
-        FROM network.protection_assets p JOIN network.terminals x ON x.id = p.terminal_id
-        JOIN network.conducting_equipment e ON e.id = x.equipment_id
-        WHERE x.region = $1 AND ($3::text IS NULL OR e.import_scope = $3) AND NOT (e.cim_mrid = ANY($2))
-      ORDER BY 1 LIMIT 20`, [region, ids.conducting_equipment, scope]).catch((e) => { if (e.code === '42P01') return []; throw e; });
-    if (refs.length) throw new ImportRefused(`refused: equipment that is not in this file is still referenced (${refs.map((r) => `${r.dependent} -> ${r.equipment}`).join('; ')}); nothing was written`);
+    const stale = merge ? [] : await t.any(`SELECT id FROM network.conducting_equipment WHERE region = $1 AND ($3::text IS NULL OR import_scope = $3) AND NOT (cim_mrid = ANY($2))`, [region, ids.conducting_equipment, scope]);
+    const refs = await equipmentReferences(t, stale.map((r) => r.id));
+    if (refs.length) throw new ImportRefused(`refused: equipment that is not in this file is still referenced (${refs.map((r) => `${r.kind === 'incident' ? 'incidents' : r.kind} ${r.ref} -> ${r.equipment}`).join('; ')}); nothing was written`);
 
     // the file is final: rows of THIS region (for a file-by-file region: of THIS file's substation only) that are not in it go, children first; superseded survey rows have no scope and are never matched
     // a survey part (merge) never deletes: what earlier parts loaded stays
@@ -572,9 +644,11 @@ export async function writeModel(model, { fileName, sha256, region = REGION, mod
     // the source busbar of each substation this file loaded: auto-default (nearest), flagged for operator confirmation
     const sources = await designateDefaultSources(t, region, { scope });
     const counts = { ...model.counts, mode, inserted, existing, deleted, sources, sharedNodes: [...sharedNodes], linkedLater: linked, waitingForLaterParts: waiting };
+    // clock_timestamp(), not the default now(): now() is the start of the transaction, so a run that waited for the lock would
+    // carry an older time than the run it waited for, and "the newest run" (the caches' key) would be the wrong one.
     const run = await t.one(
-      `INSERT INTO network.import_runs (region, file_name, sha256, declared_crs, crs_overridden, bbox, counts, warnings, scope)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, imported_at`,
+      `INSERT INTO network.import_runs (region, file_name, sha256, declared_crs, crs_overridden, bbox, counts, warnings, scope, imported_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,clock_timestamp()) RETURNING id, imported_at`,
       [region, fileName, sha256, model.crs, model.crsOverridden, model.bbox, counts, J(model.warnings), scope]);
     const out = { runId: run.id, importedAt: run.imported_at, scope, mode, counts, inserted, existing, deleted, sources, linkedLater: linked, waitingForLaterParts: waiting };
     if (dryRun) throw new DryRun({ ...out, runId: null, dryRun: true });
@@ -595,8 +669,8 @@ const refsIn = (e) => REF_KEYS.map((k) => refOf(e, k)).filter(Boolean);
  * else stops the import with the choices spelled out, so a part is never filed under a guessed substation.
  * Returns { scope, how, external, substations } (substations: the live substations of that scope).
  */
-export async function resolvePart(elements, region, { substation = null } = {}) {
-  const live = await db.any('SELECT cim_mrid, name, import_scope FROM network.substations WHERE region = $1 AND NOT is_superseded ORDER BY cim_mrid', [region]);
+export async function resolvePart(elements, region, { substation = null, cx = db } = {}) {
+  const live = await cx.any('SELECT cim_mrid, name, import_scope FROM network.substations WHERE region = $1 AND NOT is_superseded ORDER BY cim_mrid', [region]);
   const scopeOfSub = new Map(live.map((r) => [r.cim_mrid, r.import_scope]));
   const loadedList = live.map((r) => `${r.cim_mrid} (${r.name || 'no name'})`).join(', ') || 'none';
   const fileSubs = byTag(elements, 'cim:Substation').map((x) => x.id).filter(Boolean);
@@ -618,7 +692,7 @@ export async function resolvePart(elements, region, { substation = null } = {}) 
   }
 
   // the region's live feeders: id as stored, the id in the files ('oms:originalMrid' for a qualified one), substation, scope
-  const feeders = await db.any(`SELECT f.cim_mrid, COALESCE(f.raw_attrs->>'oms:originalMrid', f.cim_mrid) AS original, s.cim_mrid AS substation, f.import_scope
+  const feeders = await cx.any(`SELECT f.cim_mrid, COALESCE(f.raw_attrs->>'oms:originalMrid', f.cim_mrid) AS original, s.cim_mrid AS substation, f.import_scope
       FROM network.feeders f LEFT JOIN network.substations s ON s.id = f.substation_id WHERE f.region = $1 AND NOT f.is_superseded`, [region]);
   const byOriginal = new Map();
   for (const f of feeders) for (const k of new Set([f.original, f.cim_mrid])) { if (!byOriginal.has(k)) byOriginal.set(k, []); byOriginal.get(k).push(f); }
@@ -630,13 +704,13 @@ export async function resolvePart(elements, region, { substation = null } = {}) 
     const votes = new Map(); const vote = (sc, why) => { if (!sc) return; if (!votes.has(sc)) votes.set(sc, new Set()); votes.get(sc).add(why); };
     const nodeRefs = [...new Set(byTag(elements, 'cim:Terminal').map((x) => refOf(x, 'Terminal.ConnectivityNode')).filter(Boolean))];
     const ownIds = elements.map((x) => x.id).filter(Boolean);
-    for (const r of nodeRefs.length ? await db.any('SELECT import_scope FROM network.connectivity_nodes WHERE region = $1 AND NOT is_superseded AND cim_mrid = ANY($2) GROUP BY 1', [region, nodeRefs]) : []) vote(r.import_scope, 'connects to loaded nodes');
-    for (const r of ownIds.length ? await db.any('SELECT import_scope FROM network.conducting_equipment WHERE region = $1 AND NOT is_superseded AND cim_mrid = ANY($2) GROUP BY 1', [region, ownIds]) : []) vote(r.import_scope, 'repeats loaded equipment');
+    for (const r of nodeRefs.length ? await cx.any('SELECT import_scope FROM network.connectivity_nodes WHERE region = $1 AND NOT is_superseded AND cim_mrid = ANY($2) GROUP BY 1', [region, nodeRefs]) : []) vote(r.import_scope, 'connects to loaded nodes');
+    for (const r of ownIds.length ? await cx.any('SELECT import_scope FROM network.conducting_equipment WHERE region = $1 AND NOT is_superseded AND cim_mrid = ANY($2) GROUP BY 1', [region, ownIds]) : []) vote(r.import_scope, 'repeats loaded equipment');
     // nodes this part defines that terminals of an earlier part are waiting for (network_nca_parts.sql)
     const fileNodes = byTag(elements, 'cim:ConnectivityNode').map((x) => x.id).filter(Boolean);
-    const waitCol = (await db.one(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='network' AND table_name='terminals'
+    const waitCol = (await cx.one(`SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='network' AND table_name='terminals'
       AND column_name='connectivity_node_mrid') AS ok`)).ok;
-    for (const r of waitCol && fileNodes.length ? await db.any(`SELECT import_scope FROM network.terminals WHERE region = $1 AND NOT is_superseded
+    for (const r of waitCol && fileNodes.length ? await cx.any(`SELECT import_scope FROM network.terminals WHERE region = $1 AND NOT is_superseded
         AND connectivity_node_id IS NULL AND connectivity_node_mrid = ANY($2) GROUP BY 1`, [region, fileNodes]) : []) vote(r.import_scope, 'completes terminals loaded earlier');
     for (const id of refIds) if (scopeOfSub.has(id)) vote(scopeOfSub.get(id), `names substation ${id}`);
     for (const id of feederRefs) { const sc = [...new Set(byOriginal.get(id).map((f) => f.import_scope))]; if (sc.length === 1) vote(sc[0], `names feeder ${id}`); }
@@ -666,15 +740,15 @@ export function requireExplicitDatabase() {
 }
 
 /** Feeders of the region stored with their original (unqualified) id, as '<substation mRID>|<id>'. */
-async function existingBareFeeders(region) {
-  const rows = await db.any(`SELECT f.cim_mrid, s.cim_mrid AS sub FROM network.feeders f LEFT JOIN network.substations s ON s.id = f.substation_id
-    WHERE f.region = $1 AND NOT f.is_superseded AND f.cim_mrid NOT LIKE '%:%'`, [region]).catch(() => []);
+async function existingBareFeeders(region, cx) {
+  const rows = await cx.any(`SELECT f.cim_mrid, s.cim_mrid AS sub FROM network.feeders f LEFT JOIN network.substations s ON s.id = f.substation_id
+    WHERE f.region = $1 AND NOT f.is_superseded AND f.cim_mrid NOT LIKE '%:%'`, [region]);
   return new Set(rows.map((r) => `${r.sub ?? ''}|${r.cim_mrid}`));
 }
 
 /** The EPSG code the region's earlier imports declared (newest first), for a survey part that leaves it out. */
-async function regionEpsg(region) {
-  const r = await db.oneOrNone(`SELECT declared_crs FROM network.import_runs WHERE region = $1 AND declared_crs ~ '^EPSG:[0-9]+' ORDER BY imported_at DESC, id DESC LIMIT 1`, [region]);
+async function regionEpsg(region, cx) {
+  const r = await cx.oneOrNone(`SELECT declared_crs FROM network.import_runs WHERE region = $1 AND declared_crs ~ '^EPSG:[0-9]+' ORDER BY imported_at DESC, id DESC LIMIT 1`, [region]);
   const m = /^EPSG:(\d+)/.exec(r?.declared_crs || '');
   return m ? Number(m[1]) : null;
 }
@@ -683,6 +757,93 @@ async function regionEpsg(region) {
 export async function previousImport(region, sha256) {
   return db.oneOrNone('SELECT id, file_name, imported_at, scope FROM network.import_runs WHERE region = $1 AND sha256 = $2 ORDER BY imported_at DESC, id DESC LIMIT 1', [region, sha256]);
 }
+
+// ---------- rules for an uploaded file (checkXml): its texts end up in messages, lists and index entries ----------
+export const MAX_ELEMENTS = 150000; // the largest real file has 28,152
+const MRID = /^[\w.|:-]{1,128}$/; // the API's own rule for the mRIDs in remove and replace (routes/cimUpload.js)
+const MAX_WARNINGS = 100, MAX_WARNING = 300, MAX_KEY_TEXT = 200;
+const MAX_ROWS_MB = 64; // as JSON; the largest real file (14 MB) makes 5 MB
+// toWellFormed: a cut through a surrogate pair leaves half a character, which jsonb refuses
+const cut = (text, max) => (text.length > max ? `${text.slice(0, max - 3).toWellFormed()}...` : text);
+
+function checkUploadedElements(elements) {
+  const refuse = (message) => { throw new ImportRefused(`${message}; nothing was written`); };
+  if (elements.length > MAX_ELEMENTS) refuse(`the file has ${elements.length} elements, more than the ${MAX_ELEMENTS} that one file may have`);
+  // its changes are nested inside it and would be left out without a word
+  if (elements.some((e) => /(^|:)DifferenceModel$/.test(e.tag))) refuse('a DifferenceModel is not supported; send a file that holds only the new and changed items, as a delta');
+  // First, because every later message may name an ID, and feeder ids are still to be qualified with their substation.
+  const bad = elements.filter((e) => e.id && !MRID.test(e.id));
+  if (bad.length) refuse(`${bad.length} rdf:ID(s) cannot be used, the first one starts with ${JSON.stringify(bad[0].id.slice(0, 60))}; an ID has at most 128 characters: letters, digits and . _ | : -`);
+  // class, name and code are index keys (network.*, feeder_identity): a very long one passes the comparison and fails the apply
+  for (const e of elements) {
+    if (e.tag.length > MAX_KEY_TEXT) refuse(`an element name is longer than ${MAX_KEY_TEXT} characters`);
+    if (e.tag !== 'cim:Substation' && e.tag !== 'cim:Feeder') continue;
+    for (const k of ['name', 'localName', 'aliasName']) if (get(e, `IdentifiedObject.${k}`)?.length > MAX_KEY_TEXT) refuse(`the ${k} of ${e.tag.slice(4)} ${e.id} is longer than ${MAX_KEY_TEXT} characters`);
+  }
+  // buildModel skips equipment without an ID, and the file could then look equal to the live network. Other rows without one
+  // are refused by modelOwnership.
+  const noId = new Map();
+  for (const e of elements) if (!e.id && !NON_EQUIPMENT_TAGS.has(e.tag) && !PROTECTION_TAGS[e.tag]) noId.set(e.tag, (noId.get(e.tag) || 0) + 1);
+  if (noId.size) refuse(`${[...noId].slice(0, 5).map(([tag, n]) => `${n} ${cut(tag.replace(/^[a-z]+:/, ''), 60)}`).join(', ')}${noId.size > 5 ? ` and ${noId.size - 5} more classes of` : ''} element(s) have no rdf:ID; rdf:about is not supported`);
+}
+
+/** buildModel copies what items share (an impedance, the feeders at a node) into every one of them: 1 MB can become gigabytes. */
+function checkUnfoldedSize(model) {
+  let left = MAX_ROWS_MB * MB;
+  for (const rows of [model.substations, model.feeders, model.nodes, model.equipment, model.terminals, model.usagePoints]) {
+    for (const r of rows) if ((left -= Buffer.byteLength(JSON.stringify(r))) < 0) throw new ImportRefused(`the items of this file take more than ${MAX_ROWS_MB} MB together, because a long text or list belongs to many of them; nothing was written`);
+  }
+}
+
+/**
+ * Everything before writeModel: parse the file, work out its import scope, build the rows. Reads only; `cx` = the
+ * transaction to read in. checkXml: the file comes from outside (upload API): refuse XML that is not well-formed (the
+ * parser itself is lenient) and whatever breaks the rules above, and keep the warnings short.
+ * Returns { sha256, model, part } (part: see resolvePart; null for a region that is not imported file by file).
+ */
+export async function prepareCim(buf, { region = REGION, mode = 'replace', substation = null, epsgOverride = null, checkXml = false, cx = db } = {}) {
+  if (!MODES.includes(mode)) throw new CimImportError(`mode must be one of ${MODES.join(', ')}`);
+  const sha256 = createHash('sha256').update(buf).digest('hex');
+  const text = buf.toString('utf8');
+  if (checkXml) {
+    const v = XMLValidator.validate(text);
+    if (v !== true) throw new CimImportError(`the file is not well-formed XML (line ${v.err.line}: ${cut(v.err.msg, 200)}); nothing was written`);
+    if (!/<rdf:RDF[\s>]/.test(text)) throw new CimImportError('the file has no rdf:RDF root element, so it is not CIM RDF/XML; nothing was written');
+  }
+  await assertSchema(cx);
+  const scoped = SCOPED_REGIONS.includes(region);
+  let elements;
+  try { elements = parseCimText(text); } catch (e) {
+    if (!checkXml) throw e;
+    throw new CimImportError(`the file cannot be read as CIM XML: ${cut(e.message, 200)}; nothing was written`);
+  }
+  if (checkXml) checkUploadedElements(elements);
+  // replace deletes whatever of the scope the file lacks: only ever for a whole substation file, never for a part
+  if (scoped && mode === 'replace' && !byTag(elements, 'cim:Substation').length) {
+    throw new ImportRefused('this file has no Substation element, so it is a survey part: import it with --mode merge (the default of npm run import:cim:*), which adds and updates and never deletes. Nothing was written');
+  }
+  const part = scoped ? await resolvePart(elements, region, { substation, cx }) : null;
+  const keepBare = scoped ? await existingBareFeeders(region, cx) : null;
+  const model = buildModel(elements, {
+    epsgOverride, qualifyFeeders: scoped, keepBare, external: part?.external,
+    fallbackEpsg: await regionEpsg(region, cx), allowNoPoints: mode === 'merge', partial: checkXml && mode === 'merge',
+  });
+  if (checkXml) {
+    checkUnfoldedSize(model);
+    // the importer's own remarks are about the file: the prefix tells them from what the comparison finds (cimReview.js)
+    model.warnings = model.warnings.map((w) => (w.startsWith('check:') ? w : `check: ${w}`));
+    const noId = {};
+    for (const e of elements) if (!e.id) noId[e.tag] = (noId[e.tag] || 0) + 1;
+    if (Object.keys(noId).length) model.warnings.unshift(`check: element(s) without an rdf:ID are ignored: ${Object.entries(noId).map(([k, n]) => `${n} ${k}`).join(', ')}`);
+    const more = model.warnings.length - MAX_WARNINGS;
+    model.warnings = model.warnings.slice(0, MAX_WARNINGS).map((w) => cut(w, MAX_WARNING));
+    if (more > 0) model.warnings.push(`check: ${more} more warnings`);
+  }
+  return { sha256, model, part };
+}
+
+/** Rebuilds the identity tables from the committed network rows, behind the lock: a rebuild never overwrites a newer one. */
+export const refreshIdentityAfterImport = () => db.tx('network-identity-refresh', async (t) => { await lockNetwork(t); return refreshNetworkIdentity(t); });
 
 /**
  * Imports one CIM file. Options:
@@ -701,26 +862,19 @@ export async function importCim(path, { epsgOverride = null, region = REGION, mo
     const prev = await previousImport(region, sha256);
     if (prev) return { target, sha256, skipped: true, previous: prev, fileName: basename(path) };
   }
-  const scoped = SCOPED_REGIONS.includes(region);
-  const elements = parseCimText(buf.toString('utf8'));
-  // replace deletes whatever of the scope the file lacks: only ever for a whole substation file, never for a part
-  if (scoped && mode === 'replace' && !byTag(elements, 'cim:Substation').length) {
-    throw new ImportRefused('this file has no Substation element, so it is a survey part: import it with --mode merge (the default of npm run import:cim:*), which adds and updates and never deletes. Nothing was written');
-  }
-  const part = scoped ? await resolvePart(elements, region, { substation }) : null;
-  const keepBare = scoped ? await existingBareFeeders(region) : null;
-  const model = buildModel(elements, {
-    epsgOverride, qualifyFeeders: scoped, keepBare, external: part?.external,
-    fallbackEpsg: await regionEpsg(region), allowNoPoints: mode === 'merge',
+  // read and write in one transaction, behind the lock: another import cannot change what this file was resolved against
+  const { model, part, res } = await db.tx(async (t) => {
+    await lockNetwork(t);
+    const p = await prepareCim(buf, { region, mode, substation, epsgOverride, cx: t });
+    return { ...p, res: await writeModel(p.model, { fileName: basename(path), sha256, region, mode, scope: p.part?.scope ?? null, dryRun, cx: t }) };
   });
-  const res = await writeModel(model, { fileName: basename(path), sha256, region, mode, scope: part?.scope ?? null, dryRun });
   if (dryRun) return { target, sha256, crs: model.crs, bbox: model.bbox, warnings: model.warnings, scopeHow: part?.how ?? null, substations: part?.substations ?? [], ...res };
   // feeder_identity / substation_identity are a cache of the network names (SCADA tags, complaints and incidents are
   // resolved through them). They were only rebuilt at the next app start, so after an import an alias such as the
   // feeder's code still pointed at the old feeder name and no substation. Rebuild them now, from the imported rows
   // (data only, its own transaction; skipped on a database that has no identity tables).
   const hasIdentity = (await db.one("SELECT to_regclass('public.feeder_identity') IS NOT NULL AS ok")).ok;
-  const identity = hasIdentity ? await refreshNetworkIdentity() : null;
+  const identity = hasIdentity ? await refreshIdentityAfterImport() : null;
   return { target, sha256, crs: model.crs, bbox: model.bbox, warnings: model.warnings, equipmentNoFeeder: model.equipmentNoFeeder, identity,
     scopeHow: part?.how ?? null, substations: part?.substations ?? [], ...res };
 }

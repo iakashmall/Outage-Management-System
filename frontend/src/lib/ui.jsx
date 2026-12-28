@@ -96,6 +96,7 @@ export const Icon = ({ name, size = 20 }) => {
     clock: <><circle cx="12" cy="12" r="8.5" {...P} /><path d="M12 7v5l3 2" {...P} /></>,
     clipboard: <><rect x="5" y="4" width="14" height="17" rx="2" {...P} /><path d="M9 4V3h6v1M9 10h6M9 14h6M9 18h4" {...P} /></>,
     inbox: <><path d="M3 13h5l1.5 3h5L16 13h5" {...P} /><path d="M4 13 6 5h12l2 8v6a1.5 1.5 0 0 1-1.5 1.5H5.5A1.5 1.5 0 0 1 4 19Z" {...P} /></>,
+    filecheck: <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z" {...P} /><path d="M14 3v5h5M9 14.5l2 2 4-4" {...P} /></>,
   };
   return <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true">{paths[name]}</svg>;
 };

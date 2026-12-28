@@ -3,7 +3,8 @@
 // identity and source designations included. Then: the dropped aliases, the designations, energisation from them, the import
 // checks. It removes everything it imported at the end, so later stages see the database as it was.
 //   DATABASE_URL=<scratch db> HW_DEHRADUN_FILE=<dehradun xml> HW_DIR=<folder with the two Haridwar xml> node src/selftest-haridwar-real.js
-// Defaults: the newest .xml in backend/data/cim/dehradun/ and backend/data/cim/haridwar/ (both git-ignored).
+// Defaults: the newest output_cim*.xml (the Ring Road file the counts below are for) in backend/data/cim/dehradun/ and the two
+// files in backend/data/cim/haridwar/ (both git-ignored).
 // Without the files it prints [SKIP] and exits 0. The database name must contain "scratch" (or CI=true).
 process.env.PORT = process.env.PORT || '4100';
 import { existsSync, readdirSync, statSync } from 'node:fs';
@@ -12,8 +13,8 @@ import { fileURLToPath } from 'node:url';
 
 const DEH_DIR = fileURLToPath(new URL('../data/cim/dehradun/', import.meta.url));
 const HW_DEFAULT = fileURLToPath(new URL('../data/cim/haridwar/', import.meta.url));
-const newestXml = (dir) => { try { return readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.xml')).map((f) => join(dir, f)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] || null; } catch { return null; } };
-const DEH = process.env.HW_DEHRADUN_FILE || newestXml(DEH_DIR);
+const newestXml = (dir, pattern) => { try { return readdirSync(dir).filter((f) => pattern.test(f)).map((f) => join(dir, f)).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] || null; } catch { return null; } };
+const DEH = process.env.HW_DEHRADUN_FILE || newestXml(DEH_DIR, /^output_cim.*\.xml$/i);
 const DIR = process.env.HW_DIR || HW_DEFAULT;
 const HW = existsSync(DIR) ? readdirSync(DIR).filter((f) => f.toLowerCase().endsWith('.xml')).sort() : [];
 if (!DEH || !existsSync(DEH) || HW.length !== 2) {
@@ -72,7 +73,7 @@ try {
   for (const order of perms(Object.keys(files))) {
     console.log(`order ${order.map((k) => files[k].label).join(' -> ')}`);
     await resetHaridwar();
-    for (const k of order) { const t0 = Date.now(); lastResults[k] = await importCim(files[k].path, { region: files[k].region }); console.log(`    ${files[k].label} ${Date.now() - t0} ms`); }
+    for (const k of order) { const t0 = Date.now(); lastResults[k] = await importCim(files[k].path, { region: files[k].region, force: true }); console.log(`    ${files[k].label} ${Date.now() - t0} ms`); }
     const s = await snapshot();
     if (!first) first = s;
     check('Dehradun unchanged: 206 / 2,270 energised / 14 not connected', JSON.stringify(s.deh) === JSON.stringify({ transformers: 206, energised: 2270, notConnected: 14 }), JSON.stringify(s.deh));
@@ -92,8 +93,10 @@ try {
 
   console.log('feeder identity');
   const qualified = first.feeders.filter((f) => f.orig).map((f) => f.cim_mrid);
-  check('only the generic Haridwar feeder ids are qualified (mRID and code); substation-prefixed ids are kept',
-    qualified.join() === 'UPCL-GAU:11-KV-I-C-1,UPCL-GAU:11-KV-I-C-2,UPCL-GAU:11-KV-I-C-Bank-1,UPCL-GAU:11-KV-I-C-Bank-2,UPCL-JGP:11-KV-I-C-1,UPCL-JGP:11-KV-I-C-2'
+  // Dehradun is imported file by file too (since the scoped import), so on an empty database its generic ids get the prefix as
+  // well. A database that already holds a bare Dehradun id keeps it (existingBareFeeders).
+  check('only feeder ids that do not carry their own substation are qualified (mRID and code)',
+    [...qualified].sort().join() === 'UPCL-GAU:11-KV-I-C-1,UPCL-GAU:11-KV-I-C-2,UPCL-GAU:11-KV-I-C-Bank-1,UPCL-GAU:11-KV-I-C-Bank-2,UPCL-JGP:11-KV-I-C-1,UPCL-JGP:11-KV-I-C-2,UPCL-RRD:11-KV-I-C-1,UPCL-RRD:11-KV-I-C-2,UPCL-RRD:33-KV-I-C-1,UPCL-RRD:33-KV-I-C-2,UPCL-RRD:UPCL-IIP-B'
     && first.feeders.filter((f) => f.orig).every((f) => f.code === f.cim_mrid), qualified.join());
   const codes = first.feeders.map((f) => f.code);
   check('no two live feeders share a canonical code', new Set(codes).size === codes.length);
@@ -109,8 +112,8 @@ try {
     always.every((a) => cimDropped.includes(a)) && cimDropped.every((a) => allowed.has(a)), cimDropped.join());
   const res = async (a) => db.oneOrNone('SELECT feeder_code, substation FROM feeder_identity WHERE alias_norm = $1', [norm(a)]);
   const expect = {
-    'UPCL-RRD-A': ['UPCL-RRD-A', /Ring Road/], '11 kV O/G Old Rajeev Nagar': ['UPCL-RRD-A', /Ring Road/], 'UPCL-IIP-B': ['UPCL-IIP-B', /Ring Road/], '33-KV-I-C-1': ['33-KV-I-C-1', /Ring Road/],
-    'UPCL-RRD:11-KV-I-C-1': ['11-KV-I-C-1', /Ring Road/], 'UPCL-RRD:11-KV-I-C-2': ['11-KV-I-C-2', /Ring Road/],
+    'UPCL-RRD-A': ['UPCL-RRD-A', /Ring Road/], '11 kV O/G Old Rajeev Nagar': ['UPCL-RRD-A', /Ring Road/], 'UPCL-IIP-B': ['UPCL-RRD:UPCL-IIP-B', /Ring Road/], '33-KV-I-C-1': ['UPCL-RRD:33-KV-I-C-1', /Ring Road/],
+    'UPCL-RRD:11-KV-I-C-1': ['UPCL-RRD:11-KV-I-C-1', /Ring Road/], 'UPCL-RRD:11-KV-I-C-2': ['UPCL-RRD:11-KV-I-C-2', /Ring Road/],
     'UPCL-JGP-A': ['UPCL-JGP-A', /Jagjeetpur/], 'UPCL-JGP:11-KV-I-C-1': ['UPCL-JGP:11-KV-I-C-1', /Jagjeetpur/], 'UPCL-JGP:11-KV-I-C-2': ['UPCL-JGP:11-KV-I-C-2', /Jagjeetpur/],
     'UPCL-GAU-A': ['UPCL-GAU-A', /Gauri/], 'UPCL-GAU:11-KV-I-C-1': ['UPCL-GAU:11-KV-I-C-1', /Gauri/], 'UPCL-GAU:11-KV-I-C-2': ['UPCL-GAU:11-KV-I-C-2', /Gauri/],
     'UPCL-GAU:11-KV-I-C-Bank-1': ['UPCL-GAU:11-KV-I-C-Bank-1', /Gauri/],
