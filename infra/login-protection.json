@@ -11,5 +11,11 @@
     "minimumQuickLoginWaitSeconds": 60,
     "passwordPolicy": "length(10) and notUsername and notEmail"
   },
-  "noDirectGrantClients": ["oms-web", "oms-mobile", "admin-cli"]
+  "noDirectGrantClients": ["oms-web", "oms-mobile", "admin-cli"],
+  "controlRoomMfa": {
+    "_comment": "Every login holding one of these roles must give a code from an authenticator app (set up from a QR code at the first login). Done with one marker role inside each of them, which the browser flow's OTP condition checks. Crew logins hold none of them.",
+    "role": "mfa_required",
+    "previousConditionRole": "oms_operator",
+    "roles": ["oms_operator", "dms_operator", "system_admin", "scada_operator", "operations_engineer", "configuration_engineer", "call_centre_attendant", "field_crew_coordinator"]
+  }
 }
