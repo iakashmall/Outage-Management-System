@@ -7,10 +7,21 @@
    if a future Keycloak version renames the wrapper classes, the background
    itself will still carry the theme correctly. */
 
+/* The page behind the body: Keycloak's base CSS leaves it black and fixes the body at 100% height, so on a
+   page taller than the window (the authenticator QR code, the profile form on a small screen) everything
+   below the first screen showed black when scrolled. The page gets the gradient's darkest colour and the
+   body grows with its content. */
+html, html.login-pf {
+  background: #0f1b2d !important;
+  min-height: 100%;
+}
+
 body {
   background: radial-gradient(120% 120% at 50% 20%, #22456e 0%, #173355 55%, #0f1b2d 100%) !important;
   background-attachment: fixed !important;
   font-family: 'Inter', system-ui, sans-serif;
+  height: auto !important;
+  min-height: 100vh;
 }
 
 /* faint teal grid pattern, same as the landing page's backdrop */
