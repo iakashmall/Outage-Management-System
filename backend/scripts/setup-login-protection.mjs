@@ -14,7 +14,7 @@
 //   docker run --rm --network host -v "$PWD:/repo" -w /repo/backend \
 //     -e KEYCLOAK_URL=http://127.0.0.1:18081 -e KEYCLOAK_ADMIN_PASSWORD="$OMS_KC_ADMIN_PASSWORD" \
 //     node:20-alpine node scripts/setup-login-protection.mjs
-//   Add --dry-run to only print what would change. Add --undo to switch all three back off (Keycloak defaults).
+//   Add --dry-run to only print what would change. Add --undo to switch all four back off (Keycloak defaults).
 //
 // Env: KEYCLOAK_URL (default http://localhost:18080), KEYCLOAK_ADMIN (default admin), KEYCLOAK_ADMIN_PASSWORD.
 import { readFileSync } from 'node:fs';
@@ -75,11 +75,51 @@ async function directGrants() {
   }
 }
 
+// 4. Authenticator code for every control-room role (infra/login-protection.json, controlRoomMfa): a marker role
+//    inside each of those roles, and the browser flow's OTP condition checks the marker instead of oms_operator alone.
+//    Users holding such a role set up an authenticator app (QR code) at their next login. --undo puts the condition
+//    back on oms_operator and takes the marker out of the roles.
+async function controlRoomMfa() {
+  const m = SETTINGS.controlRoomMfa;
+  const conditionRole = UNDO ? m.previousConditionRole : m.role;
+  let marker = await kc('GET', `/roles/${encodeURIComponent(m.role)}`);
+  if (!marker && !UNDO) {
+    console.log(`  role ${m.role}: created`);
+    if (!DRY) {
+      await kc('POST', '/roles', { name: m.role, description: 'Login must give an authenticator code (control-room roles)' });
+      marker = await kc('GET', `/roles/${encodeURIComponent(m.role)}`);
+    }
+  }
+  for (const name of m.roles) {
+    const role = await kc('GET', `/roles/${encodeURIComponent(name)}`);
+    if (!role) { console.log(`  role ${name}: not in this realm, skipped`); continue; }
+    const comps = (await kc('GET', `/roles/${encodeURIComponent(name)}/composites/realm`)) || [];
+    const has = comps.some((c) => c.name === m.role);
+    if (has === !UNDO) { console.log(`  role ${name}: ${UNDO ? 'no marker already' : 'already needs the authenticator code'}`); continue; }
+    console.log(`  role ${name}: ${UNDO ? 'marker removed' : 'now needs the authenticator code'}`);
+    if (!DRY && marker) await kc(UNDO ? 'DELETE' : 'POST', `/roles/${encodeURIComponent(name)}/composites`, [marker]);
+  }
+  const realm = await kc('GET', '');
+  const execs = (await kc('GET', `/authentication/flows/${encodeURIComponent(realm.browserFlow)}/executions`)) || [];
+  const conds = execs.filter((e) => e.providerId === 'conditional-user-role' && e.authenticationConfig);
+  if (!conds.length) throw new Error(`no role condition in the browser flow "${realm.browserFlow}": control-room MFA not set (nothing changed for it)`);
+  if (!execs.some((e) => e.providerId === 'auth-otp-form')) throw new Error(`browser flow "${realm.browserFlow}" has no OTP form`);
+  for (const e of conds) {
+    const cfg = await kc('GET', `/authentication/config/${e.authenticationConfig}`);
+    const now = cfg.config?.condUserRole;
+    if (now === conditionRole) { console.log(`  OTP condition: already the role ${conditionRole}`); continue; }
+    if (![m.role, m.previousConditionRole].includes(now)) { console.log(`  OTP condition: role ${now} is not one this script manages, left alone`); continue; }
+    console.log(`  OTP condition: role ${now} -> ${conditionRole}`);
+    if (!DRY) await kc('PUT', `/authentication/config/${e.authenticationConfig}`, { ...cfg, config: { ...cfg.config, condUserRole: conditionRole } });
+  }
+}
+
 try {
   await adminLogin();
   console.log(`Keycloak ${KC}, realm ${REALM}${DRY ? ' (dry run: nothing is changed)' : ''}${UNDO ? ' (undo)' : ''}`);
   await realmSettings();
   await directGrants();
+  await controlRoomMfa();
   console.log(DRY ? 'Dry run done.' : 'Done.');
 } catch (e) {
   console.error(`setup-login-protection: ${e.message}`);

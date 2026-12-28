@@ -16,5 +16,24 @@ for c in realm["clients"]:
     if c["clientId"] == "oms-web":
         c["redirectUris"] = [f"https://{host}:8443/*", f"http://{host}:8080/*", "http://localhost:15173/*"]
         c["webOrigins"] = [f"https://{host}:8443", f"http://{host}:8080", "http://localhost:15173"]
+# Authenticator code for every control-room role: a marker role inside each of them, checked by the OTP condition.
+mfa = protection["controlRoomMfa"]
+roles = realm.setdefault("roles", {}).setdefault("realm", [])
+if not any(r["name"] == mfa["role"] for r in roles):
+    roles.append({"name": mfa["role"], "description": "Login must give an authenticator code (control-room roles)",
+                  "composite": False, "clientRole": False, "attributes": {}})
+for r in roles:
+    if r["name"] in mfa["roles"]:
+        r["composite"] = True
+        comp = r.setdefault("composites", {}).setdefault("realm", [])
+        if mfa["role"] not in comp:
+            comp.append(mfa["role"])
+found = 0
+for c in realm.get("authenticatorConfig", []):
+    if c.get("config", {}).get("condUserRole") in (mfa["previousConditionRole"], mfa["role"]):
+        c["config"]["condUserRole"] = mfa["role"]
+        found += 1
+if not found:
+    sys.exit("patch-realm.py: no OTP role condition found in the realm; control-room MFA not set")
 json.dump(realm, open(dst, "w", encoding="utf-8"), indent=2)
 print(f"realm patched for {host} (with login protection)")
