@@ -1,0 +1,36 @@
+# Override for a server WITHOUT internet (docs/OFFLINE_INSTALL.md). Use it on top of the normal deploy file:
+#   docker compose -f docker-compose.deploy.yml -f deploy/offline/docker-compose.offline.yml up -d --no-build
+# Every image comes from the offline bundle (docker load); nothing is built or pulled on this server.
+# Required in .env next to docker-compose.deploy.yml (install.sh writes it):
+#   OMS_BUNDLE_TAG   the tag of the loaded OMS images, e.g. 87e3464
+# Optional:
+#   OMS_MAP_URL      the in-house map server as the containers reach it (default http://host.docker.internal:8095)
+
+x-local: &local
+  pull_policy: never
+
+services:
+  postgres: *local
+  redis: *local
+  keycloak: *local
+  oms-caddy: *local
+
+  # The SSH tunnel to a map server on another machine is not used offline: the map server runs on this server.
+  map-tunnel:
+    profiles: ["map-tunnel"]
+
+  oms-backend:
+    image: oms-offline/backend:${OMS_BUNDLE_TAG:?set OMS_BUNDLE_TAG (install.sh writes it to .env)}
+    pull_policy: never
+    environment:
+      MAP_SERVER_URL: ${OMS_MAP_URL:-http://host.docker.internal:8095}
+
+  oms-worker:
+    image: oms-offline/backend:${OMS_BUNDLE_TAG:?set OMS_BUNDLE_TAG (install.sh writes it to .env)}
+    pull_policy: never
+    environment:
+      MAP_SERVER_URL: ${OMS_MAP_URL:-http://host.docker.internal:8095}
+
+  oms-web:
+    image: oms-offline/web:${OMS_BUNDLE_TAG:?set OMS_BUNDLE_TAG (install.sh writes it to .env)}
+    pull_policy: never
